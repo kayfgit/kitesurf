@@ -20,6 +20,39 @@ pub struct Target {
     pub off_limits: bool,
 }
 
+/// What the user can choose to be asked about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Risk {
+    Sending,
+    Deleting,
+    Money,
+    Posting,
+    /// Accounts, installing, and turning the PC off.
+    Account,
+    /// Consoles, and other places where commands are run.
+    Commands,
+    /// Only Claude thinks it needs a yes.
+    Unsure,
+}
+
+pub const ALL: [Risk; 7] =
+    [Risk::Sending, Risk::Deleting, Risk::Money, Risk::Posting, Risk::Account, Risk::Commands, Risk::Unsure];
+
+impl Risk {
+    /// As it's written in the settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sending => "sending",
+            Self::Deleting => "deleting",
+            Self::Money => "money",
+            Self::Posting => "posting",
+            Self::Account => "account",
+            Self::Commands => "commands",
+            Self::Unsure => "unsure",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Go,
@@ -30,9 +63,10 @@ pub enum Verdict {
 }
 
 /// Words on a button that make it one to ask about, in English and Portuguese, without accents.
-const RISKY: &[(&str, &[&str])] = &[
-    ("sends something", &["send", "enviar", "mandar", "reply all", "forward", "encaminhar", "responder a todos"]),
+const RISKY: &[(Risk, &str, &[&str])] = &[
+    (Risk::Sending, "sends something", &["send", "enviar", "mandar", "reply all", "forward", "encaminhar", "responder a todos"]),
     (
+        Risk::Deleting,
         "deletes something",
         &[
             "delete",
@@ -55,6 +89,7 @@ const RISKY: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        Risk::Money,
         "spends or moves money",
         &[
             "buy",
@@ -76,8 +111,9 @@ const RISKY: &[(&str, &[&str])] = &[
             "doar",
         ],
     ),
-    ("makes something public", &["post", "postar", "publish", "publicar", "tweet", "share", "compartilhar"]),
+    (Risk::Posting, "makes something public", &["post", "postar", "publish", "publicar", "tweet", "share", "compartilhar"]),
     (
+        Risk::Account,
         "changes an account or the PC",
         &[
             "submit",
@@ -86,6 +122,10 @@ const RISKY: &[(&str, &[&str])] = &[
             "sign out",
             "log out",
             "sair da conta",
+            "leave server",
+            "sair do servidor",
+            "leave group",
+            "sair do grupo",
             "shut down",
             "desligar",
             "restart",
@@ -128,69 +168,74 @@ pub fn off_limits(app: &str, extra: &[String]) -> bool {
     OFF_LIMITS.iter().any(|blocked| is(blocked)) || extra.iter().any(|blocked| is(blocked))
 }
 
-pub fn judge(step: &Step, target: &Target) -> Verdict {
+/// `asked` is what the user wants to be asked about.
+pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
     let touches = matches!(step.action, Action::Press(..) | Action::Type(_) | Action::Key(_) | Action::Scroll(..));
     if target.off_limits && touches {
         return Verdict::Refuse("the window in front is off limits".into());
     }
-    let mut verdict = judge_action(&step.action, target);
-    if verdict == Verdict::Go && matches!(step.action, Action::Press(_, Spot::Point(..))) && step.name.is_some() {
-        verdict = judge_action(&step.action, &Target { control: step.name.clone(), ..target.clone() });
-    }
+    let on_picture = matches!(step.action, Action::Press(_, Spot::Point(..))) && step.name.is_some();
+    let judged = |asked: &[Risk]| match judge_action(&step.action, target, asked) {
+        Verdict::Go if on_picture => judge_action(&step.action, &Target { control: step.name.clone(), ..target.clone() }, asked),
+        verdict => verdict,
+    };
+    let verdict = judged(asked);
     let changes_something = !matches!(step.action, Action::Wait(_) | Action::Look | Action::Done(_) | Action::Ask(_));
-    if verdict == Verdict::Go && step.flagged && changes_something {
+    // Whatever the rules know and the user doesn't want to be asked about needs no asking for Claude's sake either.
+    if verdict == Verdict::Go && step.flagged && changes_something && asked.contains(&Risk::Unsure) && judged(&ALL) == Verdict::Go
+    {
         return Verdict::Confirm("Claude marked this as something to check with you".into());
     }
     verdict
 }
 
-fn judge_action(action: &Action, target: &Target) -> Verdict {
+fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
+    let confirm = |risk, why| confirm(risk, why, asked);
     let console = CONSOLES.contains(&target.class.as_str());
     match action {
         Action::Type(_) if target.password => Verdict::Refuse("that's a password box, so only you type there".into()),
-        Action::Type(text) if text.contains('\n') => enter(target, console),
+        Action::Type(text) if text.contains('\n') => enter(target, console, asked),
         // In a chat, Shift+Enter is only a new line.
         Action::Key(chord) if chord.key == ENTER && chord.shift && !chord.ctrl && !console && !target.password => Verdict::Go,
-        Action::Key(chord) if chord.key == ENTER => match enter(target, console) {
+        Action::Key(chord) if chord.key == ENTER => match enter(target, console, asked) {
             // Sends the message in most mail and chat apps, whatever has the keyboard.
-            Verdict::Go if chord.ctrl => Verdict::Confirm("may send something".into()),
+            Verdict::Go if chord.ctrl => confirm(Risk::Sending, "may send something"),
             verdict => verdict,
         },
         // Presses whatever button has the keyboard.
-        Action::Key(chord) if chord.key == SPACE => {
-            risky_name(&target.focus).map_or(Verdict::Go, |why| Verdict::Confirm(why.into()))
-        }
+        Action::Key(chord) if chord.key == SPACE => judge_name(&target.focus, asked),
         // The Run box and the menu with the consoles and the off switch.
         Action::Key(chord) if chord.win && matches!(chord.key, 0x52 | 0x58) => {
-            Verdict::Confirm("opens a place to run commands".into())
+            confirm(Risk::Commands, "opens a place to run commands")
         }
         Action::Key(chord) if chord.key == DELETE && FILE_WINDOWS.contains(&target.class.as_str()) => {
-            Verdict::Confirm("deletes a file".into())
+            confirm(Risk::Deleting, "deletes a file")
         }
         // Closing the desktop is how Windows is shut down with the keyboard.
         Action::Key(chord) if chord.alt && chord.key == 0x73 && FILE_WINDOWS[1..].contains(&target.class.as_str()) => {
-            Verdict::Confirm("shuts down the PC".into())
+            confirm(Risk::Account, "shuts down the PC")
         }
-        Action::Press(..) => match target.control.as_deref().and_then(risky_name) {
-            Some(reason) => Verdict::Confirm(reason.into()),
-            None => Verdict::Go,
-        },
+        Action::Press(..) => target.control.as_deref().map_or(Verdict::Go, |name| judge_name(name, asked)),
         Action::Open(name) if CONSOLE_APPS.contains(&plain(name).as_str()) => {
-            Verdict::Confirm("opens a console, which can change anything on the PC".into())
+            confirm(Risk::Commands, "opens a console, which can change anything on the PC")
         }
         _ => Verdict::Go,
     }
 }
 
-fn enter(target: &Target, console: bool) -> Verdict {
+fn confirm(risk: Risk, why: &str, asked: &[Risk]) -> Verdict {
+    if asked.contains(&risk) { Verdict::Confirm(why.into()) } else { Verdict::Go }
+}
+
+fn enter(target: &Target, console: bool, asked: &[Risk]) -> Verdict {
     if target.password {
         Verdict::Refuse("that's a password box, so only you type there".into())
     } else if console || has_any(&plain(&target.focus), &["terminal"]) {
-        Verdict::Confirm("runs a command".into())
+        confirm(Risk::Commands, "runs a command", asked)
     } else if has_any(&plain(&target.focus), MESSAGE_BOXES) {
-        Verdict::Confirm("sends a message".into())
+        confirm(Risk::Sending, "sends a message", asked)
     } else {
-        risky_name(&target.focus).map_or(Verdict::Go, |why| Verdict::Confirm(why.into()))
+        judge_name(&target.focus, asked)
     }
 }
 
@@ -200,13 +245,15 @@ pub fn pressed(control: &Control) -> Option<String> {
     (!only_picks).then(|| control.name.clone())
 }
 
-fn risky_name(name: &str) -> Option<&'static str> {
+/// "Pay and send" is about both, so it asks if either is asked about.
+fn judge_name(name: &str, asked: &[Risk]) -> Verdict {
     let name = plain(name);
     // A long name is a paragraph or a mail in a list, not a button.
     if name.split(' ').count() > 8 {
-        return None;
+        return Verdict::Go;
     }
-    RISKY.iter().find(|(_, words)| has_any(&name, words)).map(|(reason, _)| *reason)
+    let found = RISKY.iter().find(|(risk, _, words)| asked.contains(risk) && has_any(&name, words));
+    found.map_or(Verdict::Go, |(_, why, _)| Verdict::Confirm((*why).into()))
 }
 
 /// Whether one of these words or phrases is in the text, as whole words. The text has to be `plain`.
@@ -245,7 +292,7 @@ mod tests {
     use crate::action::parse_line;
 
     fn judge_line(line: &str, target: &Target) -> Verdict {
-        judge(&parse_line(line).unwrap().unwrap(), target)
+        judge(&parse_line(line).unwrap().unwrap(), target, &ALL)
     }
 
     fn pressing(name: &str) -> Verdict {
@@ -288,6 +335,8 @@ mod tests {
             "Pix",
             "SUBMIT",
             "Sign out",
+            "Leave Server",
+            "Sair do servidor",
         ] {
             assert!(asks(&pressing(name)), "{name}");
         }
@@ -384,10 +433,35 @@ mod tests {
         let step = |line: &str| crate::action::parse_line(line).unwrap().unwrap();
         for listed in [None, Some("Canvas".to_owned())] {
             let target = Target { control: listed, ..Target::default() };
-            assert!(matches!(judge(&step("click 5,5 \"Delete all\""), &target), Verdict::Confirm(_)));
-            assert_eq!(judge(&step("click 5,5 \"Next\""), &target), Verdict::Go);
+            assert!(matches!(judge(&step("click 5,5 \"Delete all\""), &target, &ALL), Verdict::Confirm(_)));
+            assert_eq!(judge(&step("click 5,5 \"Next\""), &target, &ALL), Verdict::Go);
         }
         let target = Target { control: Some("Send".into()), ..Target::default() };
-        assert!(matches!(judge(&step("click 5,5 \"Next\""), &target), Verdict::Confirm(_)));
+        assert!(matches!(judge(&step("click 5,5 \"Next\""), &target, &ALL), Verdict::Confirm(_)));
+    }
+
+    #[test]
+    fn asks_only_about_what_the_user_wants() {
+        let judge = |line: &str, target: &Target, asked: &[Risk]| judge(&parse_line(line).unwrap().unwrap(), target, asked);
+        let button = |name: &str| Target { control: Some(name.into()), ..Target::default() };
+        let chat = Target { focus: "Message @tuts".into(), ..Target::default() };
+        let all_but_sending = &ALL[1..];
+        assert_eq!(judge("key enter", &chat, all_but_sending), Verdict::Go);
+        assert_eq!(judge("! key enter", &chat, all_but_sending), Verdict::Go, "Claude's mark doesn't bring it back");
+        assert!(asks(&judge("click 1", &button("Delete"), all_but_sending)));
+        assert!(asks(&judge("click 1", &button("Pay and send"), all_but_sending)), "the other reason still counts");
+        assert!(asks(&judge("! click 1", &button("Continue"), all_but_sending)));
+        assert_eq!(judge("! click 1", &button("Continue"), &ALL[..6]), Verdict::Go);
+        for line in ["! click 1", "key win+r", "open powershell", "key ctrl+enter"] {
+            assert_eq!(judge(line, &button("Buy now"), &[]), Verdict::Go, "{line}");
+        }
+    }
+
+    #[test]
+    fn some_things_stay_forbidden_without_safe_mode() {
+        let step = parse_line("type hunter2").unwrap().unwrap();
+        for target in [Target { password: true, ..Target::default() }, Target { off_limits: true, ..Target::default() }] {
+            assert!(matches!(judge(&step, &target, &[]), Verdict::Refuse(_)));
+        }
     }
 }

@@ -59,7 +59,7 @@ fn main() {
 
     unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let _com = Com::start();
-    let mut desk = WinDesk::new(Vec::new(), None).expect("the reader starts");
+    let mut desk = WinDesk::new(&kitesurf::settings::Settings::load(), None).expect("the reader starts");
     let words = std::env::args().skip(1).collect::<Vec<_>>();
     if words.first().is_some_and(|word| word == "--read") {
         for _ in 0..3 {
@@ -109,7 +109,9 @@ fn main() {
     std::thread::sleep(Duration::from_secs(2));
     let _guard = guard::Guard::start().expect("the guard starts");
     let mut person = Terminal(Instant::now());
-    let outcome = Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &guard::STOP }.run(&words.join(" "));
+    let outcome =
+        Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &guard::STOP, ask_before: &kitesurf::risk::ALL }
+            .run(&words.join(" "));
     println!("{:6.2} s  {outcome:?}", person.0.elapsed().as_secs_f64());
 }
 

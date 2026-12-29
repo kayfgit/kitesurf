@@ -31,6 +31,9 @@ fn main() {
         }
         return;
     }
+    if let Some(path) = settings::path() {
+        settings::prepare(&path);
+    }
     let Some(hotkey) = Chord::parse(&Settings::load().hotkey) else { return };
     let actions = Actions { toggle: ui::toggle, open: ui::open, settings: open_settings };
     shell::run(hotkey, actions, |shortcut_works| {

@@ -19,8 +19,6 @@ use kitesurf::win::guard::{self, Guard, STOP};
 
 use crate::ui;
 
-/// Long enough for a second request to start right away.
-const KEEP_CLAUDE: Duration = Duration::from_secs(150);
 /// Messages after which a new conversation starts, so that old screens don't pile up.
 const LONGEST_CONVERSATION: u32 = 40;
 
@@ -93,24 +91,28 @@ fn start(model: &str) -> Result<Running, String> {
 fn work(jobs: &Receiver<Job>) {
     let _com = Com::start();
     let mut running: Option<Running> = None;
+    let mut talk = prompt::Talk::default();
+    let mut keep = Duration::from_secs(Settings::load().keep_ready.into());
     loop {
-        let job = if running.is_some() {
-            jobs.recv_timeout(KEEP_CLAUDE)
-        } else {
-            jobs.recv().map_err(|_| RecvTimeoutError::Disconnected)
-        };
+        let job =
+            if running.is_some() { jobs.recv_timeout(keep) } else { jobs.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         match job {
             Ok(Job::Prepare) => {
+                let settings = Settings::load();
                 if running.is_none() {
                     // If it can't start, the request will say why.
-                    running = start(&Settings::load().model).ok();
+                    running = start(&settings.model).ok();
                 }
-                if let Ok(mut desk) = WinDesk::new(Settings::load().off_limits, None) {
+                if let Ok(mut desk) = WinDesk::new(&settings, None) {
                     desk.wake();
                 }
             }
             Ok(Job::Run { request, ours }) => {
-                let outcome = do_request(&request, ours.map(|window| HWND(window as *mut _)), &mut running);
+                let settings = Settings::load();
+                keep = Duration::from_secs(settings.keep_ready.into());
+                let ours = ours.map(|window| HWND(window as *mut _));
+                let outcome = do_request(&talk.say(&request), &settings, ours, &mut running);
+                talk.heard(&outcome);
                 // Stopped or failed in the middle of an answer; the rest of it must not end up in the next one.
                 if !matches!(outcome, Outcome::Done(_) | Outcome::Question(_)) {
                     running = None;
@@ -124,8 +126,7 @@ fn work(jobs: &Receiver<Job>) {
     }
 }
 
-fn do_request(request: &str, ours: Option<HWND>, running: &mut Option<Running>) -> Outcome {
-    let settings = Settings::load();
+fn do_request(request: &str, settings: &Settings, ours: Option<HWND>, running: &mut Option<Running>) -> Outcome {
     let stale = |running: &mut Running| {
         running.model != settings.model || running.messages > LONGEST_CONVERSATION || !running.brain.is_ready()
     };
@@ -143,11 +144,12 @@ fn do_request(request: &str, ours: Option<HWND>, running: &mut Option<Running>) 
     let Some(_guard) = Guard::start() else {
         return Outcome::Failed("Windows didn't let Kitesurf watch for Escape, so nothing was done.".into());
     };
-    let mut desk = match WinDesk::new(settings.off_limits, ours) {
+    let mut desk = match WinDesk::new(settings, ours) {
         Ok(desk) => desk,
         Err(reason) => return Outcome::Failed(reason),
     };
-    let outcome = Runner { brain: &mut running.brain, desk: &mut desk, person: &mut Box, stop: &STOP }.run(request);
+    let (brain, ask_before) = (&mut running.brain, settings.asks());
+    let outcome = Runner { brain, desk: &mut desk, person: &mut Box, stop: &STOP, ask_before }.run(request);
     running.messages += running.brain.take_count();
     outcome
 }
