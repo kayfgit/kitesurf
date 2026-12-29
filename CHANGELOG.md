@@ -21,5 +21,9 @@
 - Watches the screen while it works. If the place it was about to click has changed, it looks again before clicking; if something is moving, Claude gets two pictures to see where to; and it can wait until something new comes up
 - Draws and writes on the screen, over everything: drawings, circles and arrows at buttons, and short answers. Drawings can be changed in plain words, such as "make it a little bigger", and everything else about them stays the same
 - Leaves minimized windows alone when you start from the desktop, and keeps the box open while your mouse is on it
+- Shows where the mouse goes: it glides to its place and leaves a soft streak that fades
+- Safe mode can be turned off, or limited to what you want to be asked about, such as deleting but not sending
+- Settings for nearly everything, explained in the settings file; new ones are added to it after an update
+- Asks when a request isn't clear, lets you type the answer right away, and still knows its question if you take a while
 - Puts text into Windows 11's Notepad in one piece, because it garbles fast typing
 - The benchmark and the drawing try-out show how many tokens they used and what that would cost with an API key
