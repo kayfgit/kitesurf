@@ -1,6 +1,7 @@
 //! Lets Claude draw on a made-up screen, one request after the other, and saves how it looks after each in
 //! `target/draw`: `cargo run --release --example draw -- "make a little house" "make it a little bigger"`.
-//! It never touches the real screen. With `KITESURF_TRACE` set it also shows what Claude wrote.
+//! It never touches the real screen. With `KITESURF_PICTURE` set, Claude gets a picture of a window as well.
+//! With `KITESURF_TRACE` set it also shows what Claude wrote.
 
 #[cfg(windows)]
 fn main() {
@@ -31,6 +32,23 @@ fn main() {
                 rect: Rect { left: rect.left + right, right: rect.right + right, ..rect },
                 ..Control::default()
             };
+            // A small window that says little about itself, so Claude gets a picture of it too.
+            if std::env::var_os("KITESURF_PICTURE").is_some() {
+                let area = Rect { left: 60, top: 120, right: 836, bottom: 779 };
+                let (width, height) = (area.width(), area.height());
+                let mut jpeg = Vec::new();
+                let white = vec![0xF4; (width * height * 4) as usize];
+                let encoder = jpeg_encoder::Encoder::new(&mut jpeg, 75);
+                encoder.encode(&white, width as u16, height as u16, jpeg_encoder::ColorType::Bgra).expect("a picture");
+                return Ok(Observation {
+                    app: "app.exe".into(),
+                    title: "Letter".into(),
+                    controls: vec![Control { rect: Rect { left: 318, top: 411, right: 578, bottom: 511 }, ..button("Send", 0) }],
+                    drawing: self.stage.describe(),
+                    picture: Some(Picture { jpeg, light: Vec::new(), width, height, area }),
+                    ..Observation::default()
+                });
+            }
             let controls = ["Open", "Save", "Print", "Share", "Undo", "Redo"].iter().zip((-300..).step_by(100));
             Ok(Observation {
                 app: "app.exe".into(),
@@ -48,17 +66,21 @@ fn main() {
             self.first.get_or_insert(now);
             match action {
                 Action::Draw(Change::Draw(draft)) => {
+                    let on_picture = |x, y| seen.picture.as_ref()?.to_screen(x, y);
                     let control = |number: usize, name: Option<&str>| {
                         let number = name.map_or(Ok(number), |name| seen.meant(number, name))?;
                         seen.control(number).map(|control| control.rect).ok_or_else(|| "no such control".to_owned())
                     };
-                    let shape = self.stage.place(draft, |_, _| None, control)?;
+                    let shape = self.stage.place(draft, on_picture, control)?;
                     self.stage.draw(shape, now);
                     Ok(())
                 }
                 Action::Draw(change) => self.stage.apply(change, now),
                 _ => Err("this screen can only be drawn on".into()),
             }
+        }
+        fn loose(&mut self, names: &[String]) -> Vec<String> {
+            self.stage.loose(names)
         }
         fn settle(&mut self) -> bool {
             true

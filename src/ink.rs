@@ -338,6 +338,9 @@ impl Bounds {
     pub fn contains(&self, p: Point) -> bool {
         (self.from.x..=self.to.x).contains(&p.x) && (self.from.y..=self.to.y).contains(&p.y)
     }
+    fn touches(&self, other: Self) -> bool {
+        self.from.x <= other.to.x && other.from.x <= self.to.x && self.from.y <= other.to.y && other.from.y <= self.to.y
+    }
     fn middle(&self) -> Point {
         Point { x: (self.from.x + self.to.x) / 2.0, y: (self.from.y + self.to.y) / 2.0 }
     }
@@ -787,6 +790,21 @@ impl Stage {
         out
     }
 
+    /// Which of these parts touch nothing else of what they belong to, such as a door below its house. Only
+    /// solid ones: smoke and rays are often apart.
+    pub fn loose(&self, names: &[String]) -> Vec<String> {
+        let is_loose = |shape: &&Shape| {
+            let Some((group, _)) = shape.name.split_once('.') else { return false };
+            let own = shape.bounds().grown(shape.size);
+            let mut others = self.there().filter(|other| other.name != shape.name && other.in_group(group)).peekable();
+            matches!(shape.kind, Kind::Rect | Kind::Shape)
+                && names.contains(&shape.name)
+                && others.peek().is_some()
+                && !others.any(|other| own.touches(other.bounds()))
+        };
+        self.there().filter(is_loose).map(|shape| shape.name.clone()).collect()
+    }
+
     /// Finds the place of something new. `on_picture` turns a point of the picture into one of the screen, and
     /// `control` finds a control from the list; both in pixels of all monitors together.
     pub fn place(
@@ -1057,6 +1075,22 @@ mod tests {
         assert_eq!(sail.fill.map(color_name), Some("lightblue".into()));
         let Some(Change::Draw(smoke)) = parse("draw", "smoke circle 9,9 3 fill none") else { panic!() };
         assert_eq!(smoke.fill, None);
+    }
+
+    #[test]
+    fn notices_a_door_below_its_house() {
+        let (stage, _) = stage(&[
+            HOUSE[0],
+            HOUSE[1],
+            "draw house.door rect 920,730 980,830 brown",
+            "draw house.smoke circle 1100,200 20",
+            "draw sign rect 100,100 200,200",
+        ]);
+        let names = ["house.walls", "house.roof", "house.door", "house.smoke", "sign"].map(String::from);
+        assert_eq!(stage.loose(&names), ["house.door"]);
+        assert!(stage.loose(&names[..2]).is_empty(), "only what's new");
+        let (stage, _) = self::stage(&HOUSE);
+        assert!(stage.loose(&names).is_empty());
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -26,9 +27,10 @@ static WINDOWS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 
 const CHANGED: u32 = WM_APP + 1;
 const TICK: usize = 1;
-/// While something moves, and while only the mouse is looked at. In milliseconds.
-const MOVING: u32 = 10;
+/// How often the mouse is looked at while nothing moves, in milliseconds.
 const RESTING: u32 = 150;
+/// While something moves: about 60 times a second, also on faster screens.
+const FRAME: Duration = Duration::from_millis(12);
 
 fn stage() -> MutexGuard<'static, Stage> {
     STAGE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -67,6 +69,10 @@ pub fn draw(
 pub fn change(change: &Change) -> Result<(), String> {
     stage().apply(change, now())?;
     wake()
+}
+
+pub fn loose(names: &[String]) -> Vec<String> {
+    stage().loose(names)
 }
 
 /// Kitesurf's own windows that would be in the way of a picture.
@@ -115,14 +121,28 @@ fn run(ready: impl FnOnce(bool)) {
     let mut show = Show { drawing, cross, surface: None, was_moving: false, hovered: None };
     let mut message = MSG::default();
     unsafe {
-        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+        loop {
+            if show.was_moving {
+                let began = Instant::now();
+                show.tick();
+                // Along with the screen, which is smoother than a timer.
+                while began.elapsed() < FRAME {
+                    if DwmFlush().is_err() {
+                        thread::sleep(FRAME);
+                    }
+                }
+                if !PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    continue;
+                }
+            } else if GetMessageW(&mut message, None, 0, 0).0 <= 0 {
+                break;
+            }
             match message.message {
                 CHANGED => {
                     // Something else may have come to the top since.
                     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
                     _ = SetWindowPos(drawing, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
                     show.was_moving = true;
-                    show.tick();
                 }
                 WM_TIMER => show.tick(),
                 WM_LBUTTONUP if message.hwnd == cross => show.erase_hovered(),
@@ -168,10 +188,10 @@ impl Show {
             self.surface = None;
         }
         unsafe {
-            if marks.is_empty() && !moving {
+            if marks.is_empty() || moving {
                 _ = KillTimer(Some(self.drawing), TICK);
             } else {
-                SetTimer(Some(self.drawing), TICK, if moving { MOVING } else { RESTING }, None);
+                SetTimer(Some(self.drawing), TICK, RESTING, None);
             }
         }
     }

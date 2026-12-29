@@ -265,6 +265,10 @@ impl Desk for WinDesk {
         result
     }
 
+    fn loose(&mut self, names: &[String]) -> Vec<String> {
+        overlay::loose(names)
+    }
+
     fn settle(&mut self) -> bool {
         let mut last = Vec::new();
         let look = || {

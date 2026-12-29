@@ -21,6 +21,10 @@ pub trait Desk {
     fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String>;
     /// Waits until the screen has stopped changing, though never for long. False if it's still changing.
     fn settle(&mut self) -> bool;
+    /// Which of these parts of a drawing touch nothing else of it.
+    fn loose(&mut self, _: &[String]) -> Vec<String> {
+        Vec::new()
+    }
     /// How bright each pixel of a picture would be if it were taken now.
     fn light(&mut self, picture: &Picture) -> Option<Vec<u8>>;
 }
@@ -71,6 +75,9 @@ struct Turn {
     drew: u32,
     /// Part of the drawing didn't work, so it isn't done, whatever Claude says.
     drew_wrong: bool,
+    /// The names of what was drawn, until it has been checked. Once for each request is enough: a part may be
+    /// apart from the others because the user wants it so.
+    drawn: Option<Vec<String>>,
     look: bool,
     /// A click wasn't done because its place looks different by now.
     held_back: bool,
@@ -92,14 +99,15 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             seen = self.watch(seen)?;
         }
         let mut message = prompt::request(task, &seen);
-        let (mut useless, mut held_back) = (0, 0);
+        let (mut useless, mut held_back, mut drawn) = (0, 0, Some(Vec::new()));
         for _ in 0..MOST_TURNS {
             if self.stopped() {
                 return Ok(Outcome::Stopped);
             }
             let pictures = seen.earlier.iter().chain(&seen.picture).collect::<Vec<_>>();
             self.brain.send(&message, &pictures)?;
-            let turn = self.take_turn(&seen, held_back >= MOST_HELD_BACK)?;
+            let mut turn = self.take_turn(&seen, held_back >= MOST_HELD_BACK, drawn.take())?;
+            drawn = turn.drawn.take();
             if let Some(outcome) = turn.outcome {
                 return Ok(outcome);
             }
@@ -141,8 +149,8 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
     }
 
     /// Reads one answer, doing each action as soon as its line is complete.
-    fn take_turn(&mut self, seen: &Observation, trusting: bool) -> Result<Turn, String> {
-        let mut turn = Turn { trusting, ..Turn::default() };
+    fn take_turn(&mut self, seen: &Observation, trusting: bool, drawn: Option<Vec<String>>) -> Result<Turn, String> {
+        let mut turn = Turn { trusting, drawn, ..Turn::default() };
         let mut lines = Lines::default();
         let mut last_heard = Instant::now();
         loop {
@@ -194,7 +202,17 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 Action::Done(_) if turn.drew_wrong => {
                     turn.news.push("The rest of the drawing worked. Correct only what didn't, then done.".into());
                 }
-                Action::Done(text) => turn.outcome = Some(Outcome::Done(text)),
+                Action::Done(text) => {
+                    let loose = turn.drawn.take().map(|names| self.desk.loose(&names)).unwrap_or_default();
+                    if loose.is_empty() {
+                        turn.outcome = Some(Outcome::Done(text));
+                    } else {
+                        let loose = loose.join(" and ");
+                        turn.news.push(format!(
+                            "{loose}: this doesn't touch the rest of the drawing. If that's a mistake, move it to where it belongs. Then done."
+                        ));
+                    }
+                }
                 Action::Ask(text) => turn.outcome = Some(Outcome::Question(text)),
                 Action::Look => turn.look = true,
                 Action::Draw(change) => self.draw(change, line.trim(), seen, turn),
@@ -206,6 +224,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
     /// Drawing touches nothing, so it needs no OK and doesn't mind the user's mouse.
     fn draw(&mut self, change: Change, line: &str, seen: &Observation, turn: &mut Turn) {
         self.person.show(&change.summary());
+        if let (Change::Draw(draft), Some(drawn)) = (&change, &mut turn.drawn) {
+            drawn.push(draft.name.clone());
+        }
         match self.desk.perform(&Action::Draw(change), seen) {
             Ok(()) => turn.drew += 1,
             Err(problem) => {
@@ -375,6 +396,7 @@ mod tests {
         moving: bool,
         /// A name that can't be drawn.
         bad_drawing: &'static str,
+        loose: &'static str,
         /// How bright the screen is, one after another; it stays at the last.
         shades: VecDeque<u8>,
     }
@@ -426,6 +448,10 @@ mod tests {
 
         fn settle(&mut self) -> bool {
             !self.moving
+        }
+
+        fn loose(&mut self, names: &[String]) -> Vec<String> {
+            names.iter().filter(|name| *name == self.loose).cloned().collect()
         }
 
         fn light(&mut self, _: &Picture) -> Option<Vec<u8>> {
@@ -608,6 +634,14 @@ mod tests {
             assert!(brain.sent[1].0.contains(wrong), "Claude hears which line it was: {}", brain.sent[1].0);
             assert!(person.asked.is_empty());
         }
+    }
+
+    #[test]
+    fn a_loose_part_is_asked_about_once() {
+        let mut desk = FakeDesk { loose: "house.door", ..FakeDesk::default() };
+        let mut brain = Script::new(&["draw house.wall rect 1,1 5,5\ndraw house.door rect 2,8 3,9\ndone There", "done As asked"]);
+        assert_eq!(run(&mut brain, &mut desk, &mut FakePerson::default()), Outcome::Done("As asked".into()));
+        assert!(brain.sent[1].0.contains("house.door: this doesn't touch"), "{}", brain.sent[1].0);
     }
 
     #[test]
