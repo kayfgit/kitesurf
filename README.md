@@ -64,12 +64,12 @@ The last one uses the mouse and keyboard for a few seconds. `cargo run --example
 | | Before watching | With watching |
 | --- | --- | --- |
 | Tasks done right | 20 of 27 | 26 of 27 |
-| Typical time | 9.0 s | 4.4 s |
+| Typical time | 9.0 s | 4.2 s |
 | Messages to Claude for each task | 6.1 | 2.7 |
 | Pictures for each task | 2.9 | 3.1 |
 | Wrong clicks | 10 | 1 |
 
-The one that failed got no answer from Claude at all. Claude only gets still pictures and needs about a second for each answer, so fast games are out of reach.
+The one that failed pressed a wrong button out of 40 tiny ones. Watching itself takes about 3% of one processor core, and only while a request is running; looking before a click takes about 16 ms. Claude only gets still pictures and needs about a second for each answer, so fast games are out of reach.
 
 ## License
 
