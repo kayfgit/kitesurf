@@ -1,0 +1,139 @@
+//! Lets Claude draw on a made-up screen, one request after the other, and saves how it looks after each in
+//! `target/draw`: `cargo run --release --example draw -- "make a little house" "make it a little bigger"`.
+//! It never touches the real screen. With `KITESURF_TRACE` set it also shows what Claude wrote.
+
+#[cfg(windows)]
+fn main() {
+    use kitesurf::action::Action;
+    use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, find_claude};
+    use kitesurf::ink::{Change, Stage};
+    use kitesurf::risk::Target;
+    use kitesurf::runner::{Desk, Person, Runner};
+    use kitesurf::screen::{Control, Observation, Picture, Rect, Role};
+    use kitesurf::win::paint::paint;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    const SPACE: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+
+    struct FakeDesk {
+        stage: Stage,
+        began: Instant,
+        first: Option<f64>,
+    }
+
+    impl Desk for FakeDesk {
+        fn observe(&mut self, _: bool) -> Result<Observation, String> {
+            let rect = Rect { left: 1500, top: 90, right: 1590, bottom: 122 };
+            let button = |name: &str, right: i32| Control {
+                role: Role::Button,
+                name: name.into(),
+                rect: Rect { left: rect.left + right, right: rect.right + right, ..rect },
+                ..Control::default()
+            };
+            let controls = ["Open", "Save", "Print", "Share", "Undo", "Redo"].iter().zip((-300..).step_by(100));
+            Ok(Observation {
+                app: "app.exe".into(),
+                title: "Letter".into(),
+                controls: controls.map(|(name, right)| button(name, right)).collect(),
+                drawing: self.stage.describe(),
+                ..Observation::default()
+            })
+        }
+        fn target(&mut self, _: &Action, _: &Observation) -> Target {
+            Target::default()
+        }
+        fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String> {
+            let now = self.began.elapsed().as_secs_f64();
+            self.first.get_or_insert(now);
+            match action {
+                Action::Draw(Change::Draw(draft)) => {
+                    let control = |number: usize, name: Option<&str>| {
+                        let number = name.map_or(Ok(number), |name| seen.meant(number, name))?;
+                        seen.control(number).map(|control| control.rect).ok_or_else(|| "no such control".to_owned())
+                    };
+                    let shape = self.stage.place(draft, |_, _| None, control)?;
+                    self.stage.draw(shape, now);
+                    Ok(())
+                }
+                Action::Draw(change) => self.stage.apply(change, now),
+                _ => Err("this screen can only be drawn on".into()),
+            }
+        }
+        fn settle(&mut self) -> bool {
+            true
+        }
+        fn light(&mut self, _: &Picture) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    struct Quiet;
+    impl Person for Quiet {
+        fn show(&mut self, _: &str) {}
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            true
+        }
+        fn step_aside(&mut self) -> bool {
+            false
+        }
+    }
+
+    struct Traced(ClaudeCode, bool);
+    impl Brain for Traced {
+        fn send(&mut self, text: &str, pictures: &[&Picture]) -> Result<(), String> {
+            self.0.send(text, pictures)
+        }
+        fn next(&mut self, wait: Duration) -> Option<Event> {
+            let event = self.0.next(wait);
+            match &event {
+                Some(Event::Text(piece)) if self.1 => print!("{piece}"),
+                Some(Event::End) if self.1 => println!(),
+                _ => {}
+            }
+            event
+        }
+    }
+
+    let model = std::env::var("KITESURF_MODEL").unwrap_or_else(|_| kitesurf::settings::Settings::default().model);
+    let start =
+        || ClaudeCode::start(&Launch { program: find_claude(), model: model.clone(), system: kitesurf::prompt::SYSTEM.into() });
+    let mut brain = Traced(start().expect("Claude Code starts"), std::env::var_os("KITESURF_TRACE").is_some());
+    std::thread::sleep(Duration::from_secs(3));
+    kitesurf::win::paint::prepare();
+    let folder = std::env::var("KITESURF_OUT").unwrap_or_else(|_| "target/draw".into());
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let mut desk = FakeDesk { stage: Stage::new(SPACE), began: Instant::now(), first: None };
+    for (index, request) in std::env::args().skip(1).enumerate() {
+        // As when Claude Code was closed in between: only the drawing is still there.
+        if request == "--forget" {
+            brain.0 = start().expect("Claude Code starts");
+            std::thread::sleep(Duration::from_secs(3));
+            continue;
+        }
+        desk.first = None;
+        let asked = desk.began.elapsed().as_secs_f64();
+        let stop = AtomicBool::new(false);
+        let outcome = Runner { brain: &mut brain, desk: &mut desk, person: &mut Quiet, stop: &stop }.run(&request);
+        let done = desk.began.elapsed().as_secs_f64();
+        let first = desk.first.map_or(0.0, |first| first - asked);
+        println!("{index} \"{request}\": first line after {first:.2} s, done after {:.2} s, {outcome:?}", done - asked);
+        let (width, height) = (SPACE.width(), SPACE.height());
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        let began = Instant::now();
+        // Late enough that nothing moves anymore.
+        paint(&desk.stage.marks(done + 60.0), SPACE, &mut pixels);
+        println!("  painted in {:.1} ms", began.elapsed().as_secs_f64() * 1000.0);
+        // Half on something dark, half on something light.
+        for (at, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let back = if at as i32 % width < width / 2 { 0x24 } else { 0xF0 };
+            let solid = u32::from(pixel[3]);
+            pixel[..3].iter_mut().for_each(|part| *part = (u32::from(*part) + back * (255 - solid) / 255).min(255) as u8);
+        }
+        let encoder = jpeg_encoder::Encoder::new_file(format!("{folder}/{index}.jpg"), 85).expect("a file");
+        encoder.encode(&pixels, width as u16, height as u16, jpeg_encoder::ColorType::Bgra).expect("a picture");
+    }
+}
+
+#[cfg(not(windows))]
+fn main() {}
