@@ -13,13 +13,13 @@ use std::time::Duration;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
 use slint::{ComponentHandle, PhysicalPosition, Timer};
-use windows::Win32::Foundation::{COLORREF, HWND, POINT};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW,
-    WS_EX_NOACTIVATE,
+    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetForegroundWindow,
+    SetWindowLongPtrW, WS_EX_NOACTIVATE,
 };
 
 use kitesurf::action::Chord;
@@ -34,6 +34,7 @@ slint::include_modules!();
 
 /// How long a good result stays on the screen if nobody touches the box.
 const SHOW_RESULT: Duration = Duration::from_secs(8);
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
 struct Open {
     view: KitesurfBox,
@@ -101,9 +102,11 @@ pub fn finish(outcome: Outcome) {
         // Clicking the box may give it the keyboard again.
         open.take_keyboard(true);
         if leave {
-            open.closing.start(slint::TimerMode::SingleShot, SHOW_RESULT, || {
-                let in_use = current().is_some_and(|open| open.native() == Some(unsafe { GetForegroundWindow() }));
-                if !in_use && !worker::is_busy() {
+            let mut unused = Duration::ZERO;
+            open.closing.start(slint::TimerMode::Repeated, LOOK_AGAIN, move || {
+                let in_use = worker::is_busy() || current().is_some_and(|open| open.is_in_use());
+                unused = if in_use { Duration::ZERO } else { unused + LOOK_AGAIN };
+                if unused >= SHOW_RESULT {
                     close();
                 }
             });
@@ -222,10 +225,22 @@ impl Open {
         // From here on the box may not take the keyboard from the app Claude is typing in, not even when
         // it's clicked.
         self.take_keyboard(false);
-        if let Some(window) = windows_list::front().or(self.before) {
+        if let Some(window) = windows_list::front().or(self.before.filter(|before| !windows_list::is_minimized(*before))) {
             windows_list::bring_to_front(window);
         }
         worker::run(request.into(), self.native());
+    }
+
+    /// Being typed in, or under the mouse.
+    fn is_in_use(&self) -> bool {
+        let Some(window) = self.native() else { return false };
+        let (mut at, mut area) = (POINT::default(), RECT::default());
+        unsafe {
+            _ = GetCursorPos(&mut at);
+            _ = GetWindowRect(window, &mut area);
+            let is_under_mouse = (area.left..area.right).contains(&at.x) && (area.top..area.bottom).contains(&at.y);
+            is_under_mouse || GetForegroundWindow() == window || !self.view.get_typed().is_empty()
+        }
     }
 
     fn native(&self) -> Option<HWND> {
