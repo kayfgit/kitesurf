@@ -16,3 +16,5 @@
 - Pauses while you use the mouse or keyboard
 - Never reads or types passwords, and stays out of password managers and the programs you list
 - An icon by the clock, with a settings file and starting with Windows
+- Checks every click by name as well as number, so a mixed-up number doesn't press the wrong thing
+- Puts text into Windows 11's Notepad in one piece, because it garbles fast typing
