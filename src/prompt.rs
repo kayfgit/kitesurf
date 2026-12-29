@@ -11,7 +11,7 @@ key ctrl+s       press a key or combination
 scroll down 3    scroll the window (up, down, left, right)
 wait 10          wait until something new has come up on the screen, at most 10 seconds
 look             get a picture of the window; without a list of controls you always get one
-click 640,360 "Save"  press a point on the picture, in its pixels; always with the name of what's there
+click X,Y "Save"  press a point on the last picture; X and Y are where you see it, in pixels; always with the name of what's there
 done TEXT        finished; TEXT is one short sentence for the user, in the language of the request
 ask TEXT         you can't go on without an answer from the user
 
@@ -68,9 +68,17 @@ mod tests {
         let examples = SYSTEM.lines().skip(1).take_while(|line| !line.is_empty()).collect::<Vec<_>>();
         assert_eq!(examples.len(), 11);
         for line in examples {
-            let example = line.split("  ").next().unwrap();
-            assert!(matches!(parse_line(example), Some(Ok(_))), "{example}");
+            let example = line.split("  ").next().unwrap().replace("X,Y", "3,4");
+            assert!(matches!(parse_line(&example), Some(Ok(_))), "{example}");
         }
+    }
+
+    /// Claude clicked at the example's own point, as if the button were there.
+    #[test]
+    fn the_prompt_has_no_point_to_copy() {
+        let is_point =
+            |word: &str| word.split_once(',').is_some_and(|(x, y)| x.parse::<u32>().is_ok() && y.parse::<u32>().is_ok());
+        assert_eq!(SYSTEM.split_whitespace().find(|word| is_point(word)), None);
     }
 
     #[test]

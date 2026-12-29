@@ -129,7 +129,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
     fn is_outdated(&mut self, step: &Step, seen: &Observation, turn: &Turn) -> bool {
         let (Action::Press(_, Spot::Point(x, y)), Some(picture)) = (&step.action, &seen.picture) else { return false };
         let part = watch::around(picture, *x, *y, turn.did == 0);
-        !turn.trusting && self.desk.light(picture).is_some_and(|now| watch::has_changed(picture, part, &now))
+        // It was already moving when Claude chose it, so another change says nothing.
+        let always_moves = seen.earlier.as_ref().is_some_and(|earlier| watch::has_changed(earlier, part, &picture.light));
+        !turn.trusting && !always_moves && self.desk.light(picture).is_some_and(|now| watch::has_changed(picture, part, &now))
     }
 
     /// Reads one answer, doing each action as soon as its line is complete.
@@ -546,6 +548,16 @@ mod tests {
         let mut brain = Script::new(&["click 20,20", "click 20,20", "click 20,20", "done"]);
         assert_eq!(run(&mut brain, &mut desk, &mut FakePerson::default()), Outcome::Done(String::new()));
         assert_eq!(desk.done.len(), 1);
+    }
+
+    /// As in a video: both pictures already showed that this place never looks the same.
+    #[test]
+    fn a_click_on_something_moving_is_done_at_once() {
+        let shades = (0..20).map(|i| if i % 2 == 0 { 0 } else { 200 }).collect();
+        let mut desk = FakeDesk { bare: true, moving: true, shades, ..FakeDesk::default() };
+        let mut brain = Script::new(&["click 20,20 \"Video\"", "done"]);
+        run(&mut brain, &mut desk, &mut FakePerson::default());
+        assert_eq!(desk.done, [Action::Press(Press::Click, Spot::Point(20, 20))]);
     }
 
     #[test]

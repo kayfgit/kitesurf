@@ -11,7 +11,18 @@ fn main() {
     use kitesurf::screen::Picture;
     use kitesurf::win::{Com, desk::WinDesk, guard};
     use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
     use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+
+    /// Seconds of work this program has done.
+    fn processor_time() -> f64 {
+        let mut times = [FILETIME::default(); 4];
+        let [made, ended, kernel, user] = &mut times;
+        unsafe { _ = GetProcessTimes(GetCurrentProcess(), made, ended, kernel, user) };
+        let seconds = |time: FILETIME| f64::from(time.dwLowDateTime) / 1e7 + f64::from(time.dwHighDateTime) * 429.496_729_6;
+        seconds(times[2]) + seconds(times[3])
+    }
 
     struct Terminal(Instant);
     impl Person for Terminal {
@@ -63,6 +74,17 @@ fn main() {
         let began = Instant::now();
         desk.settle();
         println!("settle: {:.0} ms", began.elapsed().as_secs_f64() * 1000.0);
+        if let Some(picture) = &seen.picture {
+            let began = Instant::now();
+            for _ in 0..10 {
+                desk.light(picture);
+            }
+            println!("looking before a click: {:.0} ms", began.elapsed().as_secs_f64() * 100.0);
+        }
+        let (began, worked) = (Instant::now(), processor_time());
+        desk.perform(&Action::Wait(5), &seen).expect("waiting works");
+        let (waited, worked) = (began.elapsed().as_secs_f64(), processor_time() - worked);
+        println!("watching: {:.1}% of one core for {waited:.1} s", worked / waited * 100.0);
         println!("{}", seen.describe());
         return;
     }

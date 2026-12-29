@@ -189,9 +189,10 @@ fn written(text: &str) -> String {
 
 impl Observation {
     /// Whether the list says too little to work with, as in games, drawing apps and many others that draw
-    /// everything themselves. Every window has a few buttons in its frame.
+    /// everything themselves. Every window has a few buttons in its frame, and menus only say what's in them.
     pub fn is_bare(&self) -> bool {
-        !self.off_limits && self.controls.iter().filter(|control| control.role != Role::Text).count() < FEWEST_CONTROLS
+        let useful = |control: &&Control| !matches!(control.role, Role::Text | Role::Menu);
+        !self.off_limits && self.controls.iter().filter(useful).count() < FEWEST_CONTROLS
     }
 
     /// Controls are numbered from 1, as Claude refers to them.
@@ -351,6 +352,9 @@ mod tests {
         };
         assert!(window(0).is_bare() && window(4).is_bare());
         assert!(!window(12).is_bare());
+        let mut with_menus = window(3);
+        with_menus.controls.extend((0..9).map(|i| control(Role::Menu, "File", i * 60)));
+        assert!(with_menus.is_bare(), "menus say nothing about what's in the window");
         assert!(!Observation { off_limits: true, ..window(0) }.is_bare());
     }
 
