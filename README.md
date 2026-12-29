@@ -50,7 +50,7 @@ The checks before risky actions go by the names of buttons, in English and Portu
 2. `src/brain.rs` sends the list to Claude Code, which runs unchanged and hidden, with its own tools turned off.
 3. Claude answers in short lines such as `click 12 "Save"` (`src/action.rs`). Each runs as soon as its line is complete, after the name has been checked against the list and `src/risk.rs` has checked that it's safe.
 4. `src/watch.rs` keeps an eye on the screen in between, on your PC and without Claude. It compares small pictures to know when a window has finished changing, and looks at the place of a click right before clicking there. If that looks different from the picture Claude saw, Kitesurf doesn't click and shows Claude the new screen.
-5. `src/ink.rs` keeps the drawing as named parts, such as `house.door`. To change it, Claude only writes something like `scale house 1.25`, and your PC works out the rest, so nothing else about the drawing changes. `src/win/paint.rs` paints it with what comes with Windows, and `src/win/overlay.rs` shows it in a see-through window only as large as the drawing.
+5. `src/ink.rs` keeps the drawing as named parts, such as `house.door`. To change it, Claude only writes something like `scale house 1.25`, and your PC works out the rest, so nothing else about the drawing changes. If a solid part Claude just drew touches nothing else of its drawing, such as a door below its house, Kitesurf asks Claude about it once before calling it done. `src/win/paint.rs` paints it with what comes with Windows, and `src/win/overlay.rs` shows it in a see-through window only as large as the drawing.
 6. `src/runner.rs` repeats that until Claude says it's done.
 
 Claude Code starts when the box opens and closes after two and a half minutes without use, because it takes much more memory: around 200 MB. Kitesurf itself takes about 2 MB of its own before the box is first opened, and 6 MB after some use (12 and 35 MB with what it shares with Windows), and no processor time while idle.
@@ -79,7 +79,7 @@ The last one uses the screen, mouse and keyboard for a few seconds. `cargo run -
 
 The one that failed pressed a wrong button out of 40 tiny ones. Watching itself takes about 3% of one processor core, and only while a request is running; looking before a click takes about 16 ms. Claude only gets still pictures and needs about a second for each answer, so fast games are out of reach.
 
-`cargo run --release --example draw -- "make a little house" "make it a little bigger"` lets Claude draw on a made-up screen and saves how it looks after each request in `target/draw`. In one try of each on the same PC, the first line of a simple drawing came after 1 to 3.4 seconds (5.6 for a whole scene), and eight changes in a row to a house were all right, each done in 0.7 to 1.4 seconds.
+`cargo run --release --example draw -- "make a little house" "make it a little bigger"` lets Claude draw on a made-up screen and saves how it looks after each request in `target/draw`. In one try of each on the same PC, the first line of a simple drawing came after 1 to 3.4 seconds (5.6 for a whole scene), and eight changes in a row to a house were all right, each done in 0.7 to 1.4 seconds. While something moves, it's painted about 60 times a second with 17 to 19% of one processor core; a drawing at rest takes no processor time worth measuring.
 
 ## License
 
