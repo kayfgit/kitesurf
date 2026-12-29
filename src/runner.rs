@@ -7,17 +7,21 @@ use crate::action::{Action, Lines, Press, Spot, Step, parse_line};
 use crate::brain::{Brain, Event};
 use crate::prompt;
 use crate::risk::{Target, Verdict, judge};
-use crate::screen::Observation;
+use crate::screen::{Observation, Picture};
+use crate::watch;
 
 /// The PC, as the runner needs it.
 pub trait Desk {
+    /// With a picture if asked for, and also whenever the list of controls says too little.
     fn observe(&mut self, picture: bool) -> Result<Observation, String>;
     /// What an action would touch right now, for the safety rules.
     fn target(&mut self, action: &Action, seen: &Observation) -> Target;
     /// Err holds what to tell Claude.
     fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String>;
-    /// Waits until the screen has stopped changing, though never for long.
-    fn settle(&mut self);
+    /// Waits until the screen has stopped changing, though never for long. False if it's still changing.
+    fn settle(&mut self) -> bool;
+    /// How bright each pixel of a picture would be if it were taken now.
+    fn light(&mut self, picture: &Picture) -> Option<Vec<u8>>;
 }
 
 /// The person at the PC.
@@ -41,6 +45,10 @@ pub enum Outcome {
 const MOST_TURNS: u32 = 40;
 /// Turns in a row where nothing worked before giving up.
 const MOST_USELESS_TURNS: u32 = 4;
+/// How far apart the two pictures of a moving screen are.
+const BETWEEN_PICTURES: Duration = Duration::from_millis(400);
+/// Turns in a row in which a click is held back because its place changed. Some places never stop changing.
+const MOST_HELD_BACK: u32 = 2;
 const LONGEST_SILENCE: Duration = Duration::from_secs(60);
 
 pub struct Runner<'a, B, D, P> {
@@ -50,12 +58,19 @@ pub struct Runner<'a, B, D, P> {
     pub stop: &'a AtomicBool,
 }
 
+/// For an answer in plain words, which the user would never see.
+const SAY_WITH_DONE: &str = "Anything for the user goes on one line after done, and nothing else is said.";
+
 /// How the actions of one answer went.
 #[derive(Default)]
 struct Turn {
     news: Vec<String>,
     did: u32,
     look: bool,
+    /// A click wasn't done because its place looks different by now.
+    held_back: bool,
+    /// Click even where the screen changed.
+    trusting: bool,
     /// No more actions from this answer: one failed, or the screen isn't what Claude thinks.
     broken: bool,
     outcome: Option<Outcome>,
@@ -68,14 +83,18 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
 
     fn try_run(&mut self, task: &str) -> Result<Outcome, String> {
         let mut seen = self.desk.observe(false)?;
+        if seen.picture.is_some() && !self.desk.settle() {
+            seen = self.watch(seen)?;
+        }
         let mut message = prompt::request(task, &seen);
-        let mut useless = 0;
+        let (mut useless, mut held_back) = (0, 0);
         for _ in 0..MOST_TURNS {
             if self.stopped() {
                 return Ok(Outcome::Stopped);
             }
-            self.brain.send(&message, seen.picture.as_ref())?;
-            let turn = self.take_turn(&seen)?;
+            let pictures = seen.earlier.iter().chain(&seen.picture).collect::<Vec<_>>();
+            self.brain.send(&message, &pictures)?;
+            let turn = self.take_turn(&seen, held_back >= MOST_HELD_BACK)?;
             if let Some(outcome) = turn.outcome {
                 return Ok(outcome);
             }
@@ -83,16 +102,39 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             if useless == MOST_USELESS_TURNS {
                 return Ok(Outcome::Failed("Claude got stuck, so Kitesurf stopped.".into()));
             }
-            self.desk.settle();
-            seen = self.desk.observe(turn.look)?;
+            held_back = if turn.held_back { held_back + 1 } else { 0 };
+            let still = self.desk.settle();
+            seen = self.desk.observe(turn.look || turn.held_back)?;
+            if !still && seen.picture.is_some() {
+                seen = self.watch(seen)?;
+            }
             message = prompt::update(&turn.news, &seen);
         }
         Ok(Outcome::Failed("This took too many steps, so Kitesurf stopped.".into()))
     }
 
+    /// Looks again a moment later, so that Claude sees what's moving and where to.
+    fn watch(&mut self, seen: Observation) -> Result<Observation, String> {
+        let began = Instant::now();
+        while began.elapsed() < BETWEEN_PICTURES && !self.stopped() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut later = self.desk.observe(true)?;
+        // Another window may have come up in between; that's no movement.
+        later.earlier = seen.picture.filter(|earlier| later.picture.as_ref().is_some_and(|now| now.area == earlier.area));
+        Ok(later)
+    }
+
+    /// Whether a click on the picture would land on something other than what Claude saw there.
+    fn is_outdated(&mut self, step: &Step, seen: &Observation, turn: &Turn) -> bool {
+        let (Action::Press(_, Spot::Point(x, y)), Some(picture)) = (&step.action, &seen.picture) else { return false };
+        let part = watch::around(picture, *x, *y, turn.did == 0);
+        !turn.trusting && self.desk.light(picture).is_some_and(|now| watch::has_changed(picture, part, &now))
+    }
+
     /// Reads one answer, doing each action as soon as its line is complete.
-    fn take_turn(&mut self, seen: &Observation) -> Result<Turn, String> {
-        let mut turn = Turn::default();
+    fn take_turn(&mut self, seen: &Observation, trusting: bool) -> Result<Turn, String> {
+        let mut turn = Turn { trusting, ..Turn::default() };
         let mut lines = Lines::default();
         let mut last_heard = Instant::now();
         loop {
@@ -130,7 +172,12 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         }
         match parse_line(line) {
             None => {}
-            Some(Err(problem)) => turn.news.push(problem),
+            Some(Err(problem)) => {
+                // Said once is enough.
+                if !turn.news.iter().any(|news| news.ends_with(SAY_WITH_DONE)) {
+                    turn.news.push(format!("{problem}. {SAY_WITH_DONE}"));
+                }
+            }
             Some(Ok(step)) => match step.action {
                 Action::Done(text) => turn.outcome = Some(Outcome::Done(text)),
                 Action::Ask(text) => turn.outcome = Some(Outcome::Question(text)),
@@ -161,8 +208,15 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 }
             }
         }
-        let summary = summarize(&step.action, seen);
-        match judge(&step, &self.desk.target(&step.action, seen)) {
+        if self.is_outdated(&step, seen, turn) {
+            return hold_back(line, turn);
+        }
+        let target = self.desk.target(&step.action, seen);
+        let mut summary = summarize(&step.action, seen);
+        if let (Action::Press(_, Spot::Point(..)), Some(name)) = (&step.action, &step.name) {
+            summary = summary.replace("on the window", &short(name));
+        }
+        match judge(&step, &target) {
             Verdict::Go => {}
             Verdict::Refuse(reason) => {
                 turn.broken = true;
@@ -174,6 +228,10 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                     turn.outcome =
                         Some(if self.stopped() { Outcome::Stopped } else { Outcome::Done(format!("Left out: {summary}")) });
                     return;
+                }
+                // Answering takes a while.
+                if self.is_outdated(&step, seen, turn) {
+                    return hold_back(line, turn);
                 }
             }
         }
@@ -197,12 +255,20 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
     }
 }
 
+fn hold_back(line: &str, turn: &mut Turn) {
+    (turn.broken, turn.held_back) = (true, true);
+    turn.news.push(format!(
+        "\"{line}\" and what followed wasn't done: that place doesn't look like it did in the picture anymore. This is how it looks now."
+    ));
+}
+
+fn short(text: &str) -> String {
+    let line = text.replace(['\n', '\t'], " ");
+    if line.chars().count() > 48 { format!("{}…", line.chars().take(47).collect::<String>()) } else { line }
+}
+
 /// An action in words, for the person.
 pub fn summarize(action: &Action, seen: &Observation) -> String {
-    let short = |text: &str| {
-        let line = text.replace(['\n', '\t'], " ");
-        if line.chars().count() > 48 { format!("{}…", line.chars().take(47).collect::<String>()) } else { line }
-    };
     match action {
         Action::Open(name) => format!("Open {}", short(name)),
         Action::Switch(number) => {
@@ -228,7 +294,7 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
         Action::Type(text) => format!("Type \"{}\"", short(text)),
         Action::Key(chord) => format!("Press {}", chord.name()),
         Action::Scroll(direction, _) => format!("Scroll {}", format!("{direction:?}").to_lowercase()),
-        Action::Wait => "Wait a moment".into(),
+        Action::Wait(_) => "Wait for the screen".into(),
         Action::Look => "Look closer".into(),
         Action::Done(text) | Action::Ask(text) => text.clone(),
     }
@@ -244,7 +310,7 @@ mod tests {
     struct Script {
         answers: VecDeque<&'static str>,
         events: VecDeque<Event>,
-        sent: Vec<(String, bool)>,
+        sent: Vec<(String, usize)>,
     }
 
     impl Script {
@@ -254,8 +320,8 @@ mod tests {
     }
 
     impl Brain for Script {
-        fn send(&mut self, text: &str, picture: Option<&Picture>) -> Result<(), String> {
-            self.sent.push((text.into(), picture.is_some()));
+        fn send(&mut self, text: &str, pictures: &[&Picture]) -> Result<(), String> {
+            self.sent.push((text.into(), pictures.len()));
             let answer = self.answers.pop_front().ok_or("nothing left to say")?;
             for piece in answer.as_bytes().chunks(3) {
                 self.events.push_back(Event::Text(String::from_utf8(piece.to_vec()).unwrap()));
@@ -275,6 +341,17 @@ mod tests {
         fails: Option<Action>,
         password: bool,
         off_limits: bool,
+        /// Lists nothing, so there are always pictures.
+        bare: bool,
+        moving: bool,
+        /// How bright the screen is, one after another; it stays at the last.
+        shades: VecDeque<u8>,
+    }
+
+    impl FakeDesk {
+        fn shade(&mut self) -> u8 {
+            if self.shades.len() > 1 { self.shades.pop_front().unwrap() } else { self.shades.front().copied().unwrap_or(0) }
+        }
     }
 
     impl Desk for FakeDesk {
@@ -287,9 +364,10 @@ mod tests {
                 focused: false,
                 source: 0,
             };
+            let light = vec![self.shade(); 40 * 40];
             Ok(Observation {
-                controls: vec![control("Save"), control("Send")],
-                picture: picture.then(|| Picture { jpeg: vec![0], width: 10, height: 10, area: Rect::default() }),
+                controls: if self.bare { vec![] } else { vec![control("Save"), control("Send")] },
+                picture: (picture || self.bare).then(|| Picture { light, width: 40, height: 40, ..Picture::default() }),
                 ..Observation::default()
             })
         }
@@ -310,7 +388,13 @@ mod tests {
             Ok(())
         }
 
-        fn settle(&mut self) {}
+        fn settle(&mut self) -> bool {
+            !self.moving
+        }
+
+        fn light(&mut self, _: &Picture) -> Option<Vec<u8>> {
+            Some(vec![self.shade(); 40 * 40])
+        }
     }
 
     #[derive(Default)]
@@ -420,8 +504,65 @@ mod tests {
         let mut brain = Script::new(&["look\nclick 1", "click 1", "done"]);
         let mut desk = FakeDesk::default();
         run(&mut brain, &mut desk, &mut FakePerson::default());
-        assert_eq!(brain.sent.iter().map(|(_, picture)| *picture).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(brain.sent.iter().map(|(_, pictures)| *pictures).collect::<Vec<_>>(), [0, 1, 0]);
         assert_eq!(desk.done.len(), 1, "the click after look was for a screen Claude hadn't seen");
+    }
+
+    #[test]
+    fn an_app_without_a_list_always_comes_with_a_picture() {
+        let mut brain = Script::new(&["click 5,5\nclick 9,9", "done"]);
+        let mut desk = FakeDesk { bare: true, ..FakeDesk::default() };
+        run(&mut brain, &mut desk, &mut FakePerson::default());
+        assert_eq!(brain.sent.iter().map(|(_, pictures)| *pictures).collect::<Vec<_>>(), [1, 1]);
+        assert_eq!(desk.done.len(), 2);
+        assert!(brain.sent[0].0.contains("40x40 pixels"), "{}", brain.sent[0].0);
+    }
+
+    #[test]
+    fn a_moving_screen_comes_with_two_pictures() {
+        let mut brain = Script::new(&["done up"]);
+        let mut desk = FakeDesk { bare: true, moving: true, ..FakeDesk::default() };
+        run(&mut brain, &mut desk, &mut FakePerson::default());
+        assert_eq!(brain.sent[0].1, 2);
+        assert!(brain.sent[0].0.contains("earlier"), "{}", brain.sent[0].0);
+    }
+
+    #[test]
+    fn a_click_is_held_back_when_its_place_changed() {
+        // Seen dark, bright by the time of the first click, and still so after that.
+        let mut desk = FakeDesk { bare: true, shades: [10, 200].into(), ..FakeDesk::default() };
+        let mut brain = Script::new(&["click 20,20 \"OK\"\ntype hi", "click 20,20 \"OK\"", "done"]);
+        let mut person = FakePerson::default();
+        run(&mut brain, &mut desk, &mut person);
+        assert_eq!(desk.done, [Action::Press(Press::Click, Spot::Point(20, 20))], "only the second time");
+        assert!(brain.sent[1].0.contains("doesn't look like it did"), "{}", brain.sent[1].0);
+        assert_eq!(person.shown, ["Click OK"]);
+    }
+
+    #[test]
+    fn a_place_that_never_stops_changing_is_clicked_in_the_end() {
+        let shades = (0..20).map(|i| if i % 2 == 0 { 0 } else { 200 }).collect();
+        let mut desk = FakeDesk { bare: true, shades, ..FakeDesk::default() };
+        let mut brain = Script::new(&["click 20,20", "click 20,20", "click 20,20", "done"]);
+        assert_eq!(run(&mut brain, &mut desk, &mut FakePerson::default()), Outcome::Done(String::new()));
+        assert_eq!(desk.done.len(), 1);
+    }
+
+    #[test]
+    fn a_risky_name_on_a_picture_asks_too() {
+        let mut desk = FakeDesk { bare: true, ..FakeDesk::default() };
+        let mut person = FakePerson::default();
+        let outcome = run(&mut Script::new(&["click 5,5 \"Delete all\""]), &mut desk, &mut person);
+        assert_eq!(person.asked, ["Click Delete all"]);
+        assert!(desk.done.is_empty());
+        assert_eq!(outcome, Outcome::Done("Left out: Click Delete all".into()));
+    }
+
+    #[test]
+    fn an_answer_without_done_is_told_where_it_belongs() {
+        let mut brain = Script::new(&["left", "done left"]);
+        assert_eq!(run(&mut brain, &mut FakeDesk::default(), &mut FakePerson::default()), Outcome::Done("left".into()));
+        assert!(brain.sent[1].0.contains("after done"), "{}", brain.sent[1].0);
     }
 
     #[test]

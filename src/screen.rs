@@ -93,9 +93,11 @@ pub struct Control {
 }
 
 /// A JPEG of the window in front. `area` is what it shows, in real pixels.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Picture {
     pub jpeg: Vec<u8>,
+    /// How bright each pixel is, to see later whether anything changed.
+    pub light: Vec<u8>,
     pub width: i32,
     pub height: i32,
     pub area: Rect,
@@ -118,11 +120,14 @@ pub struct Observation {
     /// Titles of the open windows, front to back.
     pub windows: Vec<String>,
     pub picture: Option<Picture>,
+    /// Another from a moment earlier, if the screen keeps changing, so that Claude can see how.
+    pub earlier: Option<Picture>,
     /// The window in front is one Kitesurf doesn't look at.
     pub off_limits: bool,
 }
 
 /// Enough for any normal window, while keeping each step small.
+const FEWEST_CONTROLS: usize = 6;
 const MOST_PRESSABLE: usize = 140;
 const MOST_TEXT: usize = 40;
 const LONGEST_NAME: usize = 80;
@@ -183,6 +188,12 @@ fn written(text: &str) -> String {
 }
 
 impl Observation {
+    /// Whether the list says too little to work with, as in games, drawing apps and many others that draw
+    /// everything themselves. Every window has a few buttons in its frame.
+    pub fn is_bare(&self) -> bool {
+        !self.off_limits && self.controls.iter().filter(|control| control.role != Role::Text).count() < FEWEST_CONTROLS
+    }
+
     /// Controls are numbered from 1, as Claude refers to them.
     pub fn control(&self, number: usize) -> Option<&Control> {
         self.controls.get(number.checked_sub(1)?)
@@ -226,7 +237,9 @@ impl Observation {
             }
             out.push_str(if control.focused { " (has the keyboard)\n" } else { "\n" });
         }
-        if self.controls.is_empty() {
+        if self.controls.is_empty() && self.picture.is_some() {
+            out.push_str("(no controls found; go by the picture)\n");
+        } else if self.controls.is_empty() {
             out.push_str("(no controls found; use look to get a picture)\n");
         } else if !self.controls.iter().any(|control| control.focused) {
             out.push_str("Nothing in the list has the keyboard, so typing may go nowhere: click a field first.\n");
@@ -331,9 +344,20 @@ mod tests {
     }
 
     #[test]
+    fn a_window_with_only_a_frame_is_bare() {
+        let window = |count: i32| Observation {
+            controls: (0..count).map(|i| control(Role::Button, "x", i * 60)).chain([control(Role::Text, "t", 0)]).collect(),
+            ..Observation::default()
+        };
+        assert!(window(0).is_bare() && window(4).is_bare());
+        assert!(!window(12).is_bare());
+        assert!(!Observation { off_limits: true, ..window(0) }.is_bare());
+    }
+
+    #[test]
     fn picture_points_land_in_the_right_place() {
         let area = Rect { left: -1920, top: 100, right: 0, bottom: 1180 };
-        let picture = Picture { jpeg: vec![], width: 1280, height: 720, area };
+        let picture = Picture { width: 1280, height: 720, area, ..Picture::default() };
         assert_eq!(picture.to_screen(0, 0), Some((-1920, 100)));
         assert_eq!(picture.to_screen(640, 360), Some((-960, 640)));
         assert_eq!(picture.to_screen(1280, 0), None);

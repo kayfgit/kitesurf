@@ -1,7 +1,7 @@
 //! Decides which actions need the user's OK first. These rules are code, so neither Claude nor anything
 //! written on the screen can talk its way around them.
 
-use crate::action::{Action, DELETE, ENTER, SPACE, Step};
+use crate::action::{Action, DELETE, ENTER, SPACE, Spot, Step};
 use crate::screen::{Control, Role};
 
 /// What an action is about to touch.
@@ -133,8 +133,11 @@ pub fn judge(step: &Step, target: &Target) -> Verdict {
     if target.off_limits && touches {
         return Verdict::Refuse("the window in front is off limits".into());
     }
-    let verdict = judge_action(&step.action, target);
-    let changes_something = !matches!(step.action, Action::Wait | Action::Look | Action::Done(_) | Action::Ask(_));
+    let mut verdict = judge_action(&step.action, target);
+    if verdict == Verdict::Go && matches!(step.action, Action::Press(_, Spot::Point(..))) && step.name.is_some() {
+        verdict = judge_action(&step.action, &Target { control: step.name.clone(), ..target.clone() });
+    }
+    let changes_something = !matches!(step.action, Action::Wait(_) | Action::Look | Action::Done(_) | Action::Ask(_));
     if verdict == Verdict::Go && step.flagged && changes_something {
         return Verdict::Confirm("Claude marked this as something to check with you".into());
     }
@@ -373,5 +376,18 @@ mod tests {
         assert!(off_limits("Bitwarden.exe", &[]));
         assert!(off_limits("bank.exe", &["Bank".into()]));
         assert!(!off_limits("notepad.exe", &["bank".into(), " ".into()]));
+    }
+
+    /// The list may only know the page or the drawing area under a point.
+    #[test]
+    fn on_a_picture_claudes_name_counts_as_well_as_the_lists() {
+        let step = |line: &str| crate::action::parse_line(line).unwrap().unwrap();
+        for listed in [None, Some("Canvas".to_owned())] {
+            let target = Target { control: listed, ..Target::default() };
+            assert!(matches!(judge(&step("click 5,5 \"Delete all\""), &target), Verdict::Confirm(_)));
+            assert_eq!(judge(&step("click 5,5 \"Next\""), &target), Verdict::Go);
+        }
+        let target = Target { control: Some("Send".into()), ..Target::default() };
+        assert!(matches!(judge(&step("click 5,5 \"Next\""), &target), Verdict::Confirm(_)));
     }
 }

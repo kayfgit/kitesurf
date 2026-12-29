@@ -29,11 +29,11 @@ fn main() {
 
     struct Traced(ClaudeCode, bool);
     impl Brain for Traced {
-        fn send(&mut self, text: &str, picture: Option<&Picture>) -> Result<(), String> {
+        fn send(&mut self, text: &str, pictures: &[&Picture]) -> Result<(), String> {
             if self.1 {
                 println!("\n>>> {text}<<<");
             }
-            self.0.send(text, picture)
+            self.0.send(text, pictures)
         }
         fn next(&mut self, wait: Duration) -> Option<Event> {
             let event = self.0.next(wait);

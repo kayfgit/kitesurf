@@ -7,6 +7,7 @@ use kitesurf::action::{Action, Spot};
 use kitesurf::risk::Target;
 use kitesurf::runner::{Desk, Person};
 use kitesurf::screen::{Observation, Picture, Rect};
+use kitesurf::watch::{self, SMALL};
 
 use crate::apps::{App, background};
 use crate::canvas::{Canvas, HEIGHT, WIDTH};
@@ -17,12 +18,13 @@ pub struct FakeDesk {
     pub app: Box<dyn App>,
     pub pictures: u32,
     canvas: Canvas,
+    known: Vec<u8>,
     began: Instant,
 }
 
 impl FakeDesk {
     pub fn new(app: Box<dyn App>) -> Self {
-        Self { app, pictures: 0, canvas: Canvas::new(), began: Instant::now() }
+        Self { app, pictures: 0, canvas: Canvas::new(), known: Vec::new(), began: Instant::now() }
     }
 
     fn now(&self) -> f64 {
@@ -35,32 +37,33 @@ impl FakeDesk {
         self.canvas.pixels()
     }
 
-    /// The screen at 64 x 36, as in `WinDesk`.
-    fn small(&self) -> Vec<u32> {
-        let mut cells = vec![0; 64 * 36 * 3];
+    /// Averages, like the way the real screen is shrunk.
+    fn small(&self) -> Vec<u8> {
+        let (across, down) = SMALL;
+        let mut cells = vec![0u32; (across * down * 4) as usize];
         for (index, pixel) in self.draw().as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = (index as i32 % WIDTH, index as i32 / WIDTH);
-            let cell = ((y * 36 / HEIGHT) * 64 + x * 64 / WIDTH) as usize;
+            let cell = ((y * down / HEIGHT) * across + x * across / WIDTH) as usize;
             for part in 0..3 {
-                cells[cell * 3 + part] += u32::from(pixel[part]);
+                cells[cell * 4 + part] += u32::from(pixel[part]);
             }
         }
-        cells.iter().map(|sum| sum / 440).collect()
+        let each = (WIDTH * HEIGHT / (across * down)) as u32;
+        cells.iter().map(|sum| (sum / each).min(255) as u8).collect()
     }
 }
 
 impl Desk for FakeDesk {
-    fn observe(&mut self, picture: bool) -> Result<Observation, String> {
-        let mut seen = Observation { app: "app.exe".into(), title: "App".into(), ..Observation::default() };
-        if picture {
-            let mut jpeg = Vec::new();
-            let encoder = jpeg_encoder::Encoder::new(&mut jpeg, 75);
-            encoder.encode(self.draw(), WIDTH as u16, HEIGHT as u16, jpeg_encoder::ColorType::Bgra).expect("a picture");
-            seen.picture = Some(Picture { jpeg, width: WIDTH, height: HEIGHT, area: SCREEN });
-            self.pictures += 1;
-            self.app.seen(self.now());
-        }
-        Ok(seen)
+    /// Nothing is ever listed here, so there's always a picture.
+    fn observe(&mut self, _: bool) -> Result<Observation, String> {
+        let mut jpeg = Vec::new();
+        let encoder = jpeg_encoder::Encoder::new(&mut jpeg, 75);
+        let pixels = self.draw();
+        encoder.encode(pixels, WIDTH as u16, HEIGHT as u16, jpeg_encoder::ColorType::Bgra).expect("a picture");
+        let picture = Picture { jpeg, light: watch::light(pixels), width: WIDTH, height: HEIGHT, area: SCREEN };
+        self.pictures += 1;
+        self.app.seen(self.now());
+        Ok(Observation { app: "app.exe".into(), title: "App".into(), picture: Some(picture), ..Observation::default() })
     }
 
     fn target(&mut self, _: &Action, _: &Observation) -> Target {
@@ -78,7 +81,9 @@ impl Desk for FakeDesk {
             Action::Press(..) => return Err("there's no control with that number".into()),
             Action::Type(text) => self.app.typed(text, now),
             Action::Key(chord) => self.app.key(&chord.name(), now),
-            Action::Wait => sleep(Duration::from_secs(1)),
+            Action::Wait(seconds) => {
+                watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), || self.small(), || false);
+            }
             Action::Open(_) => return Err("no installed app has that name".into()),
             Action::Switch(_) => return Err("there's no window with that number".into()),
             _ => {}
@@ -88,29 +93,26 @@ impl Desk for FakeDesk {
         Ok(())
     }
 
-    fn settle(&mut self) {
-        let began = Instant::now();
-        sleep(Duration::from_millis(60));
-        let mut before = self.small();
-        while began.elapsed() < Duration::from_millis(1500) {
-            sleep(Duration::from_millis(80));
-            let now = self.small();
-            if now == before {
-                return;
-            }
-            before = now;
-        }
+    fn settle(&mut self) -> bool {
+        let mut last = Vec::new();
+        let look = || {
+            last = self.small();
+            last.clone()
+        };
+        let still = watch::settle(look, || false);
+        self.known = last;
+        still
+    }
+
+    fn light(&mut self, _: &Picture) -> Option<Vec<u8>> {
+        Some(watch::light(self.draw()))
     }
 }
 
-pub struct Agrees(pub Instant, pub bool);
+pub struct Agrees;
 
 impl Person for Agrees {
-    fn show(&mut self, line: &str) {
-        if self.1 {
-            println!("    {:5.2} s  {line}", self.0.elapsed().as_secs_f64());
-        }
-    }
+    fn show(&mut self, _: &str) {}
     fn confirm(&mut self, _: &str, _: &str) -> bool {
         true
     }

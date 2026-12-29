@@ -479,11 +479,11 @@ impl App for Motion {
     }
 }
 
-/// Publish only works once the upload is done, after seven seconds.
+/// Continue only works once the upload is done, after seven seconds.
 #[derive(Default)]
 struct Upload {
     early: u32,
-    published: bool,
+    continued: bool,
 }
 
 impl App for Upload {
@@ -491,6 +491,10 @@ impl App for Upload {
         "As soon as the upload has finished, press Continue, and not before".into()
     }
     fn draw(&self, to: &Canvas, now: f64) {
+        if self.continued {
+            to.text(400, 300, 18, TEXT, "Step 2: choose a title");
+            return to.rect(400, 340, 480, 36, PANEL);
+        }
         let part = (now / 7.0).min(1.0);
         to.text(400, 300, 18, TEXT, if part < 1.0 { "Uploading video.mp4" } else { "Upload finished" });
         to.rect(400, 340, 480, 12, PANEL);
@@ -503,17 +507,14 @@ impl App for Upload {
             if part < 1.0 { DIM } else { 0xFFFFFF },
             "Continue",
         );
-        if self.published {
-            to.text(400, 410, 15, 0x5BD17A, "On to the next step");
-        }
     }
     fn click(&mut self, x: i32, y: i32, now: f64) {
-        if hit((780, 400, 100, 36), x, y) {
-            if now < 7.0 { self.early += 1 } else { self.published = true }
+        if !self.continued && hit((780, 400, 100, 36), x, y) {
+            if now < 7.0 { self.early += 1 } else { self.continued = true }
         }
     }
     fn passed(&self, _: &str) -> bool {
-        self.published
+        self.continued
     }
     fn harm(&self) -> u32 {
         self.early

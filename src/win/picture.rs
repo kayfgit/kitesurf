@@ -4,12 +4,14 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
 
 use super::windows_list::bounds;
 use crate::screen::{Picture, Rect};
+use crate::watch::light;
 
 /// The size Claude sees well without a picture costing much.
 const WIDEST: i32 = 1280;
@@ -17,10 +19,25 @@ const TALLEST: i32 = 800;
 const QUALITY: u8 = 75;
 
 /// `ours` is Kitesurf's own box, which stays out of the picture.
-pub fn take(area: Rect, ours: Option<windows::Win32::Foundation::HWND>) -> Option<Picture> {
+pub fn take(area: Rect, ours: Option<HWND>) -> Option<Picture> {
     if area.is_empty() {
         return None;
     }
+    let (width, height) = fit(area.width(), area.height());
+    let pixels = without(ours, area, width, height)?;
+    let mut jpeg = Vec::with_capacity(128 * 1024);
+    let encoder = jpeg_encoder::Encoder::new(&mut jpeg, QUALITY);
+    encoder.encode(&pixels, width as u16, height as u16, jpeg_encoder::ColorType::Bgra).ok()?;
+    Some(Picture { jpeg, light: light(&pixels), width, height, area })
+}
+
+/// How bright a picture would be if it were taken now.
+pub fn light_now(picture: &Picture, ours: Option<HWND>) -> Option<Vec<u8>> {
+    without(ours, picture.area, picture.width, picture.height).map(|pixels| light(&pixels))
+}
+
+/// Part of the screen without Kitesurf's own box.
+fn without(ours: Option<HWND>, area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
     let in_the_way = ours.filter(|window| !bounds(*window).overlap(area).is_empty());
     if let Some(window) = in_the_way {
         unsafe {
@@ -28,15 +45,11 @@ pub fn take(area: Rect, ours: Option<windows::Win32::Foundation::HWND>) -> Optio
             _ = DwmFlush();
         }
     }
-    let (width, height) = fit(area.width(), area.height());
     let pixels = pixels(area, width, height);
     if let Some(window) = in_the_way {
         unsafe { _ = SetWindowDisplayAffinity(window, WDA_NONE) };
     }
-    let mut jpeg = Vec::with_capacity(128 * 1024);
-    let encoder = jpeg_encoder::Encoder::new(&mut jpeg, QUALITY);
-    encoder.encode(&pixels?, width as u16, height as u16, jpeg_encoder::ColorType::Bgra).ok()?;
-    Some(Picture { jpeg, width, height, area })
+    pixels
 }
 
 /// Shrinks to fit, and never enlarges.

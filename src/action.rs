@@ -33,8 +33,8 @@ pub enum Action {
     Type(String),
     Key(Chord),
     Scroll(Direction, u32),
-    /// Give a slow app a moment.
-    Wait,
+    /// Until something new has come up on the screen, at most this many seconds.
+    Wait(u32),
     /// Ask for a picture, when the list of controls isn't enough.
     Look,
     /// Finished, with what to tell the user.
@@ -88,6 +88,10 @@ const KEYS: &[(&str, u16)] = &[
     ("comma", 0xBC),
     ("period", 0xBE),
 ];
+
+/// In seconds.
+const USUAL_WAIT: u32 = 5;
+const LONGEST_WAIT: u32 = 60;
 
 pub const ENTER: u16 = 0x0D;
 pub const SPACE: u16 = 0x20;
@@ -152,22 +156,29 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
     let (flagged, rest) = line.strip_prefix('!').map_or((false, line), |rest| (true, rest.trim_start()));
     let (verb, argument) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let argument = argument.trim();
+    let mut name = None;
+    let mut press = |press| {
+        let (spot, said) = aim(argument)?;
+        name = said;
+        Some(Action::Press(press, spot))
+    };
     let action = match verb.to_ascii_lowercase().as_str() {
         "open" => text(argument).map(Action::Open),
         "switch" => argument.trim_start_matches(['W', 'w']).parse().ok().map(Action::Switch),
-        "click" => spot(argument).map(|spot| Action::Press(Press::Click, spot)),
-        "doubleclick" => spot(argument).map(|spot| Action::Press(Press::Double, spot)),
-        "rightclick" => spot(argument).map(|spot| Action::Press(Press::Right, spot)),
+        "click" => press(Press::Click),
+        "doubleclick" => press(Press::Double),
+        "rightclick" => press(Press::Right),
         "type" => text(argument).map(Action::Type),
         "key" => Chord::parse(argument).map(Action::Key),
         "scroll" => scroll(argument),
-        "wait" => Some(Action::Wait),
+        "wait" => Some(Action::Wait(
+            argument.split(' ').next().and_then(|s| s.parse().ok()).unwrap_or(USUAL_WAIT).clamp(1, LONGEST_WAIT),
+        )),
         "look" => Some(Action::Look),
         "done" => Some(Action::Done(unescape(argument))),
         "ask" => text(argument).map(Action::Ask),
         _ => None,
     };
-    let name = if matches!(action, Some(Action::Press(_, Spot::Control(_)))) { spoken_name(argument) } else { None };
     Some(action.map(|action| Step { action, flagged, name }).ok_or_else(|| format!("not an action: {line}")))
 }
 
@@ -198,26 +209,26 @@ fn unescape(argument: &str) -> String {
     out
 }
 
-/// `12`, `[12] "Save"`, or `X,Y` on a picture.
-fn spot(argument: &str) -> Option<Spot> {
-    let (first, name) = argument.split_once(char::is_whitespace).unwrap_or((argument, ""));
-    let first = first.trim_start_matches(['[', '#']).trim_end_matches(']');
-    match first.parse() {
-        Ok(number) => Some(Spot::Control(number)),
-        // Not a list of points, and not half of one.
-        Err(_) => {
-            let point = if name.is_empty() { first.into() } else { format!("{first}{}", name.trim()) };
-            let (x, y) = point.split_once(',')?;
-            Some(Spot::Point(x.trim().parse().ok()?, y.trim().parse().ok()?))
-        }
+/// `12`, `[12] "Save"`, or `X,Y "Save"` on a picture: what to press, and what Claude says it's called.
+fn aim(argument: &str) -> Option<(Spot, Option<String>)> {
+    let number = |text: &str| {
+        let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+        Some((text[..end].parse::<i32>().ok()?, text[end..].to_owned()))
+    };
+    let (first, rest) = number(argument.trim_start_matches(['[', '#']))?;
+    let rest = rest.trim_start_matches(']');
+    let second = rest.trim_start().strip_prefix(',').and_then(|rest| number(rest.trim_start()));
+    let (spot, rest) = match second {
+        Some((second, rest)) => (Spot::Point(first, second), rest),
+        None => (Spot::Control(usize::try_from(first).ok()?), rest.trim_start_matches(',').to_owned()),
+    };
+    // "12th" is no number.
+    if rest.starts_with(char::is_alphanumeric) {
+        return None;
     }
-}
-
-/// What follows the number of a control, without its quotes.
-fn spoken_name(argument: &str) -> Option<String> {
-    let name = argument.split_once(char::is_whitespace)?.1.trim();
+    let name = rest.trim();
     let name = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')).unwrap_or(name).trim();
-    (!name.is_empty()).then(|| name.into())
+    Some((spot, (!name.is_empty()).then(|| name.into())))
 }
 
 fn scroll(argument: &str) -> Option<Action> {
@@ -266,6 +277,18 @@ mod tests {
         }
         assert_eq!(step("click [12]").name, None);
         assert_eq!(step("click 30, 40").action, Action::Press(Press::Click, Spot::Point(30, 40)));
+        for line in ["click 30,40 \"Send, now\"", "click 30, 40 \"Send, now\"", "click 30 , 40 Send, now"] {
+            assert_eq!(step(line).action, Action::Press(Press::Click, Spot::Point(30, 40)), "{line}");
+            assert_eq!(step(line).name.as_deref(), Some("Send, now"), "{line}");
+        }
+    }
+
+    #[test]
+    fn waiting_has_a_limit() {
+        let wait = |line: &str| parse_line(line).unwrap().unwrap().action;
+        assert_eq!(wait("wait"), Action::Wait(USUAL_WAIT));
+        assert_eq!(wait("wait 12"), Action::Wait(12));
+        assert_eq!(wait("wait 9999"), Action::Wait(LONGEST_WAIT));
     }
 
     fn step(line: &str) -> Step {
@@ -286,7 +309,7 @@ mod tests {
         assert_eq!(action("type hello there"), Action::Type("hello there".into()));
         assert_eq!(action("scroll down"), Action::Scroll(Direction::Down, 3));
         assert_eq!(action("scroll up 99"), Action::Scroll(Direction::Up, 30));
-        assert_eq!(action("wait"), Action::Wait);
+        assert_eq!(action("wait"), Action::Wait(USUAL_WAIT));
         assert_eq!(action("look"), Action::Look);
         assert_eq!(action("done"), Action::Done(String::new()));
         assert_eq!(action("ask Which Maria?"), Action::Ask("Which Maria?".into()));

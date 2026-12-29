@@ -24,7 +24,7 @@ pub enum Event {
 }
 
 pub trait Brain {
-    fn send(&mut self, text: &str, picture: Option<&Picture>) -> Result<(), String>;
+    fn send(&mut self, text: &str, pictures: &[&Picture]) -> Result<(), String>;
     /// The next event, or None if nothing came within `wait`.
     fn next(&mut self, wait: Duration) -> Option<Event>;
 }
@@ -119,8 +119,8 @@ impl ClaudeCode {
 }
 
 impl Brain for ClaudeCode {
-    fn send(&mut self, text: &str, picture: Option<&Picture>) -> Result<(), String> {
-        let line = message(text, picture);
+    fn send(&mut self, text: &str, pictures: &[&Picture]) -> Result<(), String> {
+        let line = message(text, pictures);
         self.answering = true;
         self.sent += 1;
         let sent = self.input.write_all(line.as_bytes()).and_then(|()| self.input.flush());
@@ -163,9 +163,9 @@ pub fn find_claude() -> OsString {
     on_path.chain(home).map(|folder| folder.join(name)).find(|file| file.is_file()).map_or_else(|| name.into(), Into::into)
 }
 
-fn message(text: &str, picture: Option<&Picture>) -> String {
+fn message(text: &str, pictures: &[&Picture]) -> String {
     let mut content = Vec::new();
-    if let Some(picture) = picture {
+    for picture in pictures {
         let source = json!({"type": "base64", "media_type": "image/jpeg", "data": base64(&picture.jpeg)});
         content.push(json!({"type": "image", "source": source}));
     }
@@ -262,8 +262,8 @@ mod tests {
 
     #[test]
     fn a_message_is_one_line() {
-        let picture = Picture { jpeg: vec![1, 2, 3], width: 1, height: 1, area: Default::default() };
-        let line = message("two\nlines \"quoted\"", Some(&picture));
+        let picture = Picture { jpeg: vec![1, 2, 3], ..Picture::default() };
+        let line = message("two\nlines \"quoted\"", &[&picture]);
         assert_eq!(line.matches('\n').count(), 1);
         let value: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(value["message"]["content"][0]["source"]["data"], "AQID");

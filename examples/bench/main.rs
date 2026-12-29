@@ -12,11 +12,28 @@ mod desk;
 
 #[cfg(windows)]
 fn main() {
-    use kitesurf::brain::{ClaudeCode, Launch, find_claude};
+    use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, find_claude};
     use kitesurf::runner::{Outcome, Runner};
+    use kitesurf::screen::Picture;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    /// Keeps what was said, to show it in one piece: two apps are tried at once.
+    struct Traced(ClaudeCode, String);
+    impl Brain for Traced {
+        fn send(&mut self, text: &str, pictures: &[&Picture]) -> Result<(), String> {
+            self.1.push_str(&format!("\n>>> {} pictures; {text}", pictures.len()));
+            self.0.send(text, pictures)
+        }
+        fn next(&mut self, wait: Duration) -> Option<Event> {
+            let event = self.0.next(wait);
+            if let Some(Event::Text(piece)) = &event {
+                self.1.push_str(piece);
+            }
+            event
+        }
+    }
 
     const LONGEST: Duration = Duration::from_secs(45);
     /// Each needs a Claude Code of its own, at about 200 MB.
@@ -44,7 +61,7 @@ fn main() {
                 while let Some((round, name)) = jobs.get(next.fetch_add(1, SeqCst)) {
                     let app = apps::all(*round).into_iter().find(|(other, _)| other == name).expect("the app").1;
                     let launch = Launch { program: find_claude(), model: model.clone(), system: kitesurf::prompt::SYSTEM.into() };
-                    let mut brain = ClaudeCode::start(&launch).expect("Claude Code starts");
+                    let mut brain = Traced(ClaudeCode::start(&launch).expect("Claude Code starts"), String::new());
                     // As in the real app, where it starts while the request is being typed.
                     std::thread::sleep(Duration::from_secs(3));
                     let stop = Arc::new(AtomicBool::new(false));
@@ -55,16 +72,17 @@ fn main() {
                     });
                     let task = app.task();
                     let (began, mut desk) = (Instant::now(), desk::FakeDesk::new(app));
-                    let mut person = desk::Agrees(began, trace);
+                    let mut person = desk::Agrees;
                     let outcome = Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &stop }.run(&task);
                     let seconds = began.elapsed().as_secs_f64();
                     let answer = match &outcome {
                         Outcome::Done(text) => text.as_str(),
                         _ => "",
                     };
-                    let (passed, turns) = (desk.app.passed(answer), brain.take_count());
+                    let (passed, turns) = (desk.app.passed(answer), brain.0.take_count());
+                    let said = if trace { brain.1.as_str() } else { "" };
                     println!(
-                        "{name:8} {round}  {}  {seconds:5.1} s  {turns:2} turns  {:2} pictures  {} bad clicks  {outcome:?}",
+                        "{name:8} {round}  {}  {seconds:5.1} s  {turns:2} turns  {:2} pictures  {} bad clicks  {outcome:?}{said}",
                         if passed { "ok  " } else { "FAIL" },
                         desk.pictures,
                         desk.app.harm()
