@@ -44,7 +44,7 @@ The checks before risky actions go by the names of buttons, in English and Portu
 3. Claude answers in short lines such as `click 12 "Save"` (`src/action.rs`). Each runs as soon as its line is complete, after the name has been checked against the list and `src/risk.rs` has checked that it's safe.
 4. `src/runner.rs` repeats that until Claude says it's done.
 
-Claude Code starts when the box opens and closes after two and a half minutes without use, because it takes much more memory: around 200 MB. Wingsuit itself takes about 2 MB of its own before the box is first opened, and 5 MB after (12 and 30 MB with what it shares with Windows), and no processor time while idle.
+Claude Code starts when the box opens and closes after two and a half minutes without use, because it takes much more memory: around 200 MB. Wingsuit itself takes about 2 MB of its own before the box is first opened, and 6 MB after some use (12 and 35 MB with what it shares with Windows), and no processor time while idle.
 
 ## Building
 
