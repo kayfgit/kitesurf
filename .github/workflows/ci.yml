@@ -32,6 +32,10 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # On a real window, which nobody minds here.
+      - name: Test on the screen
+        run: cargo test --locked --test desktop -- --ignored
+
   dependencies:
     # Known security problems, licenses and where the code comes from; the rules are in deny.toml.
     runs-on: ubuntu-latest

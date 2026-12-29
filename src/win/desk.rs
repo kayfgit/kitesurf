@@ -120,10 +120,12 @@ impl Drop for WinDesk {
 impl Desk for WinDesk {
     fn observe(&mut self, picture: bool) -> Result<Observation, String> {
         guard::forget();
-        let window = open_windows::front().ok_or("No window is open. Open one, or ask for an app by name.")?;
-        self.expected = Some(window);
         self.windows = open_windows::open();
         self.elements.clear();
+        self.expected = open_windows::front();
+        let Some(window) = self.expected else {
+            return Ok(Observation { title: "nothing, only the desktop".into(), ..Observation::default() });
+        };
         // An off limits window's title can say a lot too.
         let shown = |window: &HWND| if self.is_off_limits(*window) { "(private)".into() } else { open_windows::title(*window) };
         let mut seen = Observation { windows: self.windows.iter().map(shown).collect(), ..Observation::default() };

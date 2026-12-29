@@ -88,6 +88,7 @@ const KEYS: &[(&str, u16)] = &[
 ];
 
 pub const ENTER: u16 = 0x0D;
+pub const SPACE: u16 = 0x20;
 pub const DELETE: u16 = 0x2E;
 
 impl Chord {

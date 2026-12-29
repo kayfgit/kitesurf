@@ -6,6 +6,8 @@ pub mod guard;
 pub mod hands;
 pub mod picture;
 pub mod reader;
+pub mod shell;
+pub mod startup;
 pub mod windows_list;
 
 use windows::Win32::Foundation::RECT;

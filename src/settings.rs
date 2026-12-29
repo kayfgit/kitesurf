@@ -13,12 +13,12 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkey: "ctrl+alt+w".into(), model: "claude-haiku-5-5".into(), off_limits: Vec::new() }
+        Self { hotkey: "alt+w".into(), model: "claude-haiku-5-5".into(), off_limits: Vec::new() }
     }
 }
 
-const HEADER: &str = "; Wingsuit's settings. Close and open Wingsuit after changing them.
-; hotkey: opens the box, and stops Claude while it's working
+const HEADER: &str = "; Wingsuit's settings. They count from the next request on.
+; hotkey: opens the box, and stops Claude while it's working. Needs Wingsuit closed and opened again
 ; model: claude-haiku-5-5 (uses your plan the least) or claude-sonnet-5-6 (smarter)
 ; off_limits: programs Claude may never see or use, such as bank.exe, notes.exe
 ";

@@ -33,6 +33,9 @@ pub struct ClaudeCode {
     child: Child,
     input: ChildStdin,
     events: Receiver<Event>,
+    /// Whether an answer is still coming.
+    answering: bool,
+    sent: u32,
 }
 
 /// How to start Claude Code. Tests put a stand-in here.
@@ -95,13 +98,31 @@ impl ClaudeCode {
             let said = complaints.join().unwrap_or_default();
             _ = send.send(Event::Failed(explain(said.trim())));
         });
-        Ok(Self { child, input, events })
+        Ok(Self { child, input, events, answering: false, sent: 0 })
+    }
+
+    /// Whether it's still running and has finished its last answer, waiting a moment for the end of that.
+    pub fn is_ready(&mut self) -> bool {
+        while self.answering {
+            match self.next(Duration::from_secs(2)) {
+                Some(Event::Failed(_)) | None => return false,
+                Some(_) => {}
+            }
+        }
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// How many messages were sent since the last time this was asked.
+    pub fn take_count(&mut self) -> u32 {
+        std::mem::take(&mut self.sent)
     }
 }
 
 impl Brain for ClaudeCode {
     fn send(&mut self, text: &str, picture: Option<&Picture>) -> Result<(), String> {
         let line = message(text, picture);
+        self.answering = true;
+        self.sent += 1;
         let sent = self.input.write_all(line.as_bytes()).and_then(|()| self.input.flush());
         // If it's gone, its last words say more than "broken pipe".
         sent.map_err(|_| {
@@ -117,7 +138,10 @@ impl Brain for ClaudeCode {
 
     fn next(&mut self, wait: Duration) -> Option<Event> {
         match self.events.recv_timeout(wait) {
-            Ok(event) => Some(event),
+            Ok(event) => {
+                self.answering &= matches!(event, Event::Text(_));
+                Some(event)
+            }
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => Some(Event::Failed("Claude Code stopped.".into())),
         }

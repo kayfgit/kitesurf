@@ -1,0 +1,130 @@
+//! The whole way on a real screen: a small window of our own, a stand-in for Claude Code, and the real
+//! reading, clicking and typing. It uses the mouse and keyboard for a few seconds, so it only runs when
+//! asked for: `cargo test --test desktop -- --ignored`.
+#![cfg(windows)]
+
+use std::path::PathBuf;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::Duration;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, w};
+
+use wingsuit::brain::{ClaudeCode, Launch};
+use wingsuit::runner::{Outcome, Person, Runner};
+use wingsuit::win::{Com, desk::WinDesk, guard, windows_list};
+
+/// Set as an argument, this test's own exe shows the window. Wingsuit never touches windows of its own
+/// process, so the window has to be in another one.
+const SHOW_WINDOW: &str = "WINGSUIT_TEST_WINDOW";
+const TITLE: PCWSTR = w!("Wingsuit test window");
+const PLUS: usize = 1;
+const SEND: usize = 2;
+
+unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match message {
+            // The title says what was pressed, so the test can see it.
+            WM_COMMAND if (wparam.0 & 0xFFFF) == PLUS => _ = SetWindowTextW(window, w!("Pressed plus")),
+            WM_COMMAND if (wparam.0 & 0xFFFF) == SEND => _ = SetWindowTextW(window, w!("Pressed send")),
+            WM_DESTROY => PostQuitMessage(0),
+            _ => return DefWindowProcW(window, message, wparam, lparam),
+        }
+    }
+    LRESULT(0)
+}
+
+fn show_window() {
+    unsafe {
+        let class = WNDCLASSW { lpfnWndProc: Some(on_message), lpszClassName: w!("WingsuitTest"), ..Default::default() };
+        RegisterClassW(&class);
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let window =
+            CreateWindowExW(WS_EX_TOPMOST, w!("WingsuitTest"), TITLE, style, 100, 100, 460, 240, None, None, None, None).unwrap();
+        let child = |class: PCWSTR, name: PCWSTR, extra: u32, y: i32, id: usize| {
+            let menu = HMENU(id as *mut _);
+            let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(extra);
+            _ = CreateWindowExW(WS_EX_CLIENTEDGE, class, name, style, 20, y, 300, 40, Some(window), Some(menu), None, None);
+        };
+        child(w!("EDIT"), w!(""), 0, 20, 9);
+        child(w!("BUTTON"), w!("Plus one"), 0, 70, PLUS);
+        child(w!("BUTTON"), w!("Send"), 0, 120, SEND);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+struct SaysNo(Vec<String>);
+
+impl Person for SaysNo {
+    fn show(&mut self, _: &str) {}
+    fn confirm(&mut self, what: &str, _: &str) -> bool {
+        self.0.push(what.into());
+        false
+    }
+    fn step_aside(&mut self) -> bool {
+        false
+    }
+}
+
+struct Window(std::process::Child);
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        _ = self.0.kill();
+        _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "uses the screen, mouse and keyboard"]
+fn reads_clicks_types_and_asks() {
+    if std::env::var_os(SHOW_WINDOW).is_some() {
+        return show_window();
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let test = std::env::current_exe().unwrap();
+    let mut command = std::process::Command::new(test);
+    command.args(["--ignored", "--exact", "reads_clicks_types_and_asks", "--nocapture"]).env(SHOW_WINDOW, "1");
+    let _window = Window(command.stdout(std::process::Stdio::null()).spawn().unwrap());
+
+    let (found, is_found) = channel();
+    thread::spawn(move || {
+        for _ in 0..100 {
+            if let Ok(window) = unsafe { FindWindowW(w!("WingsuitTest"), &HSTRING::from("Wingsuit test window")) } {
+                return found.send(window.0 as isize).unwrap();
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let window = HWND(is_found.recv_timeout(Duration::from_secs(12)).expect("the test window opens") as *mut _);
+    assert!(windows_list::bring_to_front(window), "the test window should come to the front");
+
+    // The field is 1, the buttons 2 and 3.
+    let answers = r#"click 1;type "olá, 100% ok";click 2|click 3;type never|done"#;
+    unsafe { std::env::set_var("WINGSUIT_TEST_ANSWERS", answers) };
+    let mut program = PathBuf::from(env!("CARGO_BIN_EXE_wingsuit"));
+    program.set_file_name("examples");
+    program.push("fake-claude.exe");
+    let mut brain = ClaudeCode::start(&Launch { program: program.into(), model: "m".into(), system: "s".into() }).unwrap();
+
+    let mut desk = WinDesk::new(Vec::new(), None).unwrap();
+    let mut person = SaysNo(Vec::new());
+    let outcome = Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &guard::STOP }.run("test");
+
+    use wingsuit::runner::Desk;
+    let seen = desk.observe(true).unwrap();
+    let field = seen.control(1).expect("the field");
+    assert_eq!(field.value, "olá, 100% ok", "{}", seen.describe());
+    assert_eq!(seen.title, "Pressed plus", "Send must not have been pressed");
+    assert_eq!(person.0, ["Click Send"]);
+    assert_eq!(outcome, Outcome::Done("Left out: Click Send".into()));
+    assert!(seen.picture.is_some_and(|picture| picture.jpeg.starts_with(&[0xFF, 0xD8]) && picture.width > 300));
+}

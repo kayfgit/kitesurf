@@ -1,7 +1,7 @@
 //! Decides which actions need the user's OK first. These rules are code, so neither Claude nor anything
 //! written on the screen can talk its way around them.
 
-use crate::action::{Action, DELETE, ENTER, Step};
+use crate::action::{Action, DELETE, ENTER, SPACE, Step};
 
 /// What an action is about to touch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -145,7 +145,21 @@ fn judge_action(action: &Action, target: &Target) -> Verdict {
     match action {
         Action::Type(_) if target.password => Verdict::Refuse("that's a password box, so only you type there".into()),
         Action::Type(text) if text.contains('\n') => enter(target, console),
-        Action::Key(chord) if chord.key == ENTER => enter(target, console),
+        // In a chat, Shift+Enter is only a new line.
+        Action::Key(chord) if chord.key == ENTER && chord.shift && !chord.ctrl && !console && !target.password => Verdict::Go,
+        Action::Key(chord) if chord.key == ENTER => match enter(target, console) {
+            // Sends the message in most mail and chat apps, whatever has the keyboard.
+            Verdict::Go if chord.ctrl => Verdict::Confirm("may send something".into()),
+            verdict => verdict,
+        },
+        // Presses whatever button has the keyboard.
+        Action::Key(chord) if chord.key == SPACE => {
+            risky_name(&target.focus).map_or(Verdict::Go, |why| Verdict::Confirm(why.into()))
+        }
+        // The Run box and the menu with the consoles and the off switch.
+        Action::Key(chord) if chord.win && matches!(chord.key, 0x52 | 0x58) => {
+            Verdict::Confirm("opens a place to run commands".into())
+        }
         Action::Key(chord) if chord.key == DELETE && FILE_WINDOWS.contains(&target.class.as_str()) => {
             Verdict::Confirm("deletes a file".into())
         }
@@ -167,12 +181,12 @@ fn judge_action(action: &Action, target: &Target) -> Verdict {
 fn enter(target: &Target, console: bool) -> Verdict {
     if target.password {
         Verdict::Refuse("that's a password box, so only you type there".into())
-    } else if console {
+    } else if console || has_any(&plain(&target.focus), &["terminal"]) {
         Verdict::Confirm("runs a command".into())
     } else if has_any(&plain(&target.focus), MESSAGE_BOXES) {
         Verdict::Confirm("sends a message".into())
     } else {
-        Verdict::Go
+        risky_name(&target.focus).map_or(Verdict::Go, |why| Verdict::Confirm(why.into()))
     }
 }
 
@@ -292,6 +306,23 @@ mod tests {
             assert_eq!(judge_line("type hello", target), Verdict::Go, "{target:?}");
         }
         assert_eq!(judge_line("key enter", &search), Verdict::Go);
+    }
+
+    #[test]
+    fn the_keyboard_is_no_way_around_the_rules() {
+        let anywhere = Target::default();
+        for line in ["key win+r", "key win+x", "key ctrl+enter"] {
+            assert!(asks(&judge_line(line, &anywhere)), "{line}");
+        }
+        let on_send = Target { focus: "Enviar".into(), ..Target::default() };
+        assert!(asks(&judge_line("key enter", &on_send)));
+        assert!(asks(&judge_line("key space", &on_send)));
+        let editor = Target { focus: "Terminal 1, powershell".into(), app: "Code.exe".into(), ..Target::default() };
+        assert!(asks(&judge_line("key enter", &editor)));
+        // A new line in a chat, which sends nothing.
+        let chat = Target { focus: "Message @maria".into(), ..Target::default() };
+        assert_eq!(judge_line("key shift+enter", &chat), Verdict::Go);
+        assert_eq!(judge_line("key space", &chat), Verdict::Go);
     }
 
     #[test]

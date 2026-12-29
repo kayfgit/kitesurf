@@ -28,11 +28,17 @@ fn answer(brain: &mut ClaudeCode) -> String {
 // One test, because the stand-in reads its answers from this process's environment.
 #[test]
 fn a_conversation_and_a_missing_sign_in() {
-    let mut brain = start("click 1;type olá|done ok");
+    let mut brain = start("click 1;type olá|done ok|done three|done four");
     brain.send("first", None).unwrap();
     assert_eq!(answer(&mut brain), "click 1\ntype olá");
     brain.send("second", None).unwrap();
     assert_eq!(answer(&mut brain), "done ok");
+    assert_eq!(brain.take_count(), 2);
+    // A request that ended early leaves the rest of the answer behind.
+    brain.send("third", None).unwrap();
+    assert!(brain.is_ready());
+    brain.send("fourth", None).unwrap();
+    assert_eq!(answer(&mut brain), "done four");
     drop(brain);
 
     let mut brain = start("signed out");
