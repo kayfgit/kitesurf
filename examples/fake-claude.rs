@@ -11,7 +11,7 @@ fn main() {
     }
     let mut answers = answers.split('|');
     let mut out = stdout().lock();
-    for _ in stdin().lock().lines().map_while(Result::ok) {
+    for count in stdin().lock().lines().map_while(Result::ok).zip(1..).map(|(_, count)| count) {
         let answer = answers.next().unwrap_or("done").replace(';', "\n");
         for piece in answer.chars().collect::<Vec<_>>().chunks(4) {
             let text = serde_json::json!(piece.iter().collect::<String>());
@@ -20,7 +20,14 @@ fn main() {
             );
             writeln!(out, "{line}").unwrap();
         }
-        writeln!(out, r#"{{"type":"result","is_error":false,"result":""}}"#).unwrap();
+        // Like the real one, it counts from the start of the conversation: 100 tokens for each message.
+        let (cached, new, written) = (60 * count, 30 * count, 10 * count);
+        let used = format!(
+            r#"{{"inputTokens":{new},"cacheCreationInputTokens":0,"cacheReadInputTokens":{cached},"outputTokens":{written}}}"#
+        );
+        let line =
+            format!(r#"{{"type":"result","is_error":false,"result":"","total_cost_usd":0.{count},"modelUsage":{{"m":{used}}}}}"#);
+        writeln!(out, "{line}").unwrap();
         out.flush().unwrap();
     }
 }

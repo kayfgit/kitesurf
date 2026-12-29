@@ -36,6 +36,8 @@ fn a_conversation_and_a_missing_sign_in() {
     assert_eq!(brain.take_count(), 2);
     // A request that ended early leaves the rest of the answer behind.
     brain.send("third", &[]).unwrap();
+    // Counting the tokens waits for that rest, so nothing is missed.
+    assert_eq!(brain.used().tokens(), 300);
     assert!(brain.is_ready());
     brain.send("fourth", &[]).unwrap();
     assert_eq!(answer(&mut brain), "done four");

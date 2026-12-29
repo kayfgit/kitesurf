@@ -22,3 +22,4 @@
 - Draws and writes on the screen, over everything: drawings, circles and arrows at buttons, and short answers. Drawings can be changed in plain words, such as "make it a little bigger", and everything else about them stays the same
 - Leaves minimized windows alone when you start from the desktop, and keeps the box open while your mouse is on it
 - Puts text into Windows 11's Notepad in one piece, because it garbles fast typing
+- The benchmark and the drawing try-out show how many tokens they used and what that would cost with an API key

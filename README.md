@@ -79,14 +79,18 @@ The last one uses the screen, mouse and keyboard for a few seconds. `cargo run -
 
 The one that failed pressed a wrong button out of 40 tiny ones. Watching itself takes about 3% of one processor core, and only while a request is running; looking before a click takes about 16 ms. Claude only gets still pictures and needs about a second for each answer, so fast games are out of reach.
 
-Kitesurf uses Sonnet 5.6 unless the settings file says otherwise. One later try of each task per model, so only a rough guide:
+Kitesurf uses Sonnet 5.6 unless the settings file says otherwise. How the models compare, from a few later rounds of the same nine tasks (two with Haiku, four with Sonnet, two with Opus), so only a rough guide:
 
 | | Haiku 5.5 | Sonnet 5.6 | Opus 5.6 |
 | --- | --- | --- | --- |
-| Tasks done right | 8 of 9 | 9 of 9 | 9 of 9 |
-| Average time | 8.2 s | 7.4 to 7.6 s | 8.7 s |
-| Wrong clicks | 2 | 0 | 0 |
-| Drawings | basic | good | a little nicer, but up to twice as slow |
+| Tasks done right | 17 of 18 | 36 of 36 | 18 of 18 |
+| Typical time | 5.4 to 8.2 s | 5.7 to 7.6 s | 7.1 to 8.7 s |
+| Wrong clicks | 3 | 0 | 0 |
+| Tokens for all nine tasks | 119,000 | 132,000 to 134,000 | 125,000 |
+| The same at API prices | $0.01 | $0.12 to $0.14 | $0.26 |
+| Drawings | basic | good | a little nicer, but often slower |
+
+On a Claude plan nobody pays those prices, but they show roughly how much heavier one model is than another. Both `bench` and `draw` end with the tokens they used, as counted by Claude Code. `KITESURF_MODEL` picks another model for them.
 
 `cargo run --release --example draw -- "make a little house" "make it a little bigger"` lets Claude draw on a made-up screen and saves how it looks after each request in `target/draw`. In one try of each on the same PC, the first line of a simple drawing came after 1 to 3.4 seconds (5.6 for a whole scene), and eight changes in a row to a house were all right, each done in 0.7 to 1.4 seconds. While something moves, it's painted about 60 times a second with 17 to 19% of one processor core; a drawing at rest takes no processor time worth measuring.
 

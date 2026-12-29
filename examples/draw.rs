@@ -6,7 +6,7 @@
 #[cfg(windows)]
 fn main() {
     use kitesurf::action::Action;
-    use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, find_claude};
+    use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, Used, find_claude};
     use kitesurf::ink::{Change, Stage};
     use kitesurf::risk::Target;
     use kitesurf::runner::{Desk, Person, Runner};
@@ -126,9 +126,11 @@ fn main() {
     let folder = std::env::var("KITESURF_OUT").unwrap_or_else(|_| "target/draw".into());
     std::fs::create_dir_all(&folder).expect("a folder");
     let mut desk = FakeDesk { stage: Stage::new(SPACE), began: Instant::now(), first: None };
+    let mut used = Used::default();
     for (index, request) in std::env::args().skip(1).enumerate() {
         // As when Claude Code was closed in between: only the drawing is still there.
         if request == "--forget" {
+            used += brain.0.used();
             brain.0 = start().expect("Claude Code starts");
             std::thread::sleep(Duration::from_secs(3));
             continue;
@@ -155,6 +157,8 @@ fn main() {
         let encoder = jpeg_encoder::Encoder::new_file(format!("{folder}/{index}.jpg"), 85).expect("a file");
         encoder.encode(&pixels, width as u16, height as u16, jpeg_encoder::ColorType::Bgra).expect("a picture");
     }
+    used += brain.0.used();
+    println!("Everything together, with {model}: {used}");
 }
 
 #[cfg(not(windows))]
