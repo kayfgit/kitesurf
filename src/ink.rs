@@ -31,6 +31,12 @@ const COLORS: &[(&str, u32)] = &[
     ("purple", 0xBF5AF2),
     ("pink", 0xFF6482),
     ("brown", 0x9C6B3F),
+    ("darkbrown", 0x5C3A1E),
+    ("lightbrown", 0xC69C6D),
+    ("darkorange", 0xD9730D),
+    ("lightyellow", 0xFFF3A3),
+    ("lightpink", 0xFFC2D1),
+    ("peach", 0xFFCBA4),
     ("lightblue", 0xA8DCFF),
     ("skyblue", 0x87CEEB),
     ("darkblue", 0x0B3D91),
@@ -864,7 +870,13 @@ impl Stage {
         {
             return Err("it needs two opposite corners, with a different X and a different Y".into());
         }
+        let (mut points, is_closed) = (points, points_meet(&draft.place));
+        if is_closed && matches!(draft.kind, Kind::Line | Kind::Curve) {
+            points.pop();
+        }
         let kind = match &draft.kind {
+            Kind::Line if is_closed => Kind::Shape,
+            Kind::Curve if is_closed => Kind::Blob,
             Kind::Text(text) => Kind::Text(wrap(text, (wide * 0.8 / (size * LETTER)) as usize)),
             Kind::Shape | Kind::Blob if points.len() == 2 => Kind::Rect,
             kind => kind.clone(),
@@ -875,6 +887,11 @@ impl Stage {
         let fill = draft.fill.or_else(|| if is_sentence { color(card) } else { None });
         Ok(Shape { name: draft.name.clone(), kind, points, angle: draft.angle, color: draft.color, fill, size })
     }
+}
+
+/// Whether a line of at least three corners ends where it began.
+fn points_meet(place: &Place) -> bool {
+    matches!(place, Place::Points(points) if points.len() > 3 && points.first() == points.last())
 }
 
 /// Breaks long lines at spaces.
@@ -1091,6 +1108,15 @@ mod tests {
         assert!(stage.loose(&names[..2]).is_empty(), "only what's new");
         let (stage, _) = self::stage(&HOUSE);
         assert!(stage.loose(&names).is_empty());
+    }
+
+    #[test]
+    fn a_line_that_ends_where_it_began_has_an_inside() {
+        let (stage, _) =
+            stage(&["draw a curve 1,1 9,1 9,9 1,1 blue fill green", "draw b line 1,1 9,1 9,9 1,1", "draw c line 1,1 9,1"]);
+        let kinds = stage.there().map(|shape| shape.kind.clone()).collect::<Vec<_>>();
+        assert_eq!(kinds, [Kind::Blob, Kind::Shape, Kind::Line]);
+        assert_eq!(stage.there().next().unwrap().points.len(), 3);
     }
 
     #[test]

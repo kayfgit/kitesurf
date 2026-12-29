@@ -66,6 +66,10 @@ pub struct Runner<'a, B, D, P> {
 /// For an answer in plain words, which the user would never see.
 const SAY_WITH_DONE: &str = "Anything for the user goes on one line after done, and nothing else is said.";
 
+/// "I corrected the snake" makes no sense to someone who only saw a snake.
+const NOT_THE_MISTAKE: &str =
+    "Then done, with a sentence about what the user asked for. Don't mention this mistake: they never saw it.";
+
 /// How the actions of one answer went.
 #[derive(Default)]
 struct Turn {
@@ -200,7 +204,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             }
             Some(Ok(step)) => match step.action {
                 Action::Done(_) if turn.drew_wrong => {
-                    turn.news.push("The rest of the drawing worked. Correct only what didn't, then done.".into());
+                    turn.news.push(format!("The rest of the drawing worked. Correct only what didn't. {NOT_THE_MISTAKE}"));
                 }
                 Action::Done(text) => {
                     let loose = turn.drawn.take().map(|names| self.desk.loose(&names)).unwrap_or_default();
@@ -209,7 +213,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                     } else {
                         let loose = loose.join(" and ");
                         turn.news.push(format!(
-                            "{loose}: this doesn't touch the rest of the drawing. If that's a mistake, move it to where it belongs. Then done."
+                            "{loose}: this doesn't touch the rest of the drawing. If that's a mistake, move it to where it belongs. {NOT_THE_MISTAKE}"
                         ));
                     }
                 }
@@ -633,6 +637,7 @@ mod tests {
             assert_eq!(desk.done.len(), 2, "the other lines are drawn all the same");
             assert!(brain.sent[1].0.contains(wrong), "Claude hears which line it was: {}", brain.sent[1].0);
             assert!(person.asked.is_empty());
+            assert!(brain.sent[1].0.contains(NOT_THE_MISTAKE), "the user never saw it");
         }
     }
 
@@ -642,6 +647,7 @@ mod tests {
         let mut brain = Script::new(&["draw house.wall rect 1,1 5,5\ndraw house.door rect 2,8 3,9\ndone There", "done As asked"]);
         assert_eq!(run(&mut brain, &mut desk, &mut FakePerson::default()), Outcome::Done("As asked".into()));
         assert!(brain.sent[1].0.contains("house.door: this doesn't touch"), "{}", brain.sent[1].0);
+        assert!(brain.sent[1].0.contains(NOT_THE_MISTAKE), "the user never saw it");
     }
 
     #[test]
