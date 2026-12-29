@@ -79,7 +79,7 @@ The last one uses the screen, mouse and keyboard for a few seconds. `cargo run -
 
 The one that failed pressed a wrong button out of 40 tiny ones. Watching itself takes about 3% of one processor core, and only while a request is running; looking before a click takes about 16 ms. Claude only gets still pictures and needs about a second for each answer, so fast games are out of reach.
 
-`cargo run --release --example draw -- "make a little house" "make it a little bigger"` lets Claude draw on a made-up screen and saves how it looks after each request in `target/draw`. In one try of each on the same PC, the first line of a simple drawing came after 1 to 3.4 seconds (5.6 for a whole scene), and nine changes in a row to a house were all right, each done in 0.7 to 1.4 seconds.
+`cargo run --release --example draw -- "make a little house" "make it a little bigger"` lets Claude draw on a made-up screen and saves how it looks after each request in `target/draw`. In one try of each on the same PC, the first line of a simple drawing came after 1 to 3.4 seconds (5.6 for a whole scene), and eight changes in a row to a house were all right, each done in 0.7 to 1.4 seconds.
 
 ## License
 
