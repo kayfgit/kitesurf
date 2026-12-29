@@ -15,7 +15,7 @@ use super::windows_list as open_windows;
 use super::{hands, picture};
 use crate::action::{Action, Direction, Press, Spot};
 use crate::apps::{find, web_address};
-use crate::risk::{Target, off_limits};
+use crate::risk::{Target, off_limits, pressed};
 use crate::runner::Desk;
 use crate::screen::{Observation, tidy};
 
@@ -30,6 +30,8 @@ pub struct WinDesk {
     windows: Vec<HWND>,
     /// The window that was read, until an action may have changed which one is in front.
     expected: Option<HWND>,
+    /// Browser windows that turned out to have no page to wait for.
+    pageless: Vec<HWND>,
     /// Where the mouse was before Claude used it, and where Claude left it.
     mouse: Option<((i32, i32), (i32, i32))>,
 }
@@ -38,7 +40,42 @@ impl WinDesk {
     pub fn new(off_limits: Vec<String>, ours: Option<HWND>) -> Result<Self, String> {
         let reader = Reader::new().map_err(|error| format!("Windows doesn't let Wingsuit read the screen: {error}"))?;
         let (elements, windows) = (Vec::new(), Vec::new());
-        Ok(Self { reader, off_limits, ours, installed: None, elements, windows, expected: None, mouse: None })
+        Ok(Self {
+            reader,
+            off_limits,
+            ours,
+            installed: None,
+            elements,
+            windows,
+            expected: None,
+            pageless: Vec::new(),
+            mouse: None,
+        })
+    }
+
+    /// Reads the window in front once, for nothing: browsers, and the many apps built on one, only list what's
+    /// on a page after someone has asked.
+    pub fn wake(&mut self) {
+        if let Some(window) = open_windows::front()
+            && !self.is_off_limits(window)
+        {
+            self.reader.page_is_listed(window);
+        }
+    }
+
+    fn wait_for_page(&mut self, window: HWND) {
+        const LONGEST: Duration = Duration::from_millis(1000);
+        if self.pageless.contains(&window) || !open_windows::class(window).starts_with("Chrome_WidgetWin") {
+            return;
+        }
+        if !self.reader.page_is_listed(window) {
+            if wait_for(LONGEST, || self.reader.page_is_listed(window)) {
+                // The rest of the page comes right after its start.
+                sleep(Duration::from_millis(80));
+            } else {
+                self.pageless.push(window);
+            }
+        }
     }
 
     fn is_off_limits(&self, window: HWND) -> bool {
@@ -135,6 +172,7 @@ impl Desk for WinDesk {
         }
         seen.app = open_windows::program(window);
         seen.title = open_windows::title(window);
+        self.wait_for_page(window);
         let popups = open_windows::popups(window);
         let area = popups.iter().fold(open_windows::bounds(window), |area, popup| area.union(open_windows::bounds(*popup)));
         let (controls, elements) = self.reader.read(window);
@@ -153,7 +191,7 @@ impl Desk for WinDesk {
             _ => Default::default(),
         };
         let control = match action {
-            Action::Press(_, Spot::Control(number)) => seen.control(*number).map(|control| control.name.clone()),
+            Action::Press(_, Spot::Control(number)) => seen.control(*number).and_then(pressed),
             // On a picture, whatever is listed at that point says what it is.
             Action::Press(_, Spot::Point(x, y)) => seen
                 .picture
@@ -165,7 +203,7 @@ impl Desk for WinDesk {
                     };
                     seen.controls.iter().filter(at).min_by_key(|c| i64::from(c.rect.width()) * i64::from(c.rect.height()))
                 })
-                .map(|control| control.name.clone()),
+                .and_then(pressed),
             _ => None,
         };
         Target {

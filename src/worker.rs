@@ -105,6 +105,9 @@ fn work(jobs: &Receiver<Job>) {
                     // If it can't start, the request will say why.
                     running = start(&Settings::load().model).ok();
                 }
+                if let Ok(mut desk) = WinDesk::new(Settings::load().off_limits, None) {
+                    desk.wake();
+                }
             }
             Ok(Job::Run { request, ours }) => {
                 let outcome = do_request(&request, ours.map(|window| HWND(window as *mut _)), &mut running);

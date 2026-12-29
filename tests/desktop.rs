@@ -3,7 +3,9 @@
 //! asked for: `cargo test --test desktop -- --ignored`.
 #![cfg(windows)]
 
+use std::mem;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
@@ -21,6 +23,7 @@ use wingsuit::win::{Com, desk::WinDesk, guard, windows_list};
 /// process, so the window has to be in another one.
 const SHOW_WINDOW: &str = "WINGSUIT_TEST_WINDOW";
 const TITLE: PCWSTR = w!("Wingsuit test window");
+const SLOW_FIELD: PCWSTR = w!("RichEditD2DPT");
 const PLUS: usize = 1;
 const SEND: usize = 2;
 
@@ -37,13 +40,32 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
     LRESULT(0)
 }
 
+/// Windows 11's Notepad garbles letters that arrive faster than it draws. This field has the same class
+/// name, and loses them all.
+unsafe extern "system" fn on_slow_field(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if message == WM_CHAR {
+            return LRESULT(0);
+        }
+        CallWindowProcW(mem::transmute::<isize, WNDPROC>(EDIT_PROC.load(SeqCst)), window, message, wparam, lparam)
+    }
+}
+
+static EDIT_PROC: AtomicIsize = AtomicIsize::new(0);
+
 fn show_window() {
     unsafe {
+        let mut slow = WNDCLASSW::default();
+        GetClassInfoW(None, w!("EDIT"), &mut slow).unwrap();
+        EDIT_PROC.store(slow.lpfnWndProc.unwrap() as usize as isize, SeqCst);
+        slow.lpfnWndProc = Some(on_slow_field);
+        slow.lpszClassName = SLOW_FIELD;
+        RegisterClassW(&slow);
         let class = WNDCLASSW { lpfnWndProc: Some(on_message), lpszClassName: w!("WingsuitTest"), ..Default::default() };
         RegisterClassW(&class);
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
         let window =
-            CreateWindowExW(WS_EX_TOPMOST, w!("WingsuitTest"), TITLE, style, 100, 100, 460, 240, None, None, None, None).unwrap();
+            CreateWindowExW(WS_EX_TOPMOST, w!("WingsuitTest"), TITLE, style, 100, 100, 460, 290, None, None, None, None).unwrap();
         let child = |class: PCWSTR, name: PCWSTR, extra: u32, y: i32, id: usize| {
             let menu = HMENU(id as *mut _);
             let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(extra);
@@ -52,8 +74,13 @@ fn show_window() {
         child(w!("EDIT"), w!(""), 0, 20, 9);
         child(w!("BUTTON"), w!("Plus one"), 0, 70, PLUS);
         child(w!("BUTTON"), w!("Send"), 0, 120, SEND);
+        child(SLOW_FIELD, w!(""), ES_MULTILINE as u32, 170, 10);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            // Tab goes from one to the next, as in any dialog.
+            if IsDialogMessageW(window, &message).as_bool() {
+                continue;
+            }
             _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -108,7 +135,7 @@ fn reads_clicks_types_and_asks() {
     assert!(windows_list::bring_to_front(window), "the test window should come to the front");
 
     // The field is 1, the buttons 2 and 3.
-    let answers = r#"click 1;type "olá, 100% ok";click 2|click 3;type never|done"#;
+    let answers = r#"click 1;type "olá, 100% ok";click 2;key tab;key tab;type "- café\nend"|click 3;type never|done"#;
     unsafe { std::env::set_var("WINGSUIT_TEST_ANSWERS", answers) };
     let mut program = PathBuf::from(env!("CARGO_BIN_EXE_wingsuit"));
     program.set_file_name("examples");
@@ -123,6 +150,10 @@ fn reads_clicks_types_and_asks() {
     let seen = desk.observe(true).unwrap();
     let field = seen.control(1).expect("the field");
     assert_eq!(field.value, "olá, 100% ok", "{}", seen.describe());
+    let slow = unsafe { FindWindowExW(Some(window), None, SLOW_FIELD, None) }.unwrap();
+    let mut text = [0; 64];
+    let length = unsafe { SendMessageW(slow, WM_GETTEXT, Some(WPARAM(text.len())), Some(LPARAM(text.as_mut_ptr() as isize))) }.0;
+    assert_eq!(String::from_utf16_lossy(&text[..length as usize]), "- café\r\nend");
     assert_eq!(seen.title, "Pressed plus", "Send must not have been pressed");
     assert_eq!(person.0, ["Click Send"]);
     assert_eq!(outcome, Outcome::Done("Left out: Click Send".into()));

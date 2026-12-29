@@ -4,11 +4,11 @@ use std::mem::size_of;
 use std::thread::sleep;
 use std::time::Duration;
 
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::windows_list::whole_screen;
+use super::windows_list::{class, whole_screen};
 use crate::action::{Chord, Direction, Press};
 
 pub const MARK: usize = 0x5749_4E47;
@@ -78,8 +78,33 @@ pub fn scroll(direction: Direction, steps: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// The text area of Windows 11's Notepad takes two frames for every letter, and garbles what's typed any
+/// faster. It does take a whole text at once.
+fn slow_field() -> Option<HWND> {
+    let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(GetForegroundWindow(), None), &mut info).ok()? };
+    let read_only = unsafe { GetWindowLongW(info.hwndFocus, GWL_STYLE) } & ES_READONLY != 0;
+    (class(info.hwndFocus) == "RichEditD2DPT" && !read_only).then_some(info.hwndFocus)
+}
+
+/// `EM_REPLACESEL`; not worth a whole feature of the `windows` crate.
+const REPLACE_SELECTION: u32 = 0xC2;
+
+/// Puts text where the cursor is, in place of what's selected. Ctrl+Z undoes it, like typing.
+fn insert(field: HWND, text: &str) -> Result<(), String> {
+    // This gets there right away, so let the keys pressed before it arrive first.
+    sleep(Duration::from_millis(80));
+    let text = text.replace('\r', "").replace('\n', "\r\n").encode_utf16().chain([0]).collect::<Vec<_>>();
+    let (undo, text) = (WPARAM(1), LPARAM(text.as_ptr() as isize));
+    let sent = unsafe { SendMessageTimeoutW(field, REPLACE_SELECTION, undo, text, SMTO_ABORTIFHUNG, 3000, None) };
+    if sent.0 != 0 { Ok(()) } else { Err("the app didn't take the text".into()) }
+}
+
 /// Types any text, whatever the keyboard's language. `go_on` is asked between pieces.
 pub fn type_text(text: &str, go_on: impl Fn() -> bool) -> Result<(), String> {
+    if let Some(field) = slow_field() {
+        return insert(field, text);
+    }
     let mut inputs = Vec::new();
     let characters = text.chars().filter(|c| *c != '\r').collect::<Vec<_>>();
     for piece in characters.chunks(24) {

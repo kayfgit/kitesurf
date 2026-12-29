@@ -2,6 +2,7 @@
 //! written on the screen can talk its way around them.
 
 use crate::action::{Action, DELETE, ENTER, SPACE, Step};
+use crate::screen::{Control, Role};
 
 /// What an action is about to touch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -190,6 +191,12 @@ fn enter(target: &Target, console: bool) -> Verdict {
     }
 }
 
+/// The name that says what pressing a control does, if pressing it does more than pick or tick something.
+pub fn pressed(control: &Control) -> Option<String> {
+    let only_picks = matches!(control.role, Role::Check | Role::Choice | Role::Combo | Role::Edit | Role::Slider);
+    (!only_picks).then(|| control.name.clone())
+}
+
 fn risky_name(name: &str) -> Option<&'static str> {
     let name = plain(name);
     // A long name is a paragraph or a mail in a list, not a button.
@@ -244,6 +251,18 @@ mod tests {
 
     fn asks(verdict: &Verdict) -> bool {
         matches!(verdict, Verdict::Confirm(_))
+    }
+
+    /// Ticking "Send me a copy" sends nothing, and neither does clicking a box to write in.
+    #[test]
+    fn only_controls_that_do_something_are_risky() {
+        let control = |role| Control { role, name: "Send me a copy".into(), ..Control::default() };
+        for role in [Role::Check, Role::Choice, Role::Combo, Role::Edit, Role::Slider] {
+            assert_eq!(pressed(&control(role)), None, "{role:?}");
+        }
+        for role in [Role::Button, Role::Link, Role::Menu, Role::Item, Role::Tab, Role::Text] {
+            assert_eq!(pressed(&control(role)).as_deref(), Some("Send me a copy"), "{role:?}");
+        }
     }
 
     #[test]

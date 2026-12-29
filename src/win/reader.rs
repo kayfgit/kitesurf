@@ -36,6 +36,7 @@ const PATIENCE: u32 = 3000;
 pub struct Reader {
     automation: IUIAutomation,
     wanted: IUIAutomationCondition,
+    page: IUIAutomationCondition,
     details: IUIAutomationCacheRequest,
 }
 
@@ -63,6 +64,8 @@ impl Reader {
             let enabled = automation.CreatePropertyCondition(UIA_IsEnabledPropertyId, &VARIANT::from(true))?;
             let usable = automation.CreateAndCondition(&visible, &enabled)?;
             let wanted = automation.CreateAndCondition(&usable, &automation.CreateOrConditionFromNativeArray(&kinds)?)?;
+            let page =
+                automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_DocumentControlTypeId.0))?;
             let details = automation.CreateCacheRequest()?;
             for property in [
                 UIA_NamePropertyId,
@@ -77,7 +80,7 @@ impl Reader {
             ] {
                 details.AddProperty(property)?;
             }
-            Ok(Self { automation, wanted, details })
+            Ok(Self { automation, wanted, page, details })
         }
     }
 
@@ -104,6 +107,16 @@ impl Reader {
             }
         }
         Ok(())
+    }
+
+    /// Whether a browser has listed what's on its page yet. Asking is also what makes it start.
+    pub fn page_is_listed(&self, window: HWND) -> bool {
+        let listed = || unsafe {
+            let root = self.automation.ElementFromHandle(window)?;
+            let page = root.FindFirst(TreeScope_Descendants, &self.page)?;
+            self.automation.RawViewWalker()?.GetFirstChildElement(&page)
+        };
+        listed().is_ok()
     }
 
     pub fn focus(&self) -> Focus {

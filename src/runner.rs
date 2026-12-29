@@ -150,8 +150,19 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             turn.outcome = Some(Outcome::Stopped);
             return;
         }
+        let mut step = step.clone();
+        if let (Action::Press(_, Spot::Control(number)), Some(name)) = (&mut step.action, &step.name) {
+            match seen.meant(*number, name) {
+                Ok(meant) => *number = meant,
+                Err(problem) => {
+                    turn.broken = true;
+                    turn.news.push(format!("\"{line}\" and what followed wasn't done: {problem}."));
+                    return;
+                }
+            }
+        }
         let summary = summarize(&step.action, seen);
-        match judge(step, &self.desk.target(&step.action, seen)) {
+        match judge(&step, &self.desk.target(&step.action, seen)) {
             Verdict::Go => {}
             Verdict::Refuse(reason) => {
                 turn.broken = true;
@@ -343,6 +354,18 @@ mod tests {
         assert!(person.asked.is_empty());
         assert!(brain.sent[0].0.starts_with("The user's request: test"));
         assert_eq!(brain.sent.len(), 2);
+    }
+
+    /// Claude often gets the name right and the number wrong.
+    #[test]
+    fn the_name_wins_over_a_wrong_number() {
+        let mut desk = FakeDesk::default();
+        let mut brain = Script::new(&["click 2 \"Save\"\nclick 9 \"Save\"\nclick 1 \"Print\"\nclick 1", "done"]);
+        let mut person = FakePerson::default();
+        run(&mut brain, &mut desk, &mut person);
+        assert_eq!(desk.done, [click(1), click(1)]);
+        assert!(person.asked.is_empty(), "Send was never meant");
+        assert!(brain.sent[1].0.contains("control 1 is \"Save\", not \"Print\""), "{}", brain.sent[1].0);
     }
 
     #[test]

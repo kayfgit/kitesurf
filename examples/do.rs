@@ -1,13 +1,16 @@
 //! Does one request from the terminal, without the box: `cargo run --release --example do -- open notepad`.
 //! With `--read` it only describes the window in front, and says how long that took. Anything risky gets
-//! a no, and Escape stops it.
+//! a no, and Escape stops it. With `WINGSUIT_TRACE` set it also shows everything said to Claude and back;
+//! `--type` types a hard text into the window in front, and shows what arrived.
 
 #[cfg(windows)]
 fn main() {
     use std::time::{Duration, Instant};
     use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-    use wingsuit::brain::{ClaudeCode, Launch, find_claude};
+    use wingsuit::action::Action;
+    use wingsuit::brain::{Brain, ClaudeCode, Event, Launch, find_claude};
     use wingsuit::runner::{Desk, Person, Runner};
+    use wingsuit::screen::Picture;
     use wingsuit::win::{Com, desk::WinDesk, guard};
 
     struct Terminal(Instant);
@@ -21,6 +24,25 @@ fn main() {
         }
         fn step_aside(&mut self) -> bool {
             guard::step_aside(|| println!("        paused: you're using the PC"))
+        }
+    }
+
+    struct Traced(ClaudeCode, bool);
+    impl Brain for Traced {
+        fn send(&mut self, text: &str, picture: Option<&Picture>) -> Result<(), String> {
+            if self.1 {
+                println!("\n>>> {text}<<<");
+            }
+            self.0.send(text, picture)
+        }
+        fn next(&mut self, wait: Duration) -> Option<Event> {
+            let event = self.0.next(wait);
+            match &event {
+                Some(Event::Text(piece)) if self.1 => print!("{piece}"),
+                Some(Event::End) if self.1 => println!(),
+                _ => {}
+            }
+            event
         }
     }
 
@@ -44,9 +66,23 @@ fn main() {
         println!("{}", seen.describe());
         return;
     }
+    if words.first().is_some_and(|word| word == "--type") {
+        let text = "\nThe quick brown fox, 100% ok: coração, ação, €5 (a+b)! ".repeat(4) + "aabbccddeeff  1112223334\nend";
+        let seen = desk.observe(false).expect("a window");
+        let before = seen.controls.iter().find(|control| control.focused).map(|control| control.value.clone());
+        let began = Instant::now();
+        desk.perform(&Action::Type(text.clone()), &seen).expect("typing works");
+        println!("typed {} characters in {:.0} ms", text.chars().count(), began.elapsed().as_secs_f64() * 1000.0);
+        desk.settle();
+        let seen = desk.observe(false).expect("a window");
+        let after = seen.controls.iter().find(|control| control.focused).map(|control| control.value.clone());
+        println!("before: {before:?}\nafter: {after:?}");
+        return;
+    }
     let model = std::env::var("WINGSUIT_MODEL").unwrap_or_else(|_| wingsuit::settings::Settings::default().model);
     let launch = Launch { program: find_claude(), model, system: wingsuit::prompt::SYSTEM.into() };
-    let mut brain = ClaudeCode::start(&launch).expect("Claude Code starts");
+    let claude = ClaudeCode::start(&launch).expect("Claude Code starts");
+    let mut brain = Traced(claude, std::env::var_os("WINGSUIT_TRACE").is_some());
     // In the app it starts when the box opens, so it's ready by the time a request is typed.
     std::thread::sleep(Duration::from_secs(2));
     let _guard = guard::Guard::start().expect("the guard starts");

@@ -48,6 +48,8 @@ pub enum Action {
 pub struct Step {
     pub action: Action,
     pub flagged: bool,
+    /// What Claude says the control it's pressing is called.
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -165,7 +167,8 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
         "ask" => text(argument).map(Action::Ask),
         _ => None,
     };
-    Some(action.map(|action| Step { action, flagged }).ok_or_else(|| format!("not an action: {line}")))
+    let name = if matches!(action, Some(Action::Press(_, Spot::Control(_)))) { spoken_name(argument) } else { None };
+    Some(action.map(|action| Step { action, flagged, name }).ok_or_else(|| format!("not an action: {line}")))
 }
 
 fn text(argument: &str) -> Option<String> {
@@ -195,11 +198,26 @@ fn unescape(argument: &str) -> String {
     out
 }
 
+/// `12`, `[12] "Save"`, or `X,Y` on a picture.
 fn spot(argument: &str) -> Option<Spot> {
-    if let Some((x, y)) = argument.split_once(',') {
-        return Some(Spot::Point(x.trim().parse().ok()?, y.trim().parse().ok()?));
+    let (first, name) = argument.split_once(char::is_whitespace).unwrap_or((argument, ""));
+    let first = first.trim_start_matches(['[', '#']).trim_end_matches(']');
+    match first.parse() {
+        Ok(number) => Some(Spot::Control(number)),
+        // Not a list of points, and not half of one.
+        Err(_) => {
+            let point = if name.is_empty() { first.into() } else { format!("{first}{}", name.trim()) };
+            let (x, y) = point.split_once(',')?;
+            Some(Spot::Point(x.trim().parse().ok()?, y.trim().parse().ok()?))
+        }
     }
-    argument.split_whitespace().next()?.trim_start_matches('#').parse().ok().map(Spot::Control)
+}
+
+/// What follows the number of a control, without its quotes.
+fn spoken_name(argument: &str) -> Option<String> {
+    let name = argument.split_once(char::is_whitespace)?.1.trim();
+    let name = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')).unwrap_or(name).trim();
+    (!name.is_empty()).then(|| name.into())
 }
 
 fn scroll(argument: &str) -> Option<Action> {
@@ -238,6 +256,17 @@ impl Lines {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_can_say_what_it_clicks() {
+        let step = |line: &str| parse_line(line).unwrap().unwrap();
+        for line in ["click 12 \"Save, as\"", "click [12] \"Save, as\"", "! click 12 Save, as"] {
+            assert_eq!(step(line).action, Action::Press(Press::Click, Spot::Control(12)), "{line}");
+            assert_eq!(step(line).name.as_deref(), Some("Save, as"), "{line}");
+        }
+        assert_eq!(step("click [12]").name, None);
+        assert_eq!(step("click 30, 40").action, Action::Press(Press::Click, Spot::Point(30, 40)));
+    }
 
     fn step(line: &str) -> Step {
         parse_line(line).expect("not blank").unwrap_or_else(|e| panic!("{e}"))

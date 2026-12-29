@@ -46,7 +46,7 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Button,
     Check,
@@ -58,6 +58,7 @@ pub enum Role {
     Menu,
     Slider,
     Tab,
+    #[default]
     Text,
 }
 
@@ -79,7 +80,7 @@ impl Role {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Control {
     pub role: Role,
     pub name: String,
@@ -125,6 +126,7 @@ pub struct Observation {
 const MOST_PRESSABLE: usize = 140;
 const MOST_TEXT: usize = 40;
 const LONGEST_NAME: usize = 80;
+const LONGEST_VALUE: usize = 400;
 
 /// Leaves out what Claude can't use: controls without a name, ones that aren't visible, repeats, and
 /// anything past the limits. What's left is numbered by its place in the list.
@@ -133,7 +135,7 @@ pub fn tidy(controls: Vec<Control>, visible: Rect) -> Vec<Control> {
     let mut kept: Vec<Control> = Vec::new();
     for mut control in controls {
         control.name = one_line(&control.name);
-        control.value = one_line(&control.value);
+        control.value = written(&control.value);
         let nameless = control.name.is_empty() && control.role != Role::Edit;
         if nameless || control.rect.overlap(visible).is_empty() {
             continue;
@@ -166,10 +168,49 @@ fn one_line(text: &str) -> String {
     line
 }
 
+/// What's in a field, with its line breaks as Claude types them. When it's long, only the start and the end.
+fn written(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let count = text.chars().count();
+    let shown = if count <= LONGEST_VALUE {
+        text
+    } else {
+        let start = text.chars().take(LONGEST_VALUE / 2).collect::<String>();
+        let end = text.chars().skip(count - LONGEST_VALUE / 2).collect::<String>();
+        format!("{start} […] {end}")
+    };
+    shown.replace('\\', r"\\").replace('\n', "\\n").replace(char::is_control, " ")
+}
+
 impl Observation {
     /// Controls are numbered from 1, as Claude refers to them.
     pub fn control(&self, number: usize) -> Option<&Control> {
         self.controls.get(number.checked_sub(1)?)
+    }
+
+    /// The control Claude means by a number and a name. When they disagree the name is right: it's copied, while
+    /// numbers get mixed up. Err holds what to tell Claude.
+    pub fn meant(&self, number: usize, name: &str) -> Result<usize, String> {
+        let plain = |text: &str| text.trim().trim_end_matches('…').to_lowercase();
+        let wanted = plain(name);
+        let numbered = self.control(number).map(|control| plain(&control.name));
+        if numbered.as_ref() == Some(&wanted) {
+            return Ok(number);
+        }
+        let mut same = (1..=self.controls.len()).filter(|n| plain(&self.controls[n - 1].name) == wanted).collect::<Vec<_>>();
+        if same.len() > 1 {
+            same.retain(|n| self.controls[n - 1].role != Role::Text);
+        }
+        if let [only] = same[..] {
+            return Ok(only);
+        }
+        match numbered {
+            // Long names get shortened, and some fields have none.
+            Some(numbered) if numbered.is_empty() || (wanted.len() > 2 && numbered.starts_with(&wanted)) => Ok(number),
+            Some(numbered) if numbered.len() > 2 && wanted.starts_with(&numbered) => Ok(number),
+            Some(_) => Err(format!("control {number} is \"{}\", not \"{name}\"", self.controls[number - 1].name)),
+            None => Err(format!("there's no control {number}, and not exactly one called \"{name}\"")),
+        }
     }
 
     pub fn describe(&self) -> String {
@@ -179,7 +220,7 @@ impl Observation {
         let mut out = String::new();
         _ = writeln!(out, "In front: \"{}\" ({})", one_line(&self.title), self.app);
         for (index, control) in self.controls.iter().enumerate() {
-            _ = write!(out, "{} {} \"{}\"", index + 1, control.role.word(), control.name);
+            _ = write!(out, "[{}] {} \"{}\"", index + 1, control.role.word(), control.name);
             if !control.value.is_empty() {
                 _ = write!(out, " = \"{}\"", control.value);
             }
@@ -187,6 +228,8 @@ impl Observation {
         }
         if self.controls.is_empty() {
             out.push_str("(no controls found; use look to get a picture)\n");
+        } else if !self.controls.iter().any(|control| control.focused) {
+            out.push_str("Nothing in the list has the keyboard, so typing may go nowhere: click a field first.\n");
         }
         if self.windows.len() > 1 {
             out.push_str("Open windows:");
@@ -250,12 +293,34 @@ mod tests {
         };
         assert_eq!(
             seen.describe(),
-            "In front: \"New mail\" (mail.exe)\n1 button \"Send\"\n2 field \"Subject\" = \"Hi there\" (has the keyboard)\n\
+            "In front: \"New mail\" (mail.exe)\n[1] button \"Send\"\n[2] field \"Subject\" = \"Hi\\nthere\" (has the keyboard)\n\
              Open windows: W1 \"New mail\" W2 \"Notes\"\n"
         );
+        let mut elsewhere = seen.clone();
+        elsewhere.controls[1].focused = false;
+        assert!(elsewhere.describe().contains("Nothing in the list has the keyboard"));
         assert_eq!(seen.control(2).map(|c| c.name.as_str()), Some("Subject"));
         assert_eq!(seen.control(0), None);
         assert_eq!(seen.control(3), None);
+    }
+
+    /// Claude has to see where lines end, and what's last, to know whether its typing worked.
+    #[test]
+    fn a_long_field_keeps_its_lines_and_its_end() {
+        let mut field = control(Role::Edit, "Text", 0);
+        field.value = format!("Shopping\r\n- rice\r\r\n{}\n- coffee\n", "word ".repeat(200));
+        let value = tidy(vec![field], SCREEN)[0].value.clone();
+        assert!(value.starts_with(r"Shopping\n- rice\n\nword word"), "{value}");
+        assert!(value.ends_with(r"word \n- coffee\n"), "{value}");
+        assert!(value.contains(" […] "), "{value}");
+        assert!(value.chars().count() <= LONGEST_VALUE + 20, "{value}");
+    }
+
+    #[test]
+    fn a_path_in_a_field_is_not_a_line_break() {
+        let mut field = control(Role::Edit, "Path", 0);
+        field.value = r"C:\new".into();
+        assert_eq!(tidy(vec![field], SCREEN)[0].value, r"C:\\new");
     }
 
     #[test]
