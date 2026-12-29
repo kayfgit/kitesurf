@@ -1,0 +1,277 @@
+//! What's on the screen, as Claude is told about it.
+
+use std::fmt::Write;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    pub fn width(self) -> i32 {
+        self.right - self.left
+    }
+
+    pub fn height(self) -> i32 {
+        self.bottom - self.top
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.width() <= 0 || self.height() <= 0
+    }
+
+    pub fn center(self) -> (i32, i32) {
+        (i32::midpoint(self.left, self.right), i32::midpoint(self.top, self.bottom))
+    }
+
+    pub fn overlap(self, other: Self) -> Self {
+        Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        }
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Button,
+    Check,
+    Choice,
+    Combo,
+    Edit,
+    Item,
+    Link,
+    Menu,
+    Slider,
+    Tab,
+    Text,
+}
+
+impl Role {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Button => "button",
+            Self::Check => "checkbox",
+            Self::Choice => "option",
+            Self::Combo => "dropdown",
+            Self::Edit => "field",
+            Self::Item => "item",
+            Self::Link => "link",
+            Self::Menu => "menu",
+            Self::Slider => "slider",
+            Self::Tab => "tab",
+            Self::Text => "text",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Control {
+    pub role: Role,
+    pub name: String,
+    /// What's typed in a field, or whether something is ticked.
+    pub value: String,
+    pub rect: Rect,
+    pub focused: bool,
+    /// Which one it was before `tidy` left some out, so that it can be found again.
+    pub source: usize,
+}
+
+/// A JPEG of the window in front. `area` is what it shows, in real pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub jpeg: Vec<u8>,
+    pub width: i32,
+    pub height: i32,
+    pub area: Rect,
+}
+
+impl Picture {
+    /// From a point on the picture to one on the screen.
+    pub fn to_screen(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let inside = (0..self.width).contains(&x) && (0..self.height).contains(&y);
+        inside
+            .then(|| (self.area.left + x * self.area.width() / self.width, self.area.top + y * self.area.height() / self.height))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Observation {
+    pub app: String,
+    pub title: String,
+    pub controls: Vec<Control>,
+    /// Titles of the open windows, front to back.
+    pub windows: Vec<String>,
+    pub picture: Option<Picture>,
+    /// The window in front is one Wingsuit doesn't look at.
+    pub off_limits: bool,
+}
+
+/// Enough for any normal window, while keeping each step small.
+const MOST_PRESSABLE: usize = 140;
+const MOST_TEXT: usize = 40;
+const LONGEST_NAME: usize = 80;
+
+/// Leaves out what Claude can't use: controls without a name, ones that aren't visible, repeats, and
+/// anything past the limits. What's left is numbered by its place in the list.
+pub fn tidy(controls: Vec<Control>, visible: Rect) -> Vec<Control> {
+    let (mut pressable, mut texts) = (0, 0);
+    let mut kept: Vec<Control> = Vec::new();
+    for mut control in controls {
+        control.name = one_line(&control.name);
+        control.value = one_line(&control.value);
+        let nameless = control.name.is_empty() && control.role != Role::Edit;
+        if nameless || control.rect.overlap(visible).is_empty() {
+            continue;
+        }
+        // The label inside a button says the same as the button.
+        let repeats = |other: &Control| {
+            other.name == control.name
+                && (other.rect == control.rect || (control.role == Role::Text && !other.rect.overlap(control.rect).is_empty()))
+        };
+        if kept.iter().rev().take(12).any(repeats) {
+            continue;
+        }
+        let (count, most) = if control.role == Role::Text { (&mut texts, MOST_TEXT) } else { (&mut pressable, MOST_PRESSABLE) };
+        if *count < most {
+            *count += 1;
+            kept.push(control);
+        }
+    }
+    kept
+}
+
+fn one_line(text: &str) -> String {
+    // Icon fonts put private characters in names; they only cost space.
+    let words = text.split(|c: char| c.is_whitespace() || c.is_control() || ('\u{E000}'..='\u{F8FF}').contains(&c));
+    let mut line = words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    if let Some((end, _)) = line.char_indices().nth(LONGEST_NAME) {
+        line.truncate(end);
+        line.push('…');
+    }
+    line
+}
+
+impl Observation {
+    /// Controls are numbered from 1, as Claude refers to them.
+    pub fn control(&self, number: usize) -> Option<&Control> {
+        self.controls.get(number.checked_sub(1)?)
+    }
+
+    pub fn describe(&self) -> String {
+        if self.off_limits {
+            return "The window in front is off limits: you can't see or use it. Switch to another window, or stop.\n".into();
+        }
+        let mut out = String::new();
+        _ = writeln!(out, "In front: \"{}\" ({})", one_line(&self.title), self.app);
+        for (index, control) in self.controls.iter().enumerate() {
+            _ = write!(out, "{} {} \"{}\"", index + 1, control.role.word(), control.name);
+            if !control.value.is_empty() {
+                _ = write!(out, " = \"{}\"", control.value);
+            }
+            out.push_str(if control.focused { " (has the keyboard)\n" } else { "\n" });
+        }
+        if self.controls.is_empty() {
+            out.push_str("(no controls found; use look to get a picture)\n");
+        }
+        if self.windows.len() > 1 {
+            out.push_str("Open windows:");
+            for (index, title) in self.windows.iter().enumerate() {
+                _ = write!(out, " W{} \"{}\"", index + 1, one_line(title));
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: Rect = Rect { left: 0, top: 0, right: 1000, bottom: 800 };
+
+    fn control(role: Role, name: &str, left: i32) -> Control {
+        let rect = Rect { left, top: 10, right: left + 50, bottom: 30 };
+        Control { role, name: name.into(), value: String::new(), rect, focused: false, source: 0 }
+    }
+
+    #[test]
+    fn leaves_out_what_cannot_be_used() {
+        let kept = tidy(
+            vec![
+                control(Role::Button, "Save", 0),
+                control(Role::Text, "Save", 5),
+                control(Role::Button, "", 100),
+                control(Role::Button, "\u{E8BB}", 100),
+                control(Role::Edit, "", 200),
+                control(Role::Button, "Off the screen", 5000),
+                control(Role::Button, "Save", 300),
+            ],
+            SCREEN,
+        );
+        let left = kept.iter().map(|c| (c.role, c.rect.left)).collect::<Vec<_>>();
+        assert_eq!(left, [(Role::Button, 0), (Role::Edit, 200), (Role::Button, 300)]);
+    }
+
+    #[test]
+    fn huge_windows_are_cut_short() {
+        let many = (0..900).map(|i| control(if i % 2 == 0 { Role::Item } else { Role::Text }, &format!("row {i}"), i)).collect();
+        assert_eq!(tidy(many, Rect { right: 9000, ..SCREEN }).len(), MOST_PRESSABLE + MOST_TEXT);
+        let kept = tidy(vec![control(Role::Item, &"é".repeat(500), 0)], SCREEN);
+        assert_eq!(kept[0].name.chars().count(), LONGEST_NAME + 1);
+    }
+
+    #[test]
+    fn describes_the_window_briefly() {
+        let mut field = control(Role::Edit, "Subject", 100);
+        field.value = "Hi\nthere".into();
+        field.focused = true;
+        let seen = Observation {
+            app: "mail.exe".into(),
+            title: "New mail".into(),
+            controls: tidy(vec![control(Role::Button, "Send", 0), field], SCREEN),
+            windows: vec!["New mail".into(), "Notes".into()],
+            ..Observation::default()
+        };
+        assert_eq!(
+            seen.describe(),
+            "In front: \"New mail\" (mail.exe)\n1 button \"Send\"\n2 field \"Subject\" = \"Hi there\" (has the keyboard)\n\
+             Open windows: W1 \"New mail\" W2 \"Notes\"\n"
+        );
+        assert_eq!(seen.control(2).map(|c| c.name.as_str()), Some("Subject"));
+        assert_eq!(seen.control(0), None);
+        assert_eq!(seen.control(3), None);
+    }
+
+    #[test]
+    fn an_off_limits_window_gives_nothing_away() {
+        let seen =
+            Observation { title: "My vault".into(), app: "bitwarden.exe".into(), off_limits: true, ..Observation::default() };
+        assert!(!seen.describe().contains("vault") && !seen.describe().contains("bitwarden"));
+    }
+
+    #[test]
+    fn picture_points_land_in_the_right_place() {
+        let area = Rect { left: -1920, top: 100, right: 0, bottom: 1180 };
+        let picture = Picture { jpeg: vec![], width: 1280, height: 720, area };
+        assert_eq!(picture.to_screen(0, 0), Some((-1920, 100)));
+        assert_eq!(picture.to_screen(640, 360), Some((-960, 640)));
+        assert_eq!(picture.to_screen(1280, 0), None);
+        assert_eq!(picture.to_screen(-1, 5), None);
+    }
+}

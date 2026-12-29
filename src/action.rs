@@ -1,0 +1,319 @@
+//! The short language Claude answers in: one action per line, so each can run as soon as its line is
+//! complete, while the rest is still being written.
+
+/// What to press: a control from the list Claude was given, or a point on the picture it was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Control(usize),
+    Point(i32, i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Click,
+    Double,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Start an app by name, or open a web address.
+    Open(String),
+    /// Bring an open window to the front.
+    Switch(usize),
+    Press(Press, Spot),
+    Type(String),
+    Key(Chord),
+    Scroll(Direction, u32),
+    /// Give a slow app a moment.
+    Wait,
+    /// Ask for a picture, when the list of controls isn't enough.
+    Look,
+    /// Finished, with what to tell the user.
+    Done(String),
+    /// Stop and ask the user something.
+    Ask(String),
+}
+
+/// An action, and whether Claude marked it as one that needs the user's OK.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub action: Action,
+    pub flagged: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Chord {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    /// A Windows virtual key code.
+    pub key: u16,
+}
+
+const KEYS: &[(&str, u16)] = &[
+    ("enter", 0x0D),
+    ("return", 0x0D),
+    ("tab", 0x09),
+    ("esc", 0x1B),
+    ("escape", 0x1B),
+    ("space", 0x20),
+    ("backspace", 0x08),
+    ("delete", 0x2E),
+    ("del", 0x2E),
+    ("insert", 0x2D),
+    ("home", 0x24),
+    ("end", 0x23),
+    ("pageup", 0x21),
+    ("pagedown", 0x22),
+    ("left", 0x25),
+    ("up", 0x26),
+    ("right", 0x27),
+    ("down", 0x28),
+    ("menu", 0x5D),
+    ("printscreen", 0x2C),
+    ("plus", 0xBB),
+    ("minus", 0xBD),
+    ("comma", 0xBC),
+    ("period", 0xBE),
+];
+
+pub const ENTER: u16 = 0x0D;
+pub const DELETE: u16 = 0x2E;
+
+impl Chord {
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut chord = Self::default();
+        let lower = text.trim().to_ascii_lowercase();
+        let mut parts = lower.split('+').map(str::trim).peekable();
+        while let Some(part) = parts.next() {
+            let last = parts.peek().is_none();
+            match part {
+                "ctrl" | "control" if !last => chord.ctrl = true,
+                "alt" if !last => chord.alt = true,
+                "shift" if !last => chord.shift = true,
+                "win" | "windows" | "meta" | "super" if !last => chord.win = true,
+                // The Windows key by itself opens the Start menu.
+                "win" | "windows" => chord.key = 0x5B,
+                _ if last => chord.key = key_code(part)?,
+                _ => return None,
+            }
+        }
+        (chord.key != 0).then_some(chord)
+    }
+
+    /// As people write it, such as "Ctrl+S".
+    pub fn name(self) -> String {
+        let held = [(self.win, "Win"), (self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift")];
+        let mut parts = held.iter().filter(|(on, _)| *on).map(|(_, name)| (*name).to_owned()).collect::<Vec<_>>();
+        parts.push(match self.key {
+            0x5B => "Win".into(),
+            0x70..=0x87 => format!("F{}", self.key - 0x6F),
+            key => KEYS.iter().find(|(_, code)| *code == key).map_or_else(
+                || u8::try_from(key).map_or_else(|_| "?".into(), |key| char::from(key).to_string()),
+                |(name, _)| name[..1].to_uppercase() + &name[1..],
+            ),
+        });
+        parts.join("+")
+    }
+}
+
+fn key_code(name: &str) -> Option<u16> {
+    if let Some((_, code)) = KEYS.iter().find(|(key, _)| *key == name) {
+        return Some(*code);
+    }
+    if let [only] = name.as_bytes()
+        && only.is_ascii_alphanumeric()
+    {
+        return Some(only.to_ascii_uppercase().into());
+    }
+    let number = name.strip_prefix('f')?.parse::<u16>().ok()?;
+    (1..=24).contains(&number).then(|| 0x6F + number)
+}
+
+/// Reads one line. Err holds what to tell Claude about a line that makes no sense; None is a blank line.
+pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with("```") {
+        return None;
+    }
+    let (flagged, rest) = line.strip_prefix('!').map_or((false, line), |rest| (true, rest.trim_start()));
+    let (verb, argument) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let argument = argument.trim();
+    let action = match verb.to_ascii_lowercase().as_str() {
+        "open" => text(argument).map(Action::Open),
+        "switch" => argument.trim_start_matches(['W', 'w']).parse().ok().map(Action::Switch),
+        "click" => spot(argument).map(|spot| Action::Press(Press::Click, spot)),
+        "doubleclick" => spot(argument).map(|spot| Action::Press(Press::Double, spot)),
+        "rightclick" => spot(argument).map(|spot| Action::Press(Press::Right, spot)),
+        "type" => text(argument).map(Action::Type),
+        "key" => Chord::parse(argument).map(Action::Key),
+        "scroll" => scroll(argument),
+        "wait" => Some(Action::Wait),
+        "look" => Some(Action::Look),
+        "done" => Some(Action::Done(unescape(argument))),
+        "ask" => text(argument).map(Action::Ask),
+        _ => None,
+    };
+    Some(action.map(|action| Step { action, flagged }).ok_or_else(|| format!("not an action: {line}")))
+}
+
+fn text(argument: &str) -> Option<String> {
+    let text = unescape(argument);
+    (!text.is_empty()).then_some(text)
+}
+
+/// Text may come in quotes. `\n` is Enter, `\t` is Tab, and `\\` is a backslash.
+fn unescape(argument: &str) -> String {
+    let inner = argument.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap_or(argument);
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some(escaped @ ('\\' | '"')) => out.push(escaped),
+            // Not an escape: a path such as C:\Users stays as it is.
+            Some(other) => out.extend(['\\', other]),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn spot(argument: &str) -> Option<Spot> {
+    if let Some((x, y)) = argument.split_once(',') {
+        return Some(Spot::Point(x.trim().parse().ok()?, y.trim().parse().ok()?));
+    }
+    argument.split_whitespace().next()?.trim_start_matches('#').parse().ok().map(Spot::Control)
+}
+
+fn scroll(argument: &str) -> Option<Action> {
+    let mut words = argument.split_whitespace();
+    let direction = match words.next()?.to_ascii_lowercase().as_str() {
+        "up" => Direction::Up,
+        "down" => Direction::Down,
+        "left" => Direction::Left,
+        "right" => Direction::Right,
+        _ => return None,
+    };
+    let amount = words.next().map_or(Some(3), |word| word.parse().ok())?;
+    Some(Action::Scroll(direction, amount.clamp(1, 30)))
+}
+
+/// Puts text that arrives in pieces back together into lines.
+#[derive(Default)]
+pub struct Lines {
+    pending: String,
+}
+
+impl Lines {
+    pub fn push(&mut self, piece: &str) -> Vec<String> {
+        self.pending.push_str(piece);
+        let Some(end) = self.pending.rfind('\n') else { return Vec::new() };
+        let rest = self.pending.split_off(end + 1);
+        std::mem::replace(&mut self.pending, rest).lines().map(str::to_owned).collect()
+    }
+
+    /// The last line, which has no line break after it.
+    pub fn finish(&mut self) -> Option<String> {
+        Some(std::mem::take(&mut self.pending)).filter(|line| !line.trim().is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(line: &str) -> Step {
+        parse_line(line).expect("not blank").unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn action(line: &str) -> Action {
+        step(line).action
+    }
+
+    #[test]
+    fn reads_every_action() {
+        assert_eq!(action("open notepad"), Action::Open("notepad".into()));
+        assert_eq!(action("switch W2"), Action::Switch(2));
+        assert_eq!(action("click 12"), Action::Press(Press::Click, Spot::Control(12)));
+        assert_eq!(action("doubleclick 3"), Action::Press(Press::Double, Spot::Control(3)));
+        assert_eq!(action("rightclick 640, 360"), Action::Press(Press::Right, Spot::Point(640, 360)));
+        assert_eq!(action("type hello there"), Action::Type("hello there".into()));
+        assert_eq!(action("scroll down"), Action::Scroll(Direction::Down, 3));
+        assert_eq!(action("scroll up 99"), Action::Scroll(Direction::Up, 30));
+        assert_eq!(action("wait"), Action::Wait);
+        assert_eq!(action("look"), Action::Look);
+        assert_eq!(action("done"), Action::Done(String::new()));
+        assert_eq!(action("ask Which Maria?"), Action::Ask("Which Maria?".into()));
+    }
+
+    #[test]
+    fn a_leading_mark_asks_for_the_users_ok() {
+        assert!(step("! click 4").flagged);
+        assert!(step("!key enter").flagged);
+        assert!(!step("click 4").flagged);
+        assert_eq!(action("type !important"), Action::Type("!important".into()));
+    }
+
+    #[test]
+    fn typed_text_keeps_accents_quotes_and_paths() {
+        assert_eq!(action("type \"a \\\"b\\\"\""), Action::Type("a \"b\"".into()));
+        assert_eq!(action("type Olá, você!"), Action::Type("Olá, você!".into()));
+        assert_eq!(action(r"type C:\Users\kayf"), Action::Type(r"C:\Users\kayf".into()));
+        assert_eq!(action(r"type one\ntwo\tthree"), Action::Type("one\ntwo\tthree".into()));
+    }
+
+    #[test]
+    fn reads_key_combinations() {
+        assert_eq!(Chord::parse("ctrl+s"), Some(Chord { ctrl: true, key: 0x53, ..Chord::default() }));
+        assert_eq!(Chord::parse("Ctrl + Shift + F12"), Some(Chord { ctrl: true, shift: true, key: 0x7B, ..Chord::default() }));
+        assert_eq!(Chord::parse("win"), Some(Chord { key: 0x5B, ..Chord::default() }));
+        assert_eq!(Chord::parse("enter").map(|chord| chord.key), Some(ENTER));
+        for nonsense in ["", "ctrl", "ctrl+", "banana", "f25", "f0", "a+b"] {
+            assert_eq!(Chord::parse(nonsense), None, "{nonsense}");
+        }
+    }
+
+    #[test]
+    fn key_combinations_have_readable_names() {
+        for (text, name) in [("ctrl+shift+s", "Ctrl+Shift+S"), ("enter", "Enter"), ("win", "Win"), ("alt+f4", "Alt+F4")] {
+            assert_eq!(Chord::parse(text).unwrap().name(), name);
+        }
+    }
+
+    #[test]
+    fn nonsense_is_reported_and_blank_lines_are_not() {
+        for line in ["Sure, I'll click that", "click", "click save", "type", "scroll sideways", "key", "open"] {
+            assert!(matches!(parse_line(line), Some(Err(_))), "{line}");
+        }
+        for line in ["", "   ", "```", "```text"] {
+            assert!(parse_line(line).is_none(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn lines_come_out_as_soon_as_they_are_whole() {
+        let mut lines = Lines::default();
+        assert!(lines.push("cli").is_empty());
+        assert_eq!(lines.push("ck 1\nty"), ["click 1"]);
+        assert_eq!(lines.push("pe a\r\nkey enter\ndo"), ["type a", "key enter"]);
+        assert_eq!(lines.push("ne"), Vec::<String>::new());
+        assert_eq!(lines.finish().as_deref(), Some("done"));
+        assert_eq!(lines.finish(), None);
+    }
+}

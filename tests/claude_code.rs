@@ -1,0 +1,43 @@
+//! Talks to a stand-in for Claude Code (examples/fake-claude.rs) through a real process.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use wingsuit::brain::{Brain, ClaudeCode, Event, Launch};
+
+fn start(answers: &str) -> ClaudeCode {
+    let mut program = PathBuf::from(env!("CARGO_BIN_EXE_wingsuit"));
+    program.set_file_name("examples");
+    program.push(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+    // Only this test reads it, and each test runs in its own process under nextest.
+    unsafe { std::env::set_var("WINGSUIT_TEST_ANSWERS", answers) };
+    ClaudeCode::start(&Launch { program: program.into(), model: "m".into(), system: "s".into() }).expect("the stand-in starts")
+}
+
+fn answer(brain: &mut ClaudeCode) -> String {
+    let mut text = String::new();
+    loop {
+        match brain.next(Duration::from_secs(10)).expect("an answer in time") {
+            Event::Text(piece) => text += &piece,
+            Event::End => return text,
+            Event::Failed(reason) => panic!("{reason}"),
+        }
+    }
+}
+
+// One test, because the stand-in reads its answers from this process's environment.
+#[test]
+fn a_conversation_and_a_missing_sign_in() {
+    let mut brain = start("click 1;type olá|done ok");
+    brain.send("first", None).unwrap();
+    assert_eq!(answer(&mut brain), "click 1\ntype olá");
+    brain.send("second", None).unwrap();
+    assert_eq!(answer(&mut brain), "done ok");
+    drop(brain);
+
+    let mut brain = start("signed out");
+    match brain.next(Duration::from_secs(10)) {
+        Some(Event::Failed(reason)) => assert!(reason.contains("claude auth login"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+}

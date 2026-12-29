@@ -1,0 +1,254 @@
+//! Claude, through the Claude Code that's installed on this PC and signed in to the user's own plan.
+//! Wingsuit starts it unchanged and never sees the sign-in.
+
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::screen::Picture;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A piece of Claude's answer.
+    Text(String),
+    /// The answer is complete.
+    End,
+    /// Something went wrong; the text is for the user.
+    Failed(String),
+}
+
+pub trait Brain {
+    fn send(&mut self, text: &str, picture: Option<&Picture>) -> Result<(), String>;
+    /// The next event, or None if nothing came within `wait`.
+    fn next(&mut self, wait: Duration) -> Option<Event>;
+}
+
+pub struct ClaudeCode {
+    child: Child,
+    input: ChildStdin,
+    events: Receiver<Event>,
+}
+
+/// How to start Claude Code. Tests put a stand-in here.
+pub struct Launch {
+    pub program: OsString,
+    pub model: String,
+    pub system: String,
+}
+
+impl ClaudeCode {
+    pub fn start(launch: &Launch) -> Result<Self, String> {
+        let mut command = Command::new(&launch.program);
+        command
+            .args(["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"])
+            .args(["--include-partial-messages", "--no-session-persistence"])
+            // Nothing but this conversation: no tools, and none of the user's own Claude Code setup.
+            .args(["--strict-mcp-config", "--setting-sources", "", "--tools", ""])
+            .args(["--model", &launch.model, "--effort", "low", "--system-prompt", &launch.system])
+            .env("MAX_THINKING_TOKENS", "0")
+            // A neutral folder, so no project's instructions are picked up.
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // Keys and settings of other tools must not decide who pays: it's always the plan.
+        for (name, _) in std::env::vars_os() {
+            let text = name.to_string_lossy();
+            if text.starts_with("ANTHROPIC") || text.starts_with("CLAUDE") {
+                command.env_remove(&name);
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn().map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => {
+                "Wingsuit needs Claude Code, which isn't installed. Get it at claude.com/code.".into()
+            }
+            _ => format!("Claude Code didn't start: {error}"),
+        })?;
+        let (Some(input), Some(output), Some(errors)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+            return Err("Claude Code didn't start properly.".into());
+        };
+        let (send, events) = channel();
+        // Read all the time, or Claude Code would stop once its error output is full.
+        let complaints = thread::spawn(move || {
+            let mut text = String::new();
+            _ = errors.take(16 * 1024).read_to_string(&mut text);
+            text
+        });
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if read_event(&line).is_some_and(|event| send.send(event).is_err()) {
+                    return;
+                }
+            }
+            let said = complaints.join().unwrap_or_default();
+            _ = send.send(Event::Failed(explain(said.trim())));
+        });
+        Ok(Self { child, input, events })
+    }
+}
+
+impl Brain for ClaudeCode {
+    fn send(&mut self, text: &str, picture: Option<&Picture>) -> Result<(), String> {
+        let line = message(text, picture);
+        let sent = self.input.write_all(line.as_bytes()).and_then(|()| self.input.flush());
+        // If it's gone, its last words say more than "broken pipe".
+        sent.map_err(|_| {
+            loop {
+                match self.next(Duration::from_secs(2)) {
+                    Some(Event::Failed(reason)) => return reason,
+                    Some(_) => {}
+                    None => return "Claude Code stopped.".into(),
+                }
+            }
+        })
+    }
+
+    fn next(&mut self, wait: Duration) -> Option<Event> {
+        match self.events.recv_timeout(wait) {
+            Ok(event) => Some(event),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Event::Failed("Claude Code stopped.".into())),
+        }
+    }
+}
+
+impl Drop for ClaudeCode {
+    fn drop(&mut self) {
+        _ = self.child.kill();
+        _ = self.child.wait();
+    }
+}
+
+/// Where Claude Code is: on the PATH, or where its installer puts it.
+pub fn find_claude() -> OsString {
+    let name = if cfg!(windows) { "claude.exe" } else { "claude" };
+    let on_path = std::env::var_os("PATH").into_iter().flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>());
+    let home = std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".local").join("bin"));
+    on_path.chain(home).map(|folder| folder.join(name)).find(|file| file.is_file()).map_or_else(|| name.into(), Into::into)
+}
+
+fn message(text: &str, picture: Option<&Picture>) -> String {
+    let mut content = Vec::new();
+    if let Some(picture) = picture {
+        let source = json!({"type": "base64", "media_type": "image/jpeg", "data": base64(&picture.jpeg)});
+        content.push(json!({"type": "image", "source": source}));
+    }
+    content.push(json!({"type": "text", "text": text}));
+    format!("{}\n", json!({"type": "user", "message": {"role": "user", "content": content}}))
+}
+
+/// What one line of Claude Code's output means, if anything.
+fn read_event(line: &str) -> Option<Event> {
+    let event: Value = serde_json::from_str(line).ok()?;
+    match event["type"].as_str()? {
+        "stream_event" => {
+            let delta = &event["event"]["delta"];
+            (delta["type"] == "text_delta").then(|| Event::Text(delta["text"].as_str().unwrap_or_default().into()))
+        }
+        "result" if event["is_error"] == true => Some(Event::Failed(explain(event["result"].as_str().unwrap_or_default()))),
+        "result" => Some(Event::End),
+        _ => None,
+    }
+}
+
+/// Claude Code's own words, unless they're ones a person can't do anything with.
+fn explain(said: &str) -> String {
+    let lower = said.to_lowercase();
+    if ["/login", "not logged in", "invalid api key", "oauth", "authenticat"].iter().any(|sign| lower.contains(sign)) {
+        return "Claude Code isn't signed in. Run \"claude auth login\" in a terminal, then try again.".into();
+    }
+    match said.lines().next_back() {
+        Some(last) if !last.trim().is_empty() => {
+            format!("Claude Code says: {}", last.trim().chars().take(200).collect::<String>())
+        }
+        _ => "Claude Code stopped without saying why.".into(),
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = (0..3).fold(0u32, |group, i| (group << 8) | u32::from(chunk.get(i).copied().unwrap_or(0)));
+        for i in 0..4 {
+            let digit = (group >> (18 - 6 * i)) & 63;
+            out.push(if i <= chunk.len() { char::from(DIGITS[digit as usize]) } else { '=' });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_the_standard() {
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), encoded);
+        }
+        assert_eq!(base64(&[0xFB, 0xFF, 0xFE]), "+//+");
+    }
+
+    #[test]
+    fn reads_what_claude_code_writes() {
+        let text =
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"click 1\n"}}}"#;
+        assert_eq!(read_event(text), Some(Event::Text("click 1\n".into())));
+        assert_eq!(read_event(r#"{"type":"result","is_error":false,"result":"click 1"}"#), Some(Event::End));
+        for other in [
+            "",
+            "not json",
+            r#"{"type":"system","subtype":"init"}"#,
+            r#"{"type":"assistant","message":{}}"#,
+            r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}}"#,
+        ] {
+            assert_eq!(read_event(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn errors_say_what_to_do() {
+        let signed_out = r#"{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}"#;
+        assert!(matches!(read_event(signed_out), Some(Event::Failed(text)) if text.contains("claude auth login")));
+        assert_eq!(explain("You've hit your limit · resets 3pm"), "Claude Code says: You've hit your limit · resets 3pm");
+        assert_eq!(explain(""), "Claude Code stopped without saying why.");
+    }
+
+    #[test]
+    fn a_message_is_one_line() {
+        let picture = Picture { jpeg: vec![1, 2, 3], width: 1, height: 1, area: Default::default() };
+        let line = message("two\nlines \"quoted\"", Some(&picture));
+        assert_eq!(line.matches('\n').count(), 1);
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["message"]["content"][0]["source"]["data"], "AQID");
+        assert_eq!(value["message"]["content"][1]["text"], "two\nlines \"quoted\"");
+    }
+
+    #[test]
+    fn a_missing_claude_code_is_explained() {
+        let launch = Launch { program: "no-such-program-here".into(), model: "m".into(), system: "s".into() };
+        assert!(ClaudeCode::start(&launch).is_err_and(|reason| reason.contains("isn't installed")));
+    }
+}

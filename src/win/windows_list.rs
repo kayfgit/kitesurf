@@ -1,0 +1,144 @@
+//! The windows that are open, and what they are.
+
+use std::ffi::c_void;
+use std::mem::size_of;
+
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, PWSTR};
+
+use crate::screen::Rect;
+
+pub fn title(window: HWND) -> String {
+    let mut text = [0u16; 256];
+    let length = unsafe { GetWindowTextW(window, &mut text) };
+    String::from_utf16_lossy(&text[..length.max(0) as usize])
+}
+
+pub fn class(window: HWND) -> String {
+    let mut text = [0u16; 128];
+    let length = unsafe { GetClassNameW(window, &mut text) };
+    String::from_utf16_lossy(&text[..length.max(0) as usize])
+}
+
+pub fn process(window: HWND) -> u32 {
+    let mut id = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut id)) };
+    id
+}
+
+pub fn is_ours(window: HWND) -> bool {
+    process(window) == unsafe { GetCurrentProcessId() }
+}
+
+/// The program a window belongs to, such as "chrome.exe".
+pub fn program(window: HWND) -> String {
+    let mut path = [0u16; 512];
+    let mut length = path.len() as u32;
+    let found = unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process(window)).is_ok_and(|handle| {
+            let found = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length).is_ok();
+            _ = CloseHandle(handle);
+            found
+        })
+    };
+    if !found {
+        return String::new();
+    }
+    let path = String::from_utf16_lossy(&path[..length as usize]);
+    path.rsplit('\\').next().unwrap_or_default().to_owned()
+}
+
+/// Where a window really is, without the invisible edge Windows adds for resizing.
+pub fn bounds(window: HWND) -> Rect {
+    let mut rect = RECT::default();
+    let place = (&raw mut rect).cast::<c_void>();
+    unsafe {
+        if DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, place, size_of::<RECT>() as u32).is_err() {
+            _ = GetWindowRect(window, &mut rect);
+        }
+    }
+    Rect::from(rect).overlap(whole_screen())
+}
+
+/// All monitors together.
+pub fn whole_screen() -> Rect {
+    unsafe {
+        let (left, top) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        Rect { left, top, right: left + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: top + GetSystemMetrics(SM_CYVIRTUALSCREEN) }
+    }
+}
+
+/// On the current desktop and not hidden. Store apps keep hidden ("cloaked") windows around.
+fn is_shown(window: HWND) -> bool {
+    let mut cloaked = 0u32;
+    unsafe {
+        _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast::<c_void>(), size_of::<u32>() as u32);
+        cloaked == 0 && IsWindowVisible(window).as_bool()
+    }
+}
+
+/// Every visible window, front to back.
+fn all() -> Vec<HWND> {
+    unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
+        let list = unsafe { &mut *(list.0 as *mut Vec<HWND>) };
+        if is_shown(window) {
+            list.push(window);
+        }
+        true.into()
+    }
+    let mut list = Vec::new();
+    unsafe { _ = EnumWindows(Some(add), LPARAM((&raw mut list) as isize)) };
+    list
+}
+
+/// The windows a person would say are open, front to back.
+pub fn open() -> Vec<HWND> {
+    let is_app = |window: &HWND| unsafe {
+        let style = GetWindowLongPtrW(*window, GWL_EXSTYLE) as u32;
+        style & WS_EX_TOOLWINDOW.0 == 0 && !is_ours(*window) && !title(*window).is_empty() && class(*window) != "Progman"
+    };
+    all().into_iter().filter(is_app).take(12).collect()
+}
+
+/// Menus and other small windows an app shows over its main one.
+pub fn popups(main: HWND) -> Vec<HWND> {
+    let process = process(main);
+    let above = all().into_iter().take_while(|window| *window != main);
+    above.filter(|window| self::process(*window) == process && !bounds(*window).is_empty()).take(4).collect()
+}
+
+/// The window the user would say they're in. Wingsuit's own box doesn't count.
+pub fn front() -> Option<HWND> {
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_invalid() || is_ours(front) { open().first().copied() } else { Some(front) }
+}
+
+pub fn bring_to_front(window: HWND) -> bool {
+    unsafe {
+        if IsIconic(window).as_bool() {
+            _ = ShowWindow(window, SW_RESTORE);
+        }
+        if SetForegroundWindow(window).as_bool() && GetForegroundWindow() == window {
+            return true;
+        }
+        // Windows only lets the program in front hand over, so join its input for a moment.
+        let (ours, theirs) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));
+        let joined = theirs != 0 && AttachThreadInput(ours, theirs, true).as_bool();
+        _ = BringWindowToTop(window);
+        _ = SetForegroundWindow(window);
+        if joined {
+            _ = AttachThreadInput(ours, theirs, false);
+        }
+        GetForegroundWindow() == window
+    }
+}
