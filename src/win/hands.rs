@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use super::windows_list::{class, whole_screen};
 use crate::action::{Chord, Direction, Press};
 
-pub const MARK: usize = 0x5749_4E47;
+pub const MARK: usize = 0x4B49_5445;
 
 const SHIFT: u16 = 0x10;
 const CTRL: u16 = 0x11;

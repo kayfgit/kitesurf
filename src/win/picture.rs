@@ -16,7 +16,7 @@ const WIDEST: i32 = 1280;
 const TALLEST: i32 = 800;
 const QUALITY: u8 = 75;
 
-/// `ours` is Wingsuit's own box, which stays out of the picture.
+/// `ours` is Kitesurf's own box, which stays out of the picture.
 pub fn take(area: Rect, ours: Option<windows::Win32::Foundation::HWND>) -> Option<Picture> {
     if area.is_empty() {
         return None;

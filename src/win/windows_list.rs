@@ -117,7 +117,7 @@ pub fn popups(main: HWND) -> Vec<HWND> {
     above.filter(|window| self::process(*window) == process && !bounds(*window).is_empty()).take(4).collect()
 }
 
-/// The window the user would say they're in. Wingsuit's own box doesn't count.
+/// The window the user would say they're in. Kitesurf's own box doesn't count.
 pub fn front() -> Option<HWND> {
     let front = unsafe { GetForegroundWindow() };
     if front.is_invalid() || is_ours(front) { open().first().copied() } else { Some(front) }

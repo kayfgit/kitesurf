@@ -2264,6 +2264,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kitesurf"
+version = "0.1.0"
+dependencies = [
+ "jpeg-encoder",
+ "raw-window-handle",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "windows 0.101.0",
+ "winresource",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5390,19 +5403,6 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
-
-[[package]]
-name = "wingsuit"
-version = "0.1.0"
-dependencies = [
- "jpeg-encoder",
- "raw-window-handle",
- "serde_json",
- "slint",
- "slint-build",
- "windows 0.101.0",
- "winresource",
-]
 
 [[package]]
 name = "winit"

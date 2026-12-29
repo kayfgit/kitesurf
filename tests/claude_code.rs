@@ -3,14 +3,14 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use wingsuit::brain::{Brain, ClaudeCode, Event, Launch};
+use kitesurf::brain::{Brain, ClaudeCode, Event, Launch};
 
 fn start(answers: &str) -> ClaudeCode {
-    let mut program = PathBuf::from(env!("CARGO_BIN_EXE_wingsuit"));
+    let mut program = PathBuf::from(env!("CARGO_BIN_EXE_kitesurf"));
     program.set_file_name("examples");
     program.push(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
     // Only this test reads it, and each test runs in its own process under nextest.
-    unsafe { std::env::set_var("WINGSUIT_TEST_ANSWERS", answers) };
+    unsafe { std::env::set_var("KITESURF_TEST_ANSWERS", answers) };
     ClaudeCode::start(&Launch { program: program.into(), model: "m".into(), system: "s".into() }).expect("the stand-in starts")
 }
 

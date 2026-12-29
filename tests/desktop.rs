@@ -15,14 +15,14 @@ use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetP
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use wingsuit::brain::{ClaudeCode, Launch};
-use wingsuit::runner::{Outcome, Person, Runner};
-use wingsuit::win::{Com, desk::WinDesk, guard, windows_list};
+use kitesurf::brain::{ClaudeCode, Launch};
+use kitesurf::runner::{Outcome, Person, Runner};
+use kitesurf::win::{Com, desk::WinDesk, guard, windows_list};
 
-/// Set as an argument, this test's own exe shows the window. Wingsuit never touches windows of its own
+/// Set as an argument, this test's own exe shows the window. Kitesurf never touches windows of its own
 /// process, so the window has to be in another one.
-const SHOW_WINDOW: &str = "WINGSUIT_TEST_WINDOW";
-const TITLE: PCWSTR = w!("Wingsuit test window");
+const SHOW_WINDOW: &str = "KITESURF_TEST_WINDOW";
+const TITLE: PCWSTR = w!("Kitesurf test window");
 const SLOW_FIELD: PCWSTR = w!("RichEditD2DPT");
 const PLUS: usize = 1;
 const SEND: usize = 2;
@@ -61,11 +61,11 @@ fn show_window() {
         slow.lpfnWndProc = Some(on_slow_field);
         slow.lpszClassName = SLOW_FIELD;
         RegisterClassW(&slow);
-        let class = WNDCLASSW { lpfnWndProc: Some(on_message), lpszClassName: w!("WingsuitTest"), ..Default::default() };
+        let class = WNDCLASSW { lpfnWndProc: Some(on_message), lpszClassName: w!("KitesurfTest"), ..Default::default() };
         RegisterClassW(&class);
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
         let window =
-            CreateWindowExW(WS_EX_TOPMOST, w!("WingsuitTest"), TITLE, style, 100, 100, 460, 290, None, None, None, None).unwrap();
+            CreateWindowExW(WS_EX_TOPMOST, w!("KitesurfTest"), TITLE, style, 100, 100, 460, 290, None, None, None, None).unwrap();
         let child = |class: PCWSTR, name: PCWSTR, extra: u32, y: i32, id: usize| {
             let menu = HMENU(id as *mut _);
             let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(extra);
@@ -125,7 +125,7 @@ fn reads_clicks_types_and_asks() {
     let (found, is_found) = channel();
     thread::spawn(move || {
         for _ in 0..100 {
-            if let Ok(window) = unsafe { FindWindowW(w!("WingsuitTest"), &HSTRING::from("Wingsuit test window")) } {
+            if let Ok(window) = unsafe { FindWindowW(w!("KitesurfTest"), &HSTRING::from("Kitesurf test window")) } {
                 return found.send(window.0 as isize).unwrap();
             }
             thread::sleep(Duration::from_millis(100));
@@ -136,8 +136,8 @@ fn reads_clicks_types_and_asks() {
 
     // The field is 1, the buttons 2 and 3.
     let answers = r#"click 1;type "olá, 100% ok";click 2;key tab;key tab;type "- café\nend"|click 3;type never|done"#;
-    unsafe { std::env::set_var("WINGSUIT_TEST_ANSWERS", answers) };
-    let mut program = PathBuf::from(env!("CARGO_BIN_EXE_wingsuit"));
+    unsafe { std::env::set_var("KITESURF_TEST_ANSWERS", answers) };
+    let mut program = PathBuf::from(env!("CARGO_BIN_EXE_kitesurf"));
     program.set_file_name("examples");
     program.push("fake-claude.exe");
     let mut brain = ClaudeCode::start(&Launch { program: program.into(), model: "m".into(), system: "s".into() }).unwrap();
@@ -146,7 +146,7 @@ fn reads_clicks_types_and_asks() {
     let mut person = SaysNo(Vec::new());
     let outcome = Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &guard::STOP }.run("test");
 
-    use wingsuit::runner::Desk;
+    use kitesurf::runner::Desk;
     let seen = desk.observe(true).unwrap();
     let field = seen.control(1).expect("the field");
     assert_eq!(field.value, "olá, 100% ok", "{}", seen.describe());

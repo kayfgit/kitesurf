@@ -1,5 +1,5 @@
 //! Claude, through the Claude Code that's installed on this PC and signed in to the user's own plan.
-//! Wingsuit starts it unchanged and never sees the sign-in.
+//! Kitesurf starts it unchanged and never sees the sign-in.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -75,7 +75,7 @@ impl ClaudeCode {
         }
         let mut child = command.spawn().map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => {
-                "Wingsuit needs Claude Code, which isn't installed. Get it at claude.com/code.".into()
+                "Kitesurf needs Claude Code, which isn't installed. Get it at claude.com/code.".into()
             }
             _ => format!("Claude Code didn't start: {error}"),
         })?;

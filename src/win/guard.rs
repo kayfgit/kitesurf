@@ -199,7 +199,7 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
                     }
                 }
                 WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {}
-                // The buttons on Wingsuit's own box.
+                // The buttons on Kitesurf's own box.
                 _ if is_ours(unsafe { WindowFromPoint(event.pt) }) => {}
                 _ => touched(true),
             }

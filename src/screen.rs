@@ -118,7 +118,7 @@ pub struct Observation {
     /// Titles of the open windows, front to back.
     pub windows: Vec<String>,
     pub picture: Option<Picture>,
-    /// The window in front is one Wingsuit doesn't look at.
+    /// The window in front is one Kitesurf doesn't look at.
     pub off_limits: bool,
 }
 

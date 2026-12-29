@@ -1,4 +1,4 @@
-//! The few things that can be changed, kept in `%APPDATA%\Wingsuit\wingsuit.ini`.
+//! The few things that can be changed, kept in `%APPDATA%\Kitesurf\kitesurf.ini`.
 
 use std::path::PathBuf;
 
@@ -17,14 +17,14 @@ impl Default for Settings {
     }
 }
 
-const HEADER: &str = "; Wingsuit's settings. They count from the next request on.
-; hotkey: opens the box, and stops Claude while it's working. Needs Wingsuit closed and opened again
+const HEADER: &str = "; Kitesurf's settings. They count from the next request on.
+; hotkey: opens the box, and stops Claude while it's working. Needs Kitesurf closed and opened again
 ; model: claude-haiku-5-5 (uses your plan the least) or claude-sonnet-5-6 (smarter)
 ; off_limits: programs Claude may never see or use, such as bank.exe, notes.exe
 ";
 
 impl Settings {
-    /// Lines that make no sense are skipped, so a typo never stops Wingsuit from starting.
+    /// Lines that make no sense are skipped, so a typo never stops Kitesurf from starting.
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         for line in text.trim_start_matches('\u{FEFF}').lines() {
@@ -69,7 +69,7 @@ impl Settings {
 }
 
 pub fn path() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Wingsuit").join("wingsuit.ini"))
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Kitesurf").join("kitesurf.ini"))
 }
 
 #[cfg(test)]

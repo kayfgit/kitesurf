@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(not(windows))]
-compile_error!("Wingsuit only runs on Windows for now.");
+compile_error!("Kitesurf only runs on Windows for now.");
 
 mod ui;
 mod worker;
@@ -11,18 +11,18 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::core::w;
 
-use wingsuit::action::Chord;
-use wingsuit::settings::{self, Settings};
-use wingsuit::win::shell::{self, Actions};
-use wingsuit::win::startup;
+use kitesurf::action::Chord;
+use kitesurf::settings::{self, Settings};
+use kitesurf::win::shell::{self, Actions};
+use kitesurf::win::startup;
 
 fn main() {
     // So that places on the screen are real pixels.
     unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let quiet = std::env::args().any(|arg| arg == startup::STARTUP_ARG);
-    // Windows frees it when Wingsuit exits.
+    // Windows frees it when Kitesurf exits.
     let already_running = unsafe {
-        let _mutex = CreateMutexW(None, true, w!("Wingsuit-SingleInstance"));
+        let _mutex = CreateMutexW(None, true, w!("Kitesurf-SingleInstance"));
         GetLastError() == ERROR_ALREADY_EXISTS
     };
     if already_running {
@@ -37,7 +37,7 @@ fn main() {
         if !shortcut_works {
             let name = hotkey.name();
             ui::tell(format!(
-                "{name} is used by another app. Pick another shortcut in the settings file, from Wingsuit's icon by the clock."
+                "{name} is used by another app. Pick another shortcut in the settings file, from Kitesurf's icon by the clock."
             ));
         } else if !quiet {
             ui::open();

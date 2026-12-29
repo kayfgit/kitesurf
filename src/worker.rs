@@ -1,5 +1,5 @@
 //! The thread that does the work, so that the box always answers. Claude Code is only kept running for a
-//! short while after it was last needed: it takes far more memory than Wingsuit itself.
+//! short while after it was last needed: it takes far more memory than Kitesurf itself.
 
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::HWND;
 
-use wingsuit::brain::{ClaudeCode, Launch, find_claude};
-use wingsuit::prompt;
-use wingsuit::runner::{Outcome, Person, Runner};
-use wingsuit::settings::Settings;
-use wingsuit::win::Com;
-use wingsuit::win::desk::WinDesk;
-use wingsuit::win::guard::{self, Guard, STOP};
+use kitesurf::brain::{ClaudeCode, Launch, find_claude};
+use kitesurf::prompt;
+use kitesurf::runner::{Outcome, Person, Runner};
+use kitesurf::settings::Settings;
+use kitesurf::win::Com;
+use kitesurf::win::desk::WinDesk;
+use kitesurf::win::guard::{self, Guard, STOP};
 
 use crate::ui;
 
@@ -141,7 +141,7 @@ fn do_request(request: &str, ours: Option<HWND>, running: &mut Option<Running>) 
     };
     // Starts before anything is touched. If it's missing, so is Escape.
     let Some(_guard) = Guard::start() else {
-        return Outcome::Failed("Windows didn't let Wingsuit watch for Escape, so nothing was done.".into());
+        return Outcome::Failed("Windows didn't let Kitesurf watch for Escape, so nothing was done.".into());
     };
     let mut desk = match WinDesk::new(settings.off_limits, ours) {
         Ok(desk) => desk,

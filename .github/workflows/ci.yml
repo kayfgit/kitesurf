@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   test:
-    # Wingsuit uses Windows APIs, so it only builds on Windows.
+    # Kitesurf uses Windows APIs, so it only builds on Windows.
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

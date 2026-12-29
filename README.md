@@ -1,6 +1,6 @@
 <img src="docs/icon.svg" width="72" alt="">
 
-# Wingsuit
+# Kitesurf
 
 Type what you want done, and Claude does it on your Windows PC.
 
@@ -23,13 +23,13 @@ Type what you want done, and Claude does it on your Windows PC.
 | Alt+W | Opens the box. While Claude is working, stops it |
 | Enter | Starts |
 | Escape | Stops, says no, or closes the box |
-| Ctrl+Enter | Says yes when Wingsuit asks |
+| Ctrl+Enter | Says yes when Kitesurf asks |
 
-Right-click the icon by the clock for the settings file, starting with Windows, and closing Wingsuit. In the settings file you can change the shortcut, choose a smarter model, and list programs Claude may never see.
+Right-click the icon by the clock for the settings file, starting with Windows, and closing Kitesurf. In the settings file you can change the shortcut, choose a smarter model, and list programs Claude may never see.
 
 ## What Claude sees
 
-When you ask for something, Wingsuit sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window only when that list isn't enough. Nothing is sent while no request is running, and Wingsuit keeps no history.
+When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window only when that list isn't enough. Nothing is sent while no request is running, and Kitesurf keeps no history.
 
 Password boxes are never read or typed in. Password managers, and the programs you list, are never read or used.
 
@@ -44,7 +44,7 @@ The checks before risky actions go by the names of buttons, in English and Portu
 3. Claude answers in short lines such as `click 12 "Save"` (`src/action.rs`). Each runs as soon as its line is complete, after the name has been checked against the list and `src/risk.rs` has checked that it's safe.
 4. `src/runner.rs` repeats that until Claude says it's done.
 
-Claude Code starts when the box opens and closes after two and a half minutes without use, because it takes much more memory: around 200 MB. Wingsuit itself takes about 2 MB of its own before the box is first opened, and 6 MB after some use (12 and 35 MB with what it shares with Windows), and no processor time while idle.
+Claude Code starts when the box opens and closes after two and a half minutes without use, because it takes much more memory: around 200 MB. Kitesurf itself takes about 2 MB of its own before the box is first opened, and 6 MB after some use (12 and 35 MB with what it shares with Windows), and no processor time while idle.
 
 ## Building
 
@@ -58,4 +58,4 @@ The last one uses the mouse and keyboard for a few seconds. `cargo run --example
 
 ## License
 
-GPL-3.0-or-later. Wingsuit is not made by or connected to Anthropic.
+GPL-3.0-or-later. Kitesurf is not made by or connected to Anthropic.

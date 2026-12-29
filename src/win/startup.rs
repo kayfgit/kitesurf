@@ -7,10 +7,10 @@ use windows::core::{PCWSTR, w};
 
 use super::wide;
 
-/// Passed when Windows starts Wingsuit, so that the box doesn't open by itself.
+/// Passed when Windows starts Kitesurf, so that the box doesn't open by itself.
 pub const STARTUP_ARG: &str = "--startup";
 const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const NAME: PCWSTR = w!("Wingsuit");
+const NAME: PCWSTR = w!("Kitesurf");
 
 pub fn is_on() -> bool {
     unsafe { RegGetValueW(HKEY_CURRENT_USER, KEY, NAME, RRF_RT_REG_SZ, None, None, None).is_ok() }

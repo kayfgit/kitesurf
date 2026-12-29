@@ -16,7 +16,7 @@ pub struct Target {
     /// The name of whatever has the keyboard.
     pub focus: String,
     pub password: bool,
-    /// The window in front is one Wingsuit stays out of.
+    /// The window in front is one Kitesurf stays out of.
     pub off_limits: bool,
 }
 

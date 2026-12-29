@@ -1,10 +1,10 @@
 //! Stands in for Claude Code in tests: same way of talking, no account and no internet. It answers each
-//! message with the lines given in WINGSUIT_TEST_ANSWERS, one answer per "|".
+//! message with the lines given in KITESURF_TEST_ANSWERS, one answer per "|".
 
 use std::io::{BufRead, Write, stdin, stdout};
 
 fn main() {
-    let answers = std::env::var("WINGSUIT_TEST_ANSWERS").unwrap_or_default();
+    let answers = std::env::var("KITESURF_TEST_ANSWERS").unwrap_or_default();
     if answers == "signed out" {
         eprintln!("Not logged in · Please run /login");
         std::process::exit(1);

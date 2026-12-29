@@ -26,7 +26,7 @@ component Action inherits Rectangle {
     touch := TouchArea { clicked => { root.clicked(); } }
 }
 
-export component WingsuitBox inherits Window {
+export component KitesurfBox inherits Window {
     in property <Mode> mode;
     // What was asked for, above the status while working.
     in property <string> request;
@@ -46,7 +46,7 @@ export component WingsuitBox inherits Window {
     public function focus-input() { input.focus(); }
 
     // ui.rs recognizes the window by this title.
-    title: "Wingsuit";
+    title: "Kitesurf";
     icon: @image-url("../docs/icon.svg");
     no-frame: true;
     always-on-top: true;

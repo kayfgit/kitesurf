@@ -1,17 +1,17 @@
 //! Does one request from the terminal, without the box: `cargo run --release --example do -- open notepad`.
 //! With `--read` it only describes the window in front, and says how long that took. Anything risky gets
-//! a no, and Escape stops it. With `WINGSUIT_TRACE` set it also shows everything said to Claude and back;
+//! a no, and Escape stops it. With `KITESURF_TRACE` set it also shows everything said to Claude and back;
 //! `--type` types a hard text into the window in front, and shows what arrived.
 
 #[cfg(windows)]
 fn main() {
+    use kitesurf::action::Action;
+    use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, find_claude};
+    use kitesurf::runner::{Desk, Person, Runner};
+    use kitesurf::screen::Picture;
+    use kitesurf::win::{Com, desk::WinDesk, guard};
     use std::time::{Duration, Instant};
     use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-    use wingsuit::action::Action;
-    use wingsuit::brain::{Brain, ClaudeCode, Event, Launch, find_claude};
-    use wingsuit::runner::{Desk, Person, Runner};
-    use wingsuit::screen::Picture;
-    use wingsuit::win::{Com, desk::WinDesk, guard};
 
     struct Terminal(Instant);
     impl Person for Terminal {
@@ -79,10 +79,10 @@ fn main() {
         println!("before: {before:?}\nafter: {after:?}");
         return;
     }
-    let model = std::env::var("WINGSUIT_MODEL").unwrap_or_else(|_| wingsuit::settings::Settings::default().model);
-    let launch = Launch { program: find_claude(), model, system: wingsuit::prompt::SYSTEM.into() };
+    let model = std::env::var("KITESURF_MODEL").unwrap_or_else(|_| kitesurf::settings::Settings::default().model);
+    let launch = Launch { program: find_claude(), model, system: kitesurf::prompt::SYSTEM.into() };
     let claude = ClaudeCode::start(&launch).expect("Claude Code starts");
-    let mut brain = Traced(claude, std::env::var_os("WINGSUIT_TRACE").is_some());
+    let mut brain = Traced(claude, std::env::var_os("KITESURF_TRACE").is_some());
     // In the app it starts when the box opens, so it's ready by the time a request is typed.
     std::thread::sleep(Duration::from_secs(2));
     let _guard = guard::Guard::start().expect("the guard starts");

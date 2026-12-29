@@ -1,4 +1,4 @@
-//! The keyboard shortcut and the icon next to the clock. This is all that runs while Wingsuit waits.
+//! The keyboard shortcut and the icon next to the clock. This is all that runs while Kitesurf waits.
 
 use std::mem::size_of;
 use std::sync::OnceLock;
@@ -17,7 +17,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use super::startup;
 use crate::action::Chord;
 
-/// What the rest of Wingsuit does when something here is used.
+/// What the rest of Kitesurf does when something here is used.
 pub struct Actions {
     /// The shortcut: open or close the box, or stop.
     pub toggle: fn(),
@@ -25,7 +25,7 @@ pub struct Actions {
     pub settings: fn(),
 }
 
-const CLASS: PCWSTR = w!("WingsuitShell");
+const CLASS: PCWSTR = w!("KitesurfShell");
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_OPEN: u32 = WM_APP + 2;
 /// The icon in the exe (see build.rs). Windows takes a number here, in place of a name.
@@ -56,7 +56,7 @@ pub fn run(hotkey: Chord, actions: Actions, ready: impl FnOnce(bool)) {
         let created = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("Wingsuit shell"),
+            w!("Kitesurf shell"),
             WS_POPUP,
             0,
             0,
@@ -77,7 +77,7 @@ pub fn run(hotkey: Chord, actions: Actions, ready: impl FnOnce(bool)) {
     }
 }
 
-/// Asks the Wingsuit that's already running to open its box.
+/// Asks the Kitesurf that's already running to open its box.
 pub fn open_running() {
     unsafe {
         if let Ok(window) = FindWindowW(CLASS, None) {
@@ -102,7 +102,7 @@ fn tray(window: HWND, what: NOTIFY_ICON_MESSAGE) {
         let instance = GetModuleHandleW(None).unwrap_or_default().into();
         data.hIcon =
             LoadImageW(Some(instance), ICON, IMAGE_ICON, size, size, LR_SHARED).map(|icon| HICON(icon.0)).unwrap_or_default();
-        let tip = SHELL.get().map_or("Wingsuit".into(), |shell| format!("Wingsuit ({})", shell.shortcut));
+        let tip = SHELL.get().map_or("Kitesurf".into(), |shell| format!("Kitesurf ({})", shell.shortcut));
         for (to, from) in data.szTip.iter_mut().zip(tip.encode_utf16().take(100)) {
             *to = from;
         }

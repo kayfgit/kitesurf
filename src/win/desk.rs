@@ -22,7 +22,7 @@ use crate::screen::{Observation, tidy};
 pub struct WinDesk {
     reader: Reader,
     off_limits: Vec<String>,
-    /// Wingsuit's own box.
+    /// Kitesurf's own box.
     ours: Option<HWND>,
     /// Filled the first time an app is opened.
     installed: Option<Installed>,
@@ -38,7 +38,7 @@ pub struct WinDesk {
 
 impl WinDesk {
     pub fn new(off_limits: Vec<String>, ours: Option<HWND>) -> Result<Self, String> {
-        let reader = Reader::new().map_err(|error| format!("Windows doesn't let Wingsuit read the screen: {error}"))?;
+        let reader = Reader::new().map_err(|error| format!("Windows doesn't let Kitesurf read the screen: {error}"))?;
         let (elements, windows) = (Vec::new(), Vec::new());
         Ok(Self {
             reader,

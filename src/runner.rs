@@ -81,13 +81,13 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             }
             useless = if turn.did == 0 && !turn.look { useless + 1 } else { 0 };
             if useless == MOST_USELESS_TURNS {
-                return Ok(Outcome::Failed("Claude got stuck, so Wingsuit stopped.".into()));
+                return Ok(Outcome::Failed("Claude got stuck, so Kitesurf stopped.".into()));
             }
             self.desk.settle();
             seen = self.desk.observe(turn.look)?;
             message = prompt::update(&turn.news, &seen);
         }
-        Ok(Outcome::Failed("This took too many steps, so Wingsuit stopped.".into()))
+        Ok(Outcome::Failed("This took too many steps, so Kitesurf stopped.".into()))
     }
 
     /// Reads one answer, doing each action as soon as its line is complete.

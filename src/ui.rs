@@ -22,11 +22,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE,
 };
 
-use wingsuit::action::Chord;
-use wingsuit::runner::Outcome;
-use wingsuit::settings::Settings;
-use wingsuit::win::guard::{self, STOP};
-use wingsuit::win::windows_list;
+use kitesurf::action::Chord;
+use kitesurf::runner::Outcome;
+use kitesurf::settings::Settings;
+use kitesurf::win::guard::{self, STOP};
+use kitesurf::win::windows_list;
 
 use crate::worker;
 
@@ -36,7 +36,7 @@ slint::include_modules!();
 const SHOW_RESULT: Duration = Duration::from_secs(8);
 
 struct Open {
-    view: WingsuitBox,
+    view: KitesurfBox,
     /// The window the user was in, which gets the keyboard back.
     before: Option<HWND>,
     closing: Timer,
@@ -181,7 +181,7 @@ fn bring_to_front(open: Rc<Open>, tries: u32) {
 }
 
 fn create(before: Option<HWND>) -> Result<Rc<Open>, slint::PlatformError> {
-    let open = Rc::new(Open { view: WingsuitBox::new()?, before, closing: Timer::default() });
+    let open = Rc::new(Open { view: KitesurfBox::new()?, before, closing: Timer::default() });
     let hotkey = Chord::parse(&Settings::load().hotkey).map_or(String::new(), Chord::name);
     open.view.set_hotkey(hotkey.into());
     open.view.on_dismiss(close);
