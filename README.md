@@ -79,6 +79,15 @@ The last one uses the screen, mouse and keyboard for a few seconds. `cargo run -
 
 The one that failed pressed a wrong button out of 40 tiny ones. Watching itself takes about 3% of one processor core, and only while a request is running; looking before a click takes about 16 ms. Claude only gets still pictures and needs about a second for each answer, so fast games are out of reach.
 
+Kitesurf uses Sonnet 5.6 unless the settings file says otherwise. One later try of each task per model, so only a rough guide:
+
+| | Haiku 5.5 | Sonnet 5.6 | Opus 5.6 |
+| --- | --- | --- | --- |
+| Tasks done right | 8 of 9 | 9 of 9 | 9 of 9 |
+| Average time | 8.2 s | 7.4 to 7.6 s | 8.7 s |
+| Wrong clicks | 2 | 0 | 0 |
+| Drawings | basic | good | a little nicer, but up to twice as slow |
+
 `cargo run --release --example draw -- "make a little house" "make it a little bigger"` lets Claude draw on a made-up screen and saves how it looks after each request in `target/draw`. In one try of each on the same PC, the first line of a simple drawing came after 1 to 3.4 seconds (5.6 for a whole scene), and eight changes in a row to a house were all right, each done in 0.7 to 1.4 seconds. While something moves, it's painted about 60 times a second with 17 to 19% of one processor core; a drawing at rest takes no processor time worth measuring.
 
 ## License
