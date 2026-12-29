@@ -1,0 +1,267 @@
+//! Paints drawings with GDI+, which comes with Windows, so it adds nothing to Kitesurf's size.
+
+use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+
+use windows::Win32::Graphics::GdiPlus::*;
+use windows::core::{HSTRING, w};
+
+use crate::ink::{Color, Kind, LINE_HEIGHT, Mark, Point, is_dark};
+use crate::screen::Rect;
+
+/// Colors already multiplied by how solid they are, which is what see-through windows need.
+const FORMAT: i32 = 0xE_200B;
+/// The thin edge that keeps light ink visible on light windows, and dark ink on dark ones.
+fn edge(color: Color) -> Color {
+    if is_dark(color) { [1.0, 1.0, 1.0, 0.6] } else { [0.0, 0.0, 0.0, 0.5] }
+}
+
+fn start() -> bool {
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    *STARTED.get_or_init(|| {
+        let input = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
+        let mut token = 0;
+        unsafe { GdiplusStartup(&mut token, &input, null_mut()) == Ok }
+    })
+}
+
+/// Loads the letters, which takes a third of a second or more the first time.
+pub fn prepare() {
+    if start()
+        && let Some(font) = Font::new()
+    {
+        unsafe { GdipDeletePath(font.path("a", 20.0).0) };
+    }
+}
+
+/// Paints one part of the monitor into `pixels`, which holds blue, green, red and how solid, row after row.
+pub fn paint(marks: &[Mark], part: Rect, pixels: &mut [u8]) {
+    let (width, height) = (part.width(), part.height());
+    if part.is_empty() || pixels.len() != (width * height * 4) as usize || !start() {
+        return;
+    }
+    pixels.fill(0);
+    unsafe {
+        let (mut bitmap, mut graphics) = (null_mut(), null_mut());
+        GdipCreateBitmapFromScan0(width, height, width * 4, FORMAT, Some(pixels.as_ptr()), &mut bitmap);
+        if bitmap.is_null() {
+            return;
+        }
+        GdipGetImageGraphicsContext(bitmap.cast(), &mut graphics);
+        if !graphics.is_null() {
+            GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+            let painter = Painter { graphics, left: part.left as f32, top: part.top as f32 };
+            for mark in marks {
+                match &mark.shape.kind {
+                    Kind::Text(text) => painter.text(mark, text),
+                    _ => painter.lines(mark),
+                }
+            }
+            GdipFlush(graphics, FlushIntentionSync);
+            GdipDeleteGraphics(graphics);
+        }
+        GdipDisposeImage(bitmap.cast());
+    }
+}
+
+struct Painter {
+    graphics: *mut GpGraphics,
+    left: f32,
+    top: f32,
+}
+
+fn argb([r, g, b, a]: Color, solid: f32) -> u32 {
+    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u32;
+    byte(a * solid) << 24 | byte(r) << 16 | byte(g) << 8 | byte(b)
+}
+
+unsafe fn with_brush(color: u32, paint: impl FnOnce(*mut GpBrush)) {
+    let mut brush = null_mut();
+    unsafe {
+        GdipCreateSolidFill(color, &mut brush);
+        if !brush.is_null() {
+            paint(brush.cast());
+            GdipDeleteBrush(brush.cast());
+        }
+    }
+}
+
+unsafe fn with_pen(color: u32, width: f32, paint: impl FnOnce(*mut GpPen)) {
+    let mut pen = null_mut();
+    unsafe {
+        GdipCreatePen1(color, width, UnitPixel, &mut pen);
+        if !pen.is_null() {
+            GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapRound);
+            GdipSetPenLineJoin(pen, LineJoinRound);
+            paint(pen);
+            GdipDeletePen(pen);
+        }
+    }
+}
+
+impl Painter {
+    fn points(&self, line: &[Point]) -> Vec<PointF> {
+        line.iter().map(|p| PointF { X: p.x - self.left, Y: p.y - self.top }).collect()
+    }
+
+    fn lines(&self, mark: &Mark) {
+        let shape = &mark.shape;
+        let lines = mark.lines().iter().map(|line| self.points(line)).collect::<Vec<_>>();
+        let draw = |color: u32, width: f32| unsafe {
+            with_pen(color, width, |pen| {
+                for line in &lines {
+                    GdipDrawLines(self.graphics, pen, line.as_ptr(), line.len() as i32);
+                }
+            });
+        };
+        draw(argb(edge(shape.color), mark.solid), shape.size + 3.0);
+        if let Some(fill) = shape.fill.filter(|_| mark.filled() > 0.0) {
+            // Open lines and arrows have no inside.
+            if matches!(shape.kind, Kind::Shape | Kind::Blob | Kind::Rect | Kind::Oval) {
+                for line in shape.outlines() {
+                    let line = self.points(&line);
+                    unsafe {
+                        with_brush(argb(fill, mark.filled()), |brush| {
+                            GdipFillPolygon(self.graphics, brush, line.as_ptr(), line.len() as i32, FillModeWinding);
+                        });
+                    }
+                }
+            }
+        }
+        draw(argb(shape.color, mark.solid), shape.size);
+    }
+
+    fn text(&self, mark: &Mark, text: &str) {
+        let (shape, count) = (&mark.shape, text.lines().count());
+        let Some(at) = shape.points.first() else { return };
+        let Some(font) = Font::new() else { return };
+        let lines = text.lines().map(|line| font.path(line, shape.size)).collect::<Vec<_>>();
+        let widest = lines.iter().map(|(_, bounds)| bounds.Width).fold(0.0, f32::max);
+        let tall = count as f32 * shape.size * LINE_HEIGHT;
+        unsafe {
+            GdipTranslateWorldTransform(self.graphics, at.x - self.left, at.y - self.top, MatrixOrderPrepend);
+            GdipRotateWorldTransform(self.graphics, shape.angle, MatrixOrderPrepend);
+            if let Some(fill) = shape.fill {
+                let (wide, high) = (widest + shape.size * 1.1, tall + shape.size * 0.6);
+                self.card(wide, high, shape.size * 0.4, argb(fill, mark.solid * (mark.drawn * 4.0).min(1.0)));
+            }
+            for (index, (path, bounds)) in lines.iter().enumerate() {
+                // It appears from left to right, line after line.
+                let shown = (mark.drawn * count as f32 - index as f32).clamp(0.0, 1.0);
+                if path.is_null() || shown <= 0.0 {
+                    continue;
+                }
+                let (left, top) = (-bounds.X - bounds.Width / 2.0, index as f32 * shape.size * LINE_HEIGHT - tall / 2.0);
+                GdipTranslateWorldTransform(self.graphics, left, top, MatrixOrderPrepend);
+                if shown < 1.0 {
+                    let wide = (bounds.Width + 8.0) * shown;
+                    GdipSetClipRect(self.graphics, bounds.X - 4.0, -shape.size, wide, shape.size * 4.0, CombineModeReplace);
+                }
+                if shape.fill.is_none() {
+                    with_pen(argb(edge(shape.color), mark.solid), 4.0, |pen| _ = GdipDrawPath(self.graphics, pen, *path));
+                }
+                with_brush(argb(shape.color, mark.solid), |brush| _ = GdipFillPath(self.graphics, brush, *path));
+                GdipResetClip(self.graphics);
+                GdipTranslateWorldTransform(self.graphics, -left, -top, MatrixOrderPrepend);
+            }
+            GdipResetWorldTransform(self.graphics);
+        }
+        for (path, _) in lines {
+            unsafe { GdipDeletePath(path) };
+        }
+    }
+
+    /// A box with round corners, around the middle.
+    unsafe fn card(&self, wide: f32, high: f32, round: f32, color: u32) {
+        let mut path = null_mut();
+        unsafe {
+            GdipCreatePath(FillModeWinding, &mut path);
+            if path.is_null() {
+                return;
+            }
+            let (x, y, across) = (wide / 2.0 - round * 2.0, high / 2.0 - round * 2.0, round * 2.0);
+            for (left, top, from) in
+                [(-wide / 2.0, -high / 2.0, 180.0), (x, -high / 2.0, 270.0), (x, y, 0.0), (-wide / 2.0, y, 90.0)]
+            {
+                GdipAddPathArc(path, left, top, across, across, from, 90.0);
+            }
+            GdipClosePathFigure(path);
+            with_brush(color, |brush| _ = GdipFillPath(self.graphics, brush, path));
+            GdipDeletePath(path);
+        }
+    }
+}
+
+struct Font(*mut GpFontFamily);
+
+impl Font {
+    fn new() -> Option<Self> {
+        let mut family = null_mut();
+        for name in [w!("Segoe UI Semibold"), w!("Segoe UI")] {
+            unsafe { GdipCreateFontFamilyFromName(name, null_mut(), &mut family) };
+            if !family.is_null() {
+                return Some(Self(family));
+            }
+        }
+        None
+    }
+
+    /// One line of text as a shape, and how much room it takes.
+    fn path(&self, line: &str, size: f32) -> (*mut GpPath, RectF) {
+        let (mut path, mut bounds) = (null_mut(), RectF::default());
+        let text = HSTRING::from(line);
+        unsafe {
+            GdipCreatePath(FillModeWinding, &mut path);
+            if !path.is_null() {
+                GdipAddPathString(path, &text, text.len() as i32, self.0, 0, size, &RectF::default(), null());
+                GdipGetPathWorldBounds(path, &mut bounds, null(), null());
+            }
+        }
+        (path, bounds)
+    }
+}
+
+impl Drop for Font {
+    fn drop(&mut self) {
+        unsafe { GdipDeleteFontFamily(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ink::{Change, Stage, parse};
+
+    const SPACE: Rect = Rect { left: 0, top: 0, right: 200, bottom: 100 };
+
+    /// Blue, green, red and how solid one point is, once everything has been drawn.
+    fn painted(line: &str, part: Rect, x: i32, y: i32) -> [u8; 4] {
+        let mut stage = Stage::new(SPACE);
+        let Some(Change::Draw(draft)) = parse("draw", line) else { panic!("{line}") };
+        let shape = stage.place(&draft, |_, _| None, |_, _| Err(String::new())).unwrap();
+        stage.draw(shape, 0.0);
+        let mut pixels = vec![9; (part.width() * part.height() * 4) as usize];
+        paint(&stage.marks(9.0), part, &mut pixels);
+        let at = (((y - part.top) * part.width() + x - part.left) * 4) as usize;
+        pixels[at..at + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn paints_lines_and_insides_and_nothing_else() {
+        let line = "a rect 50,20 150,80 red fill #0000ff size 6";
+        assert_eq!(painted(line, SPACE, 100, 50), [255, 0, 0, 255]);
+        assert_eq!(painted(line, SPACE, 100, 20), [0x3A, 0x45, 255, 255]);
+        assert_eq!(painted(line, SPACE, 10, 10), [0; 4], "clear everywhere else");
+        let part = Rect { left: 90, top: 10, right: 160, bottom: 60 };
+        assert_eq!(painted(line, part, 100, 20), [0x3A, 0x45, 255, 255], "also when only a part is painted");
+    }
+
+    #[test]
+    fn paints_words_on_a_card() {
+        let line = "a text 100,50 \"I\" white fill black size 60";
+        assert_eq!(painted(line, SPACE, 100, 50)[3], 255);
+        assert!(painted(line, SPACE, 100, 50)[0] > 200, "the letter");
+        assert_eq!(painted(line, SPACE, 84, 50), [0, 0, 0, 255], "the card");
+        assert_eq!(painted(line, SPACE, 5, 50), [0; 4]);
+    }
+}

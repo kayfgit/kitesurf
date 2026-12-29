@@ -4,6 +4,8 @@ pub mod apps;
 pub mod desk;
 pub mod guard;
 pub mod hands;
+pub mod overlay;
+pub mod paint;
 pub mod picture;
 pub mod reader;
 pub mod shell;
