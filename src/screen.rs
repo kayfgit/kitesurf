@@ -122,6 +122,8 @@ pub struct Observation {
     pub picture: Option<Picture>,
     /// Another from a moment earlier, if the screen keeps changing, so that Claude can see how.
     pub earlier: Option<Picture>,
+    /// How much room there is to draw, and what's drawn already.
+    pub drawing: String,
     /// The window in front is one Kitesurf doesn't look at.
     pub off_limits: bool,
 }
@@ -226,10 +228,11 @@ impl Observation {
     }
 
     pub fn describe(&self) -> String {
+        let mut out = self.drawing.clone();
         if self.off_limits {
-            return "The window in front is off limits: you can't see or use it. Switch to another window, or stop.\n".into();
+            out.push_str("The window in front is off limits: you can't see or use it. Switch to another window, or stop.\n");
+            return out;
         }
-        let mut out = String::new();
         _ = writeln!(out, "In front: \"{}\" ({})", one_line(&self.title), self.app);
         for (index, control) in self.controls.iter().enumerate() {
             _ = write!(out, "[{}] {} \"{}\"", index + 1, control.role.word(), control.name);

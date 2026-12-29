@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::action::{Action, Lines, Press, Spot, Step, parse_line};
 use crate::brain::{Brain, Event};
+use crate::ink::{self, Change};
 use crate::prompt;
 use crate::risk::{Target, Verdict, judge};
 use crate::screen::{Observation, Picture};
@@ -66,6 +67,10 @@ const SAY_WITH_DONE: &str = "Anything for the user goes on one line after done, 
 struct Turn {
     news: Vec<String>,
     did: u32,
+    /// Like `did`, for what was drawn on the screen.
+    drew: u32,
+    /// Part of the drawing didn't work, so it isn't done, whatever Claude says.
+    drew_wrong: bool,
     look: bool,
     /// A click wasn't done because its place looks different by now.
     held_back: bool,
@@ -98,12 +103,13 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             if let Some(outcome) = turn.outcome {
                 return Ok(outcome);
             }
-            useless = if turn.did == 0 && !turn.look { useless + 1 } else { 0 };
+            useless = if turn.did + turn.drew == 0 && !turn.look { useless + 1 } else { 0 };
             if useless == MOST_USELESS_TURNS {
                 return Ok(Outcome::Failed("Claude got stuck, so Kitesurf stopped.".into()));
             }
             held_back = if turn.held_back { held_back + 1 } else { 0 };
-            let still = self.desk.settle();
+            // Its own drawing is no reason to wait for the screen.
+            let still = (turn.did == 0 && turn.drew > 0) || self.desk.settle();
             seen = self.desk.observe(turn.look || turn.held_back)?;
             if !still && seen.picture.is_some() {
                 seen = self.watch(seen)?;
@@ -153,7 +159,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                     if let Some(line) = lines.finish() {
                         self.take_line(&line, seen, &mut turn);
                     }
-                    if turn.did == 0 && turn.news.is_empty() && !turn.look && turn.outcome.is_none() {
+                    if turn.did + turn.drew == 0 && turn.news.is_empty() && !turn.look && turn.outcome.is_none() {
                         turn.news.push("You gave no action. Answer with actions only, or done.".into());
                     }
                     return Ok(turn);
@@ -174,6 +180,10 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         }
         match parse_line(line) {
             None => {}
+            Some(Err(_)) if ink::is_verb(line.split_whitespace().next().unwrap_or_default()) => {
+                turn.drew_wrong = true;
+                turn.news.push(format!("\"{}\" isn't written the right way, so it wasn't done.", line.trim()));
+            }
             Some(Err(problem)) => {
                 // Said once is enough.
                 if !turn.news.iter().any(|news| news.ends_with(SAY_WITH_DONE)) {
@@ -181,11 +191,27 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 }
             }
             Some(Ok(step)) => match step.action {
+                Action::Done(_) if turn.drew_wrong => {
+                    turn.news.push("The rest of the drawing worked. Correct only what didn't, then done.".into());
+                }
                 Action::Done(text) => turn.outcome = Some(Outcome::Done(text)),
                 Action::Ask(text) => turn.outcome = Some(Outcome::Question(text)),
                 Action::Look => turn.look = true,
+                Action::Draw(change) => self.draw(change, line.trim(), seen, turn),
                 _ => self.act(&step, line.trim(), seen, turn),
             },
+        }
+    }
+
+    /// Drawing touches nothing, so it needs no OK and doesn't mind the user's mouse.
+    fn draw(&mut self, change: Change, line: &str, seen: &Observation, turn: &mut Turn) {
+        self.person.show(&change.summary());
+        match self.desk.perform(&Action::Draw(change), seen) {
+            Ok(()) => turn.drew += 1,
+            Err(problem) => {
+                turn.drew_wrong = true;
+                turn.news.push(format!("\"{line}\" didn't work: {problem}."));
+            }
         }
     }
 
@@ -297,6 +323,7 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
         Action::Key(chord) => format!("Press {}", chord.name()),
         Action::Scroll(direction, _) => format!("Scroll {}", format!("{direction:?}").to_lowercase()),
         Action::Wait(_) => "Wait for the screen".into(),
+        Action::Draw(change) => change.summary(),
         Action::Look => "Look closer".into(),
         Action::Done(text) | Action::Ask(text) => text.clone(),
     }
@@ -346,6 +373,8 @@ mod tests {
         /// Lists nothing, so there are always pictures.
         bare: bool,
         moving: bool,
+        /// A name that can't be drawn.
+        bad_drawing: &'static str,
         /// How bright the screen is, one after another; it stays at the last.
         shades: VecDeque<u8>,
     }
@@ -385,6 +414,11 @@ mod tests {
         fn perform(&mut self, action: &Action, _: &Observation) -> Result<(), String> {
             if self.fails.as_ref() == Some(action) {
                 return Err("it's gone".into());
+            }
+            if let Action::Draw(Change::Draw(draft)) = action
+                && draft.name == self.bad_drawing
+            {
+                return Err("no".into());
             }
             self.done.push(action.clone());
             Ok(())
@@ -558,6 +592,29 @@ mod tests {
         let mut brain = Script::new(&["click 20,20 \"Video\"", "done"]);
         run(&mut brain, &mut desk, &mut FakePerson::default());
         assert_eq!(desk.done, [Action::Press(Press::Click, Spot::Point(20, 20))]);
+    }
+
+    #[test]
+    fn a_drawing_with_a_mistake_in_it_is_not_done() {
+        for (wrong, first) in [
+            ("draw moon circle 9,9 3", "draw sun circle 5,5 3\ndraw moon circle 9,9 3\nscale sun 2\ndone There"),
+            ("color sun please", "draw sun circle 5,5 3\ncolor sun please\nscale sun 2\ndone There"),
+        ] {
+            let mut desk = FakeDesk { bad_drawing: "moon", ..FakeDesk::default() };
+            let mut brain = Script::new(&[first, "done Now it's right"]);
+            let mut person = FakePerson::default();
+            assert_eq!(run(&mut brain, &mut desk, &mut person), Outcome::Done("Now it's right".into()), "{wrong}");
+            assert_eq!(desk.done.len(), 2, "the other lines are drawn all the same");
+            assert!(brain.sent[1].0.contains(wrong), "Claude hears which line it was: {}", brain.sent[1].0);
+            assert!(person.asked.is_empty());
+        }
+    }
+
+    #[test]
+    fn plain_words_before_a_drawing_do_not_matter() {
+        let mut desk = FakeDesk::default();
+        let mut brain = Script::new(&["Draw is what I'll do.\ndraw sun circle 5,5 3\ndone There"]);
+        assert_eq!(run(&mut brain, &mut desk, &mut FakePerson::default()), Outcome::Done("There".into()));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! The short language Claude answers in: one action per line, so each can run as soon as its line is
 //! complete, while the rest is still being written.
 
+use crate::ink::{self, Change};
+
 /// What to press: a control from the list Claude was given, or a point on the picture it was sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
@@ -23,7 +25,7 @@ pub enum Direction {
     Right,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// Start an app by name, or open a web address.
     Open(String),
@@ -35,6 +37,8 @@ pub enum Action {
     Scroll(Direction, u32),
     /// Until something new has come up on the screen, at most this many seconds.
     Wait(u32),
+    /// On the screen itself, over everything.
+    Draw(Change),
     /// Ask for a picture, when the list of controls isn't enough.
     Look,
     /// Finished, with what to tell the user.
@@ -44,7 +48,7 @@ pub enum Action {
 }
 
 /// An action, and whether Claude marked it as one that needs the user's OK.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     pub action: Action,
     pub flagged: bool,
@@ -175,6 +179,7 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
             argument.split(' ').next().and_then(|s| s.parse().ok()).unwrap_or(USUAL_WAIT).clamp(1, LONGEST_WAIT),
         )),
         "look" => Some(Action::Look),
+        verb if ink::is_verb(verb) => ink::parse(verb, argument).map(Action::Draw),
         "done" => Some(Action::Done(unescape(argument))),
         "ask" => text(argument).map(Action::Ask),
         _ => None,

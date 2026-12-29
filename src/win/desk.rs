@@ -12,9 +12,10 @@ use super::apps::{Installed, run};
 use super::guard::{self, STOP};
 use super::reader::{Reader, place};
 use super::windows_list as open_windows;
-use super::{hands, picture};
+use super::{hands, overlay, picture};
 use crate::action::{Action, Direction, Press, Spot};
 use crate::apps::{find, web_address};
+use crate::ink::Change;
 use crate::risk::{Target, off_limits, pressed};
 use crate::runner::Desk;
 use crate::screen::{Observation, Picture, Rect, tidy};
@@ -164,12 +165,13 @@ impl Desk for WinDesk {
         self.windows = open_windows::open();
         self.elements.clear();
         self.expected = open_windows::front();
+        let drawing = overlay::describe(self.expected);
         let Some(window) = self.expected else {
-            return Ok(Observation { title: "nothing, only the desktop".into(), ..Observation::default() });
+            return Ok(Observation { title: "nothing, only the desktop".into(), drawing, ..Observation::default() });
         };
         // An off limits window's title can say a lot too.
         let shown = |window: &HWND| if self.is_off_limits(*window) { "(private)".into() } else { open_windows::title(*window) };
-        let mut seen = Observation { windows: self.windows.iter().map(shown).collect(), ..Observation::default() };
+        let mut seen = Observation { drawing, windows: self.windows.iter().map(shown).collect(), ..Observation::default() };
         if self.is_off_limits(window) {
             seen.off_limits = true;
             return Ok(seen);
@@ -247,6 +249,14 @@ impl Desk for WinDesk {
                 watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), look, || !go_on());
                 return Ok(());
             }
+            Action::Draw(Change::Draw(draft)) => {
+                let control = |number: usize, name: Option<&str>| {
+                    let number = name.map_or(Ok(number), |name| seen.meant(number, name))?;
+                    seen.control(number).map(|control| control.rect).ok_or_else(|| "there's no control with that number".into())
+                };
+                return overlay::draw(draft, seen.picture.as_ref(), control);
+            }
+            Action::Draw(change) => return overlay::change(change),
             Action::Look | Action::Done(_) | Action::Ask(_) => return Ok(()),
         };
         self.expected = None;
