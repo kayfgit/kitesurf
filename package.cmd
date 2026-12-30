@@ -16,5 +16,7 @@ if not exist "%ISCC%" (
     exit /b 1
 )
 
+for %%d in ("%ISCC%") do set "INNO=%%~dpd"
+powershell -NoProfile -ExecutionPolicy Bypass -File installer\blackout.ps1 "%INNO%." target\blackout.vsf || exit /b 1
 "%ISCC%" /Q "/DAppVersion=%VERSION%" "installer\Kitesurf.iss" || exit /b 1
 echo dist\KitesurfSetup-%VERSION%.exe

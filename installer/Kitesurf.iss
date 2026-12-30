@@ -34,6 +34,8 @@ SetupIconFile=..\Kitesurf.ico
 ; Pure black, like the app.
 WizardStyle=modern dark hidebevels
 WizardBackColor=black
+; Made by blackout.ps1.
+WizardStyleFile=..\target\blackout.vsf
 WizardSmallImageFile=kite.png
 WizardImageFile=side.png
 Compression=lzma2/max
@@ -134,6 +136,9 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  // Otherwise the folder starts out selected, in Windows' blue.
+  if CurPageID = wpSelectDir then
+    WizardForm.ActiveControl := WizardForm.NextButton;
   if CurPageID = wpSelectTasks then
     WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
   if (CurPageID = wpFinished) and not HasClaudeCode() then
