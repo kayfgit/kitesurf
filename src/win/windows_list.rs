@@ -10,9 +10,9 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetDlgItem, GetForegroundWindow, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -38,6 +38,15 @@ pub fn process(window: HWND) -> u32 {
 
 pub fn is_ours(window: HWND) -> bool {
     process(window) == unsafe { GetCurrentProcessId() }
+}
+
+/// The Run box of Windows. It's a dialog of the file explorer like many others, but the only one with a list of
+/// what was typed before under this number.
+pub fn is_run_box(window: HWND) -> bool {
+    const HISTORY: i32 = 0x300A;
+    class(window) == "#32770"
+        && unsafe { GetDlgItem(Some(window), HISTORY) }.is_ok_and(|list| class(list) == "ComboBox")
+        && program(window).eq_ignore_ascii_case("explorer.exe")
 }
 
 /// The program a window belongs to, such as "chrome.exe".

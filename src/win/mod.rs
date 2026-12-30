@@ -1,6 +1,7 @@
 //! Everything that talks to Windows.
 
 pub mod apps;
+pub mod clock;
 pub mod desk;
 pub mod guard;
 pub mod hands;

@@ -85,6 +85,8 @@ pub struct ClaudeCode {
     answering: bool,
     sent: u32,
     used: Arc<Mutex<Used>>,
+    /// Its own words about what went wrong, for the log.
+    complaints: Arc<Mutex<String>>,
 }
 
 /// How to start Claude Code. Tests put a stand-in here.
@@ -134,8 +136,10 @@ impl ClaudeCode {
         let (send, events) = channel();
         let used = Arc::new(Mutex::new(Used::default()));
         let count = used.clone();
+        let complaints = Arc::new(Mutex::new(String::new()));
+        let own_words = complaints.clone();
         // Read all the time, or Claude Code would stop once its error output is full.
-        let complaints = thread::spawn(move || {
+        let errors = thread::spawn(move || {
             let mut text = String::new();
             _ = errors.take(16 * 1024).read_to_string(&mut text);
             text
@@ -143,6 +147,9 @@ impl ClaudeCode {
         thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
                 let Some(event) = read_event(&line) else { continue };
+                if matches!(event, Event::Failed(_)) {
+                    *own_words.lock().unwrap_or_else(PoisonError::into_inner) = line.chars().take(4000).collect();
+                }
                 // Only the line that ends an answer has the count, and it covers the whole conversation.
                 if !matches!(event, Event::Text(_))
                     && let Some(so_far) = read_used(&line)
@@ -153,10 +160,11 @@ impl ClaudeCode {
                     return;
                 }
             }
-            let said = complaints.join().unwrap_or_default();
+            let said = errors.join().unwrap_or_default();
+            own_words.lock().unwrap_or_else(PoisonError::into_inner).push_str(&said);
             _ = send.send(Event::Failed(explain(said.trim())));
         });
-        Ok(Self { child, input, events, answering: false, sent: 0, used })
+        Ok(Self { child, input, events, answering: false, sent: 0, used, complaints })
     }
 
     /// Whether it's still running and has finished its last answer, waiting a moment for the end of that.
@@ -175,10 +183,20 @@ impl ClaudeCode {
         std::mem::take(&mut self.sent)
     }
 
+    /// What it said about a failure, in its own words.
+    pub fn complaints(&self) -> String {
+        self.complaints.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// What this conversation used up to the last answer that ended.
+    pub fn used_so_far(&self) -> Used {
+        *self.used.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// What this conversation used so far, waiting a moment for the end of an answer that's still coming.
     pub fn used(&mut self) -> Used {
         self.is_ready();
-        *self.used.lock().unwrap_or_else(PoisonError::into_inner)
+        self.used_so_far()
     }
 }
 

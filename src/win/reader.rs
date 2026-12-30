@@ -45,6 +45,8 @@ pub struct Reader {
 pub struct Focus {
     pub name: String,
     pub password: bool,
+    /// What's in it, if it's a field that says so. Never a password.
+    pub text: String,
 }
 
 impl Reader {
@@ -124,7 +126,14 @@ impl Reader {
         element.map_or_else(
             |_| Focus::default(),
             |element| unsafe {
-                Focus { name: text(element.CachedName()), password: element.CachedIsPassword().is_ok_and(|is| is.as_bool()) }
+                // Not knowing counts as a password here, so that none is ever shown.
+                let hidden = element.CachedIsPassword().map_or(true, |is| is.as_bool());
+                let value = element.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().filter(|_| !hidden);
+                Focus {
+                    name: text(element.CachedName()),
+                    password: element.CachedIsPassword().is_ok_and(|is| is.as_bool()),
+                    text: value.map_or_else(String::new, |value| written(&value)),
+                }
             },
         )
     }

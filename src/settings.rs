@@ -75,6 +75,10 @@ pub struct Settings {
     pub box_icon: bool,
     pub box_motion: bool,
     pub keep_ready: u32,
+    pub logs: bool,
+    pub logs_pictures: bool,
+    /// In megabytes.
+    pub logs_size: u32,
 }
 
 impl Default for Settings {
@@ -113,6 +117,9 @@ impl Default for Settings {
             box_icon: true,
             box_motion: true,
             keep_ready: 150,
+            logs: true,
+            logs_pictures: true,
+            logs_size: 100,
         }
     }
 }
@@ -128,15 +135,17 @@ pub enum Page {
     Pausing,
     Box,
     Look,
+    Logs,
 }
 
-pub const PAGES: [(Page, &str); 6] = [
+pub const PAGES: [(Page, &str); 7] = [
     (Page::General, "General"),
     (Page::Safety, "Safety"),
     (Page::Mouse, "Mouse"),
     (Page::Pausing, "Pausing"),
     (Page::Box, "Box"),
     (Page::Look, "Look"),
+    (Page::Logs, "Logs"),
 ];
 
 /// What a setting can be.
@@ -447,6 +456,23 @@ pub const ALL: &[Setting] = &[
         "The kite fades in and out while Claude is working. It costs next to nothing.",
     )
     .needs("box_icon"),
+    setting(
+        Page::Logs,
+        "logs",
+        Kind::Switch,
+        "Keep logs",
+        "Writes down all of what happens during a request, also what you typed and what was on the screen. It stays on this PC. Right-click the icon by the clock to open the folder.",
+    ),
+    setting(Page::Logs, "logs_pictures", Kind::Switch, "Pictures in logs", "Keeps the pictures of your windows that Claude got.")
+        .needs("logs"),
+    setting(
+        Page::Logs,
+        "logs_size",
+        number(1, 100_000, (1000, 1), "MB", ""),
+        "Space for logs",
+        "The oldest requests are deleted when their logs need more than this.",
+    )
+    .needs("logs"),
 ];
 
 fn on_off(value: bool) -> String {
@@ -540,6 +566,9 @@ impl Settings {
             "box_icon" => self.box_icon = is_on(value)?,
             "box_motion" => self.box_motion = is_on(value)?,
             "keep_ready" => self.keep_ready = number()?,
+            "logs" => self.logs = is_on(value)?,
+            "logs_pictures" => self.logs_pictures = is_on(value)?,
+            "logs_size" => self.logs_size = number()?,
             _ => {}
         }
         Some(())
@@ -584,6 +613,9 @@ impl Settings {
             "box_icon" => on_off(self.box_icon),
             "box_motion" => on_off(self.box_motion),
             "keep_ready" => self.keep_ready.to_string(),
+            "logs" => on_off(self.logs),
+            "logs_pictures" => on_off(self.logs_pictures),
+            "logs_size" => self.logs_size.to_string(),
             _ => String::new(),
         }
     }
@@ -671,6 +703,13 @@ impl Settings {
         ALL.iter().map(|setting| format!("{} = {}  ({})\n", setting.name, self.get(setting.name), setting.about)).collect()
     }
 
+    /// For the log: what's different from how it is at first.
+    pub fn changes(&self) -> String {
+        let normal = Self::default();
+        let changed = ALL.iter().map(|setting| (setting.name, self.get(setting.name)));
+        changed.filter(|(name, now)| *now != normal.get(name)).map(|(name, now)| format!("{name} = {now}\n")).collect()
+    }
+
     /// The streak behind the mouse, unless it's turned off.
     pub fn trail(&self) -> Option<Style> {
         self.mouse_trail.then(|| Style {
@@ -710,6 +749,11 @@ fn lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
 
 pub fn path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Kitesurf").join("kitesurf.ini"))
+}
+
+/// Where the logs are: next to the settings.
+pub fn logs() -> Option<PathBuf> {
+    Some(path()?.with_file_name("logs"))
 }
 
 /// Writes the file the first time, and after an update adds the settings that are new. What's in it already
@@ -808,6 +852,9 @@ mod tests {
             box_icon: false,
             box_motion: false,
             keep_ready: 20,
+            logs: false,
+            logs_pictures: false,
+            logs_size: 7,
         };
         assert_eq!(Settings::parse(&settings.to_text()), settings);
         assert_eq!(Settings::parse(&Settings::default().to_text()), Settings::default());

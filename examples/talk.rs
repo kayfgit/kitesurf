@@ -8,7 +8,7 @@ fn main() {
     use kitesurf::action::{Action, Spot};
     use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, find_claude};
     use kitesurf::risk::{Target, pressed};
-    use kitesurf::runner::{Desk, Person, Runner};
+    use kitesurf::runner::{Check, Desk, Person, Runner};
     use kitesurf::screen::{Control, Observation, Picture, Rect, Role};
     use kitesurf::settings::Settings;
     use std::sync::atomic::AtomicBool;
@@ -33,6 +33,9 @@ fn main() {
         /// The box that has the keyboard, and whether all of its text is selected.
         focus: String,
         selected: bool,
+        /// What was typed into the Run box, while it's open.
+        run_box: Option<String>,
+        ran: Vec<String>,
     }
 
     impl Chat {
@@ -109,6 +112,12 @@ fn main() {
 
     impl Desk for Chat {
         fn observe(&mut self, _: bool) -> Result<Observation, String> {
+            if let Some(typed) = &self.run_box {
+                let field =
+                    Control { role: Role::Edit, name: "Open:".into(), value: typed.clone(), focused: true, ..Control::default() };
+                let (app, title) = ("explorer.exe".into(), "Run".into());
+                return Ok(Observation { app, title, controls: vec![field], ..Observation::default() });
+            }
             if self.page == Page::Desktop {
                 return Ok(Observation { title: "nothing, only the desktop".into(), ..Observation::default() });
             }
@@ -131,11 +140,26 @@ fn main() {
                 Action::Press(_, Spot::Control(number)) => seen.control(*number).and_then(pressed),
                 _ => None,
             };
+            if self.run_box.is_some() {
+                return Target { runs: true, focus: "Open:".into(), ..Target::default() };
+            }
             Target { control, app: "discord.exe".into(), focus: self.focus.clone(), ..Target::default() }
         }
 
         fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String> {
             println!("    {}", kitesurf::runner::summarize(action, seen));
+            if let Some(typed) = &mut self.run_box {
+                match action {
+                    Action::Type(text) => *typed += text,
+                    Action::Key(chord) if chord.name() == "Enter" => typed.push('\n'),
+                    Action::Key(chord) if chord.name() == "Esc" => self.run_box = None,
+                    _ => {}
+                }
+                if self.run_box.as_ref().is_some_and(|typed| typed.ends_with('\n')) {
+                    self.ran.extend(self.run_box.take().map(|typed| typed.trim().to_owned()));
+                }
+                return Ok(());
+            }
             match action {
                 Action::Press(_, Spot::Control(number)) => {
                     let name = seen.control(*number).ok_or("there's no control with that number")?.name.clone();
@@ -154,6 +178,7 @@ fn main() {
                     }
                 }
                 Action::Key(chord) => match chord.name().to_lowercase().as_str() {
+                    "win+r" => self.run_box = Some(String::new()),
                     "ctrl+a" => self.selected = true,
                     "backspace" | "delete" if self.selected => self.typed.clear(),
                     "enter" if self.focus.starts_with("Message") => self.sent.push(std::mem::take(&mut self.typed)),
@@ -189,8 +214,8 @@ fn main() {
             self.0 = self.0.with(name, value).unwrap_or(self.0.clone());
             Ok(())
         }
-        fn confirm(&mut self, what: &str, why: &str) -> bool {
-            println!("    (asked: {what}? It {why}.)");
+        fn confirm(&mut self, check: &Check) -> bool {
+            println!("    (asked: {} [{}] {})", check.what, check.text, check.why);
             true
         }
         fn step_aside(&mut self) -> bool {
@@ -225,6 +250,8 @@ fn main() {
         sent: Vec::new(),
         focus: String::new(),
         selected: false,
+        run_box: None,
+        ran: Vec::new(),
     };
     let settings = Settings { safe_mode: !std::env::args().any(|arg| arg == "--unsafe"), ..Default::default() };
     let mut agrees = Agrees(settings.clone());
@@ -236,6 +263,8 @@ fn main() {
             "--forget" => brain.0 = start().expect("Claude Code starts"),
             _ => {
                 println!("> {request}");
+                // As in the real app, to see what those look like.
+                let _log = kitesurf::log::begin("target/logs".as_ref(), &kitesurf::win::clock::now(), &request, true);
                 let (began, stop) = (Instant::now(), AtomicBool::new(false));
                 let outcome =
                     Runner { brain: &mut brain, desk: &mut chat, person: &mut agrees, stop: &stop, ask_before: settings.asks() }
@@ -246,7 +275,7 @@ fn main() {
         }
     }
     let [name, nickname] = &chat.names;
-    println!("Display name {name:?}, server nickname {nickname:?}, sent {:?}", chat.sent);
+    println!("Display name {name:?}, server nickname {nickname:?}, sent {:?}, ran {:?}", chat.sent, chat.ran);
     println!("{model}: {}", brain.0.used());
 }
 

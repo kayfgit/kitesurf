@@ -9,7 +9,7 @@ fn main() {
     use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, Used, find_claude};
     use kitesurf::ink::{Change, Stage};
     use kitesurf::risk::Target;
-    use kitesurf::runner::{Desk, Person, Runner};
+    use kitesurf::runner::{Check, Desk, Person, Runner};
     use kitesurf::screen::{Control, Observation, Picture, Rect, Role};
     use kitesurf::settings::Settings;
     use kitesurf::win::paint::paint;
@@ -102,7 +102,7 @@ fn main() {
             Ok(())
         }
         fn show(&mut self, _: &str, _: &str) {}
-        fn confirm(&mut self, _: &str, _: &str) -> bool {
+        fn confirm(&mut self, _: &Check) -> bool {
             true
         }
         fn step_aside(&mut self) -> bool {

@@ -63,6 +63,21 @@ pub fn press(press: Press, x: i32, y: i32) -> Result<(), String> {
     if press == Press::Double { send(&click) } else { Ok(()) }
 }
 
+/// Holds the left mouse button for as long as this exists, so that it's let go whatever happens in between.
+pub struct Holding(());
+
+impl Holding {
+    pub fn start() -> Result<Self, String> {
+        send(&[mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)]).map(|()| Self(()))
+    }
+}
+
+impl Drop for Holding {
+    fn drop(&mut self) {
+        _ = send(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)]);
+    }
+}
+
 pub fn scroll(direction: Direction, steps: u32) -> Result<(), String> {
     const STEP: i32 = 120;
     let (wheel, amount) = match direction {

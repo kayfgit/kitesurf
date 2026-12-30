@@ -46,6 +46,79 @@ component Round inherits Rectangle {
     touch := TouchArea { clicked => { root.clicked(); } }
 }
 
+// A command or a message, cut to one line until it's clicked.
+component Detail inherits Rectangle {
+    in property <string> start;
+    in property <string> whole;
+    in-out property <bool> open;
+    // More than fits at once is scrolled.
+    property <length> most: 260 * Theme.unit;
+    property <bool> is-cut: start != whole || one-line.preferred-width > root.width - 2 * gap;
+    property <length> gap: 10 * Theme.unit;
+    property <bool> scrolls: all.preferred-height > most;
+    height: open ? min(all.preferred-height, most) + 2 * gap + (scrolls ? 22 * Theme.unit : 0px) : 34 * Theme.unit;
+    border-radius: 8 * Theme.unit;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: touch.has-hover && is-cut ? Theme.raised-hover : Theme.raised;
+    accessible-role: button;
+    accessible-label: (open ? "Show less: " : "Show all: ") + whole;
+    accessible-action-default => { root.toggle(); }
+    function toggle() { if (root.is-cut) { root.open = !root.open; } }
+
+    touch := TouchArea { mouse-cursor: root.is-cut ? pointer : default; clicked => { root.toggle(); } }
+    one-line := Text {
+        visible: !root.open;
+        x: root.gap;
+        width: parent.width - 2 * root.gap - (root.is-cut ? more.preferred-width + root.gap : 0px);
+        height: 100%;
+        vertical-alignment: center;
+        overflow: elide;
+        text: root.start;
+        color: Theme.text;
+        font-family: "Consolas";
+        font-size: 13 * Theme.unit;
+        accessible-role: none;
+    }
+    more := Text {
+        visible: root.is-cut && !root.open;
+        x: parent.width - self.preferred-width - root.gap;
+        height: 100%;
+        vertical-alignment: center;
+        text: "Show all";
+        color: Theme.dim;
+        font-size: 12 * Theme.unit;
+        accessible-role: none;
+    }
+    if root.open && root.scrolls: Text {
+        x: root.gap;
+        y: parent.height - self.preferred-height - 7 * Theme.unit;
+        text: "Scroll to see the rest";
+        color: Theme.dim;
+        font-size: 12 * Theme.unit;
+        accessible-role: none;
+    }
+    Flickable {
+        visible: root.open;
+        x: root.gap;
+        y: root.gap;
+        width: parent.width - 2 * root.gap;
+        height: min(all.preferred-height, root.most);
+        content-width: self.width;
+        content-height: all.preferred-height;
+        all := Text {
+            width: parent.width;
+            wrap: word-wrap;
+            text: root.whole;
+            color: Theme.text;
+            font-family: "Consolas";
+            font-size: 13 * Theme.unit;
+            accessible-role: none;
+        }
+        TouchArea { width: parent.width; height: max(all.preferred-height, root.most); clicked => { root.toggle(); } }
+    }
+}
+
 // What the box can be dragged by.
 component Handle inherits TouchArea {
     callback drag(Drag);
@@ -66,6 +139,10 @@ export component KitesurfBox inherits Window {
     in property <Mode> mode;
     in property <string> status;
     in property <string> reason;
+    // The command or message it's asking about, and its start on one line. A click shows all of it.
+    in property <string> detail;
+    in property <string> detail-start;
+    in-out property <bool> detail-open;
     // Claude asked something, and waits for what's typed.
     in property <bool> has-question;
     in property <length> box-width: 560px;
@@ -165,7 +242,7 @@ export component KitesurfBox inherits Window {
                             accessible-role: text;
                             accessible-label: self.text;
                         }
-                        if root.mode == Mode.asking: Text { text: root.reason; color: Theme.dim; font-size: 13 * Theme.unit; wrap: word-wrap; }
+                        if root.mode == Mode.asking && root.reason != "": Text { text: root.reason; color: Theme.dim; font-size: 13 * Theme.unit; wrap: word-wrap; }
                     }
                     if root.mode == Mode.working: VerticalLayout {
                         alignment: start;
@@ -175,6 +252,10 @@ export component KitesurfBox inherits Window {
                             Rectangle { width: 10 * Theme.unit; height: 10 * Theme.unit; border-radius: 2 * Theme.unit; background: Theme.text; }
                         }
                     }
+                }
+                if root.mode == Mode.asking && root.detail != "": VerticalLayout {
+                    padding-top: 8 * Theme.unit;
+                    Detail { start: root.detail-start; whole: root.detail; open <=> root.detail-open; }
                 }
                 if root.mode == Mode.asking: HorizontalLayout {
                     padding-top: 8 * Theme.unit;

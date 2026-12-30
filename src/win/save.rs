@@ -1,12 +1,19 @@
 //! Changes a setting for good, and right away where Windows has to know about it.
 
-use super::{shell, startup};
+use super::{clock, shell, startup};
 use crate::action::Chord;
 use crate::runner::STARTUP;
 use crate::settings;
 
 /// Err says what's wrong, and then nothing has changed.
 pub fn save(name: &str, value: &str) -> Result<(), String> {
+    let saved = try_save(name, value);
+    let problem = saved.as_ref().err().map(|problem| format!(", which didn't work: {problem}"));
+    clock::event(&format!("{name} = {value}{}", problem.unwrap_or_default()));
+    saved
+}
+
+fn try_save(name: &str, value: &str) -> Result<(), String> {
     if name == STARTUP {
         let on = match value {
             "on" | "normal" => value == "on",

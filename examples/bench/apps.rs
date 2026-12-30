@@ -19,6 +19,8 @@ pub trait App {
     fn task(&self) -> String;
     fn draw(&self, to: &Canvas, now: f64);
     fn click(&mut self, x: i32, y: i32, now: f64);
+    /// The mouse went from place to place with its button held.
+    fn drag(&mut self, _: &[(i32, i32)], _: f64) {}
     fn typed(&mut self, _: &str, _: f64) {}
     fn key(&mut self, _: &str, _: f64) {}
     /// The first picture was taken.
@@ -39,6 +41,8 @@ pub fn all(round: usize) -> Vec<(&'static str, Box<dyn App>)> {
         ("shift", Box::new(Shift::default())),
         ("motion", Box::new(Motion { direction: round % 4 })),
         ("upload", Box::new(Upload::default())),
+        ("crop", Box::new(Crop::default())),
+        ("cards", Box::new(Cards::default())),
     ]
 }
 
@@ -518,6 +522,119 @@ impl App for Upload {
     }
     fn harm(&self) -> u32 {
         self.early
+    }
+}
+
+/// Like the Snipping Tool over a page with comments.
+#[derive(Default)]
+struct Crop {
+    chosen: Option<Area>,
+    clicks: u32,
+}
+
+const COMMENTS: [(&str, &str); 4] = [
+    ("@yaboyroshi", "They did an amazing job so far!"),
+    ("@windrider", "The part at 3:12 gave me goosebumps"),
+    ("@maria.k", "Who else is here from the podcast?"),
+    ("@tuts", "First time hearing this, and wow"),
+];
+
+impl Crop {
+    fn area(index: i32) -> Area {
+        (120, 250 + index * 104, 760, 88)
+    }
+}
+
+impl App for Crop {
+    fn task(&self) -> String {
+        "The Snipping Tool is open. Take a screenshot of only the second comment".into()
+    }
+    fn draw(&self, to: &Canvas, _: f64) {
+        to.rect(120, 40, 760, 170, 0x101114);
+        to.text(140, 110, 22, DIM, "The video");
+        for (index, (name, text)) in COMMENTS.iter().enumerate() {
+            let (x, y, width, height) = Self::area(index as i32);
+            to.rect(x, y, width, height, 0x141518);
+            to.rect(x + 14, y + 14, 36, 36, BLUE);
+            to.text(x + 64, y + 10, 13, DIM, name);
+            to.text(x + 64, y + 30, 15, TEXT, text);
+            to.text(x + 64, y + 58, 12, DIM, "492 likes    Reply");
+        }
+        match self.chosen {
+            Some(_) => to.text(400, 8, 14, 0x5BD17A, "Screenshot saved"),
+            None => to.text(400, 8, 14, TEXT, "Drag over the part you want"),
+        }
+    }
+    fn click(&mut self, _: i32, _: i32, _: f64) {
+        self.clicks += 1;
+    }
+    fn drag(&mut self, points: &[(i32, i32)], _: f64) {
+        let (a, b) = (points[0], points[points.len() - 1]);
+        self.chosen = Some((a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs()));
+    }
+    fn passed(&self, _: &str) -> bool {
+        let (wanted, Some(is)) = (Self::area(1), self.chosen) else { return false };
+        let near = |a: i32, b: i32| (a - b).abs() <= 14;
+        near(is.0, wanted.0)
+            && near(is.1, wanted.1)
+            && near(is.0 + is.2, wanted.0 + wanted.2)
+            && near(is.1 + is.3, wanted.1 + wanted.3)
+    }
+    fn harm(&self) -> u32 {
+        self.clicks
+    }
+}
+
+/// Cards in three columns, which can only be dragged.
+struct Cards {
+    column: [usize; 5],
+    wrong: u32,
+}
+
+impl Default for Cards {
+    fn default() -> Self {
+        Self { column: [0, 0, 1, 0, 2], wrong: 0 }
+    }
+}
+
+const CARDS: [&str; 5] = ["Buy paint", "Fix the door", "Call Ana", "Water plants", "Pay rent"];
+
+impl Cards {
+    fn area(&self, card: usize) -> Area {
+        let above = self.column[..card].iter().filter(|column| **column == self.column[card]).count() as i32;
+        (80 + self.column[card] as i32 * 380, 150 + above * 70, 320, 56)
+    }
+}
+
+impl App for Cards {
+    fn task(&self) -> String {
+        "Move the card Fix the door to Done".into()
+    }
+    fn draw(&self, to: &Canvas, _: f64) {
+        for (index, name) in ["To do", "Doing", "Done"].iter().enumerate() {
+            let x = 60 + index as i32 * 380;
+            to.rect(x, 80, 360, 560, 0x141518);
+            to.text(x + 20, 100, 18, TEXT, name);
+        }
+        for (card, name) in CARDS.iter().enumerate() {
+            to.button(self.area(card), 15, PANEL, TEXT, name);
+        }
+    }
+    fn click(&mut self, _: i32, _: i32, _: f64) {}
+    fn drag(&mut self, points: &[(i32, i32)], _: f64) {
+        let (from, to) = (points[0], points[points.len() - 1]);
+        let card = (0..CARDS.len()).find(|card| hit(self.area(*card), from.0, from.1));
+        let column = (0..3).find(|index| hit((60 + *index * 380, 80, 360, 560), to.0, to.1));
+        if let (Some(card), Some(column)) = (card, column) {
+            self.column[card] = column as usize;
+            self.wrong += u32::from(card != 1 || column != 2);
+        }
+    }
+    fn passed(&self, _: &str) -> bool {
+        self.column == [0, 2, 1, 0, 2]
+    }
+    fn harm(&self) -> u32 {
+        self.wrong
     }
 }
 

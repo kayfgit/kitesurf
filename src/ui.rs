@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, WS_EX_NOACTIVATE,
 };
 
-use kitesurf::runner::Outcome;
+use kitesurf::runner::{Check, Outcome};
 use kitesurf::settings::{Place, Settings};
 use kitesurf::steady::Steady;
 use kitesurf::win::guard::{self, STOP};
@@ -112,13 +112,23 @@ pub fn moved(window: HWND, (x, y): (i32, i32)) -> Option<String> {
     Some(spot(there))
 }
 
-pub fn ask(what: String, why: String) {
+pub fn ask(check: Check) {
     with(move |open| {
         open.forget_status();
-        open.view.set_status(format!("{what}?").into());
-        open.view.set_reason(format!("It {why}.").into());
+        show_check(&open.view, &check);
         open.view.set_mode(Mode::Asking);
     });
+}
+
+fn show_check(view: &KitesurfBox, check: &Check) {
+    view.set_status(check.what.as_str().into());
+    view.set_reason(check.why.as_str().into());
+    view.set_detail(check.text.as_str().into());
+    // Its start on one line, for a first look.
+    view.set_detail_start(
+        check.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect::<String>().into(),
+    );
+    view.set_detail_open(false);
 }
 
 pub fn finish(outcome: Outcome) {
@@ -537,6 +547,59 @@ mod tests {
         view.set_mode(Mode::Asking);
         view.show().unwrap();
         view
+    }
+
+    #[test]
+    fn a_long_command_is_cut_until_it_is_clicked() {
+        let screen = NoScreen::start();
+        let view = asking();
+        let normal = Settings::default();
+        let height = |check: &Check, open: bool, name: &str| {
+            show_check(&view, check);
+            view.set_detail_open(open);
+            let picture = picture(&screen, &view, &normal);
+            save(&picture, name);
+            picture.height
+        };
+        let long = r#"powershell -c "mv "$HOME\Downloads\www.youtube.com_watch.png" ([Environment]::GetFolderPath('MyPictures')); ii ([Environment]::GetFolderPath('MyPictures'))""#;
+        let what = "This command moves the screenshot from Downloads to your Pictures folder.";
+        let check = |text: &str| Check { what: what.into(), text: text.into(), why: String::new() };
+        let (short, cut) = (height(&check("calc.exe"), false, "command-short"), height(&check(long), false, "command-cut"));
+        assert_eq!(short, cut, "one line, however long it is");
+        let open = height(&check(long), true, "command-open");
+        assert!(open > cut + 10, "{open} {cut}");
+        let huge = height(&check(&long.repeat(200)), true, "command-huge");
+        assert!(huge > open && huge < cut + 600, "it's scrolled: {huge}");
+        let message =
+            Check { why: "In \"Message #general\".".into(), what: "Send this message?".into(), ..check("Hi all\nSee you") };
+        height(&message, false, "command-message");
+        // The next question starts out cut again.
+        show_check(&view, &check(long));
+        assert!(!view.get_detail_open());
+    }
+
+    /// The real way: with the mouse, where the command is.
+    #[test]
+    fn clicking_a_command_shows_all_of_it() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let screen = NoScreen::start();
+        let view = asking();
+        let text = "echo one two three; ".repeat(20);
+        show_check(&view, &Check { what: "It counts.".into(), text, why: String::new() });
+        let normal = Settings::default();
+        let before = picture(&screen, &view, &normal);
+        let position = slint::LogicalPosition::new(200.0, before.height as f32 / screen_scale() - 70.0);
+        for _ in 0..2 {
+            let was = view.get_detail_open();
+            screen.0.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            screen.0.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+            assert_ne!(view.get_detail_open(), was);
+            picture(&screen, &view, &normal);
+        }
+    }
+
+    fn screen_scale() -> f32 {
+        if std::env::var_os("KITESURF_PICTURES").is_some() { 2.0 } else { 1.0 }
     }
 
     #[test]
