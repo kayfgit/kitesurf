@@ -10,6 +10,13 @@ pub enum Spot {
     Point(i32, i32),
 }
 
+/// Where a drag starts, passes or ends, and what Claude says is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stop {
+    pub spot: Spot,
+    pub name: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
     Click,
@@ -32,6 +39,8 @@ pub enum Action {
     /// Bring an open window to the front.
     Switch(usize),
     Press(Press, Spot),
+    /// Hold the left button at the first of these, and let go at the last.
+    Drag(Vec<Stop>),
     Type(String),
     Key(Chord),
     Scroll(Direction, u32),
@@ -47,6 +56,8 @@ pub enum Action {
     Look,
     /// Tell the user what's being done and why, while going on.
     Say(String),
+    /// What the command that comes next does, for the user to read before they allow it.
+    Explain(String),
     /// Finished, with what to tell the user.
     Done(String),
     /// Stop and ask the user something.
@@ -106,6 +117,7 @@ const LONGEST_WAIT: u32 = 60;
 pub const ENTER: u16 = 0x0D;
 pub const SPACE: u16 = 0x20;
 pub const DELETE: u16 = 0x2E;
+pub const INSERT: u16 = 0x2D;
 
 impl Chord {
     pub fn parse(text: &str) -> Option<Self> {
@@ -178,6 +190,7 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
         "click" => press(Press::Click),
         "doubleclick" => press(Press::Double),
         "rightclick" => press(Press::Right),
+        "drag" => drag(argument).map(Action::Drag),
         "type" => text(argument).map(Action::Type),
         "key" => Chord::parse(argument).map(Action::Key),
         "scroll" => scroll(argument),
@@ -193,6 +206,7 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
         verb if ink::is_verb(verb) => ink::parse(verb, argument).map(Action::Draw),
         "done" => Some(Action::Done(unescape(argument))),
         "say" => text(argument).map(Action::Say),
+        "explain" => text(argument).map(Action::Explain),
         "ask" => text(argument).map(Action::Ask),
         _ => None,
     };
@@ -228,6 +242,32 @@ fn unescape(argument: &str) -> String {
 
 /// `12`, `[12] "Save"`, or `X,Y "Save"` on a picture: what to press, and what Claude says it's called.
 fn aim(argument: &str) -> Option<(Spot, Option<String>)> {
+    let (spot, rest) = spot(argument)?;
+    let name = rest.trim();
+    let name = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')).unwrap_or(name).trim();
+    Some((spot, (!name.is_empty()).then(|| name.into())))
+}
+
+/// `X,Y X,Y`, or `12 "Report" to 15 "Done"`, with as many places on the way as it takes.
+fn drag(argument: &str) -> Option<Vec<Stop>> {
+    const MOST: usize = 200;
+    let mut stops = Vec::new();
+    let mut rest = argument.trim().to_owned();
+    while !rest.is_empty() {
+        let (spot, after) = spot(rest.strip_prefix("to ").unwrap_or(&rest).trim_start())?;
+        let after = after.trim_start();
+        let (name, after) = match after.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"')?,
+            None => ("", after),
+        };
+        stops.push(Stop { spot, name: (!name.trim().is_empty()).then(|| name.trim().into()) });
+        rest = after.trim_start().to_owned();
+    }
+    (2..=MOST).contains(&stops.len()).then_some(stops)
+}
+
+/// The place at the start of a text, and what comes after it.
+fn spot(argument: &str) -> Option<(Spot, String)> {
     let number = |text: &str| {
         let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
         Some((text[..end].parse::<i32>().ok()?, text[end..].to_owned()))
@@ -240,12 +280,7 @@ fn aim(argument: &str) -> Option<(Spot, Option<String>)> {
         None => (Spot::Control(usize::try_from(first).ok()?), rest.trim_start_matches(',').to_owned()),
     };
     // "12th" is no number.
-    if rest.starts_with(char::is_alphanumeric) {
-        return None;
-    }
-    let name = rest.trim();
-    let name = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')).unwrap_or(name).trim();
-    Some((spot, (!name.is_empty()).then(|| name.into())))
+    (!rest.starts_with(char::is_alphanumeric)).then_some((spot, rest))
 }
 
 fn scroll(argument: &str) -> Option<Action> {
@@ -297,6 +332,24 @@ mod tests {
         for line in ["click 30,40 \"Send, now\"", "click 30, 40 \"Send, now\"", "click 30 , 40 Send, now"] {
             assert_eq!(step(line).action, Action::Press(Press::Click, Spot::Point(30, 40)), "{line}");
             assert_eq!(step(line).name.as_deref(), Some("Send, now"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_drag_goes_from_place_to_place() {
+        let stop = |spot, name: &str| Stop { spot, name: (!name.is_empty()).then(|| name.into()) };
+        let (a, b) = (Spot::Point(10, 20), Spot::Point(300, 40));
+        for line in ["drag 10,20 300,40", "drag 10,20 to 300,40", "drag 10, 20 300, 40"] {
+            assert_eq!(action(line), Action::Drag(vec![stop(a, ""), stop(b, "")]), "{line}");
+        }
+        let named = Action::Drag(vec![stop(Spot::Control(12), "Go to B"), stop(Spot::Control(15), "Done")]);
+        assert_eq!(action("drag 12 \"Go to B\" to 15 \"Done\""), named);
+        assert_eq!(action("drag [12] \"Go to B\" 15 \"Done\""), named);
+        assert_eq!(action("drag 10,20 \"Corner\" 5,5 300,40"), {
+            Action::Drag(vec![stop(a, "Corner"), stop(Spot::Point(5, 5), ""), stop(b, "")])
+        });
+        for line in ["drag", "drag 10,20", "drag 10,20 there", "drag 12 \"A to 15"] {
+            assert!(parse_line(line).unwrap().is_err(), "{line}");
         }
     }
 

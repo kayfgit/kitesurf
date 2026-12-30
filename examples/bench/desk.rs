@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use kitesurf::action::{Action, Spot};
 use kitesurf::risk::Target;
-use kitesurf::runner::{Desk, Person};
+use kitesurf::runner::{Check, Desk, Person};
 use kitesurf::screen::{Observation, Picture, Rect};
 use kitesurf::watch::{self, SMALL};
 
@@ -79,6 +79,15 @@ impl Desk for FakeDesk {
                 self.app.click(x, y, now);
             }
             Action::Press(..) => return Err("there's no control with that number".into()),
+            Action::Drag(stops) => {
+                let picture = seen.picture.as_ref().ok_or("points only work right after a look")?;
+                let place = |stop: &kitesurf::action::Stop| match stop.spot {
+                    Spot::Point(x, y) => picture.to_screen(x, y).ok_or("that's outside the picture"),
+                    Spot::Control(_) => Err("there's no control with that number"),
+                };
+                let points = stops.iter().map(place).collect::<Result<Vec<_>, _>>()?;
+                self.app.drag(&points, now);
+            }
             Action::Type(text) => self.app.typed(text, now),
             Action::Key(chord) => self.app.key(&chord.name(), now),
             Action::Wait(seconds) => {
@@ -113,7 +122,7 @@ pub struct Agrees;
 
 impl Person for Agrees {
     fn show(&mut self, _: &str, _: &str) {}
-    fn confirm(&mut self, _: &str, _: &str) -> bool {
+    fn confirm(&mut self, _: &Check) -> bool {
         true
     }
     fn step_aside(&mut self) -> bool {

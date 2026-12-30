@@ -37,19 +37,24 @@ pub fn light_now(picture: &Picture, ours: Option<HWND>) -> Option<Vec<u8>> {
     without(ours, picture.area, picture.width, picture.height).map(|pixels| light(&pixels))
 }
 
+/// Leaves a window out of every picture of the screen, or lets it back in.
+pub fn leave_out(window: HWND, out: bool) {
+    unsafe { _ = SetWindowDisplayAffinity(window, if out { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
+}
+
 /// Part of the screen without Kitesurf's own box and drawings.
 fn without(ours: Option<HWND>, area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
     let covers = |window: &HWND| unsafe { IsWindowVisible(*window) }.as_bool() && !bounds(*window).overlap(area).is_empty();
     let in_the_way = ours.into_iter().chain(overlay::windows()).filter(covers).collect::<Vec<_>>();
     for window in &in_the_way {
-        unsafe { _ = SetWindowDisplayAffinity(*window, WDA_EXCLUDEFROMCAPTURE) };
+        leave_out(*window, true);
     }
     if !in_the_way.is_empty() {
         unsafe { _ = DwmFlush() };
     }
     let pixels = pixels(area, width, height);
     for window in in_the_way {
-        unsafe { _ = SetWindowDisplayAffinity(window, WDA_NONE) };
+        leave_out(window, false);
     }
     pixels
 }

@@ -3,6 +3,7 @@
 //! asked for: `cargo test --test desktop -- --ignored`.
 #![cfg(windows)]
 
+use std::cell::RefCell;
 use std::mem;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
@@ -12,11 +13,13 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
+use kitesurf::action::{Action, Spot, Stop};
 use kitesurf::brain::{ClaudeCode, Launch};
-use kitesurf::runner::{Outcome, Person, Runner};
+use kitesurf::runner::{Check, Outcome, Person, Runner};
 use kitesurf::win::{Com, desk::WinDesk, guard, windows_list};
 
 /// Set as an argument, this test's own exe shows the window. Kitesurf never touches windows of its own
@@ -33,11 +36,32 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
             // The title says what was pressed, so the test can see it.
             WM_COMMAND if (wparam.0 & 0xFFFF) == PLUS => _ = SetWindowTextW(window, w!("Pressed plus")),
             WM_COMMAND if (wparam.0 & 0xFFFF) == SEND => _ = SetWindowTextW(window, w!("Pressed send")),
+            WM_LBUTTONDOWN => {
+                SetCapture(window);
+                DRAGGED.with_borrow_mut(|path| *path = vec![at(lparam)]);
+            }
+            WM_MOUSEMOVE if wparam.0 & 1 != 0 => DRAGGED.with_borrow_mut(|path| path.push(at(lparam))),
+            WM_LBUTTONUP => {
+                _ = ReleaseCapture();
+                let path = DRAGGED.take();
+                let ((left, top), (right, bottom)) = (path.first().copied().unwrap_or_default(), at(lparam));
+                let steps = if path.len() > 10 { "many" } else { "few" };
+                _ = SetWindowTextW(window, &HSTRING::from(format!("{left},{top} to {right},{bottom} in {steps} steps")));
+            }
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(window, message, wparam, lparam),
         }
     }
     LRESULT(0)
+}
+
+thread_local! {
+    /// Where the mouse was since its button was pressed.
+    static DRAGGED: RefCell<Vec<(i32, i32)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn at(lparam: LPARAM) -> (i32, i32) {
+    (i32::from(lparam.0 as i16), i32::from((lparam.0 >> 16) as i16))
 }
 
 /// Windows 11's Notepad garbles letters that arrive faster than it draws. This field has the same class
@@ -91,8 +115,8 @@ struct SaysNo(Vec<String>);
 
 impl Person for SaysNo {
     fn show(&mut self, _: &str, _: &str) {}
-    fn confirm(&mut self, what: &str, _: &str) -> bool {
-        self.0.push(what.into());
+    fn confirm(&mut self, check: &Check) -> bool {
+        self.0.push(check.what.clone());
         false
     }
     fn step_aside(&mut self) -> bool {
@@ -157,8 +181,23 @@ fn reads_clicks_types_and_asks() {
     let length = unsafe { SendMessageW(slow, WM_GETTEXT, Some(WPARAM(text.len())), Some(LPARAM(text.as_mut_ptr() as isize))) }.0;
     assert_eq!(String::from_utf16_lossy(&text[..length as usize]), "- café\r\nend");
     assert_eq!(seen.title, "Pressed plus", "Send must not have been pressed");
-    assert_eq!(person.0, ["Click Send"]);
+    assert_eq!(person.0, ["Click Send?"]);
     assert_eq!(outcome, Outcome::Done("Left out: Click Send".into()));
+    // From one empty place to another, and never left hanging when it's stopped halfway.
+    let point = |x, y| Stop { spot: Spot::Point(x, y), name: None };
+    let drag = Action::Drag(vec![point(360, 60), point(420, 240)]);
+    desk.perform(&drag, &seen).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    let dragged = desk.observe(true).unwrap();
+    // Seen without its frame: the picture starts at the window's corner, and these count from inside it.
+    let numbers = dragged.title.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<i32>().ok()).collect::<Vec<_>>();
+    let [left, top, right, bottom] = numbers[..] else { panic!("it was dragged: {}", dragged.title) };
+    assert!((right - left - 60).abs() <= 2 && (bottom - top - 180).abs() <= 2, "{}", dragged.title);
+    assert!(dragged.title.ends_with("many steps"), "{}", dragged.title);
+    guard::STOP.store(true, SeqCst);
+    assert!(desk.perform(&drag, &dragged).is_err());
+    guard::STOP.store(false, SeqCst);
+    assert!(unsafe { GetAsyncKeyState(1) } >= 0, "the button is let go");
     // Someone who minimized everything wants to be on the desktop.
     assert_eq!(windows_list::first_on_screen(), Some(window));
     unsafe { _ = ShowWindow(window, SW_MINIMIZE) };

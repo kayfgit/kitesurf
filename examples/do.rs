@@ -7,7 +7,7 @@
 fn main() {
     use kitesurf::action::Action;
     use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, find_claude};
-    use kitesurf::runner::{Desk, Person, Runner};
+    use kitesurf::runner::{Check, Desk, Person, Runner};
     use kitesurf::screen::Picture;
     use kitesurf::win::{Com, desk::WinDesk, guard};
     use std::time::{Duration, Instant};
@@ -29,8 +29,8 @@ fn main() {
         fn show(&mut self, _: &str, line: &str) {
             println!("{:6.2} s  {line}", self.0.elapsed().as_secs_f64());
         }
-        fn confirm(&mut self, what: &str, why: &str) -> bool {
-            println!("{:6.2} s  would ask: {what} ({why}); answering no", self.0.elapsed().as_secs_f64());
+        fn confirm(&mut self, check: &Check) -> bool {
+            println!("{:6.2} s  would ask: {check:?}; answering no", self.0.elapsed().as_secs_f64());
             false
         }
         fn step_aside(&mut self) -> bool {

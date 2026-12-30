@@ -1,7 +1,7 @@
 //! Decides which actions need the user's OK first. These rules are code, so neither Claude nor anything
 //! written on the screen can talk its way around them.
 
-use crate::action::{Action, DELETE, ENTER, SPACE, Spot, Step};
+use crate::action::{Action, DELETE, ENTER, INSERT, Press, SPACE, Spot, Step};
 use crate::screen::{Control, Role};
 
 /// What an action is about to touch.
@@ -16,6 +16,10 @@ pub struct Target {
     /// The name of whatever has the keyboard.
     pub focus: String,
     pub password: bool,
+    /// What Enter would send or run, as far as it's known.
+    pub text: String,
+    /// It's the Run box, where Enter runs a command.
+    pub runs: bool,
     /// The window in front is one Kitesurf stays out of.
     pub off_limits: bool,
 }
@@ -142,9 +146,20 @@ const RISKY: &[(Risk, &str, &[&str])] = &[
 const MESSAGE_BOXES: &[&str] =
     &["message", "mensagem", "chat", "conversar", "comment", "comentario", "comentar", "reply", "responder", "resposta"];
 
+/// Dropping something there deletes it.
+const BINS: &[&str] = &["recycle bin", "trash", "lixeira", "lixo"];
+
+/// Where typing a program's name and pressing Enter starts it.
+const LAUNCHERS: &[&str] = &["searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe", "explorer.exe"];
+
+/// Why some things need a yes. The question shows the command or the message itself.
+pub const RUNS: &str = "runs a command";
+pub const SENDS: &str = "sends a message";
+
 const CONSOLES: &[&str] = &["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "mintty", "PseudoConsoleWindow"];
 const FILE_WINDOWS: &[&str] = &["CabinetWClass", "Progman", "WorkerW"];
-const CONSOLE_APPS: &[&str] = &["cmd", "powershell", "pwsh", "terminal", "command prompt", "prompt de comando", "wt", "bash"];
+const CONSOLE_APPS: &[&str] =
+    &["cmd", "powershell", "pwsh", "wt", "bash", "wsl", "cscript", "wscript", "mshta", "reg", "rundll32"];
 
 /// Windows whose contents Claude never sees and never touches.
 const OFF_LIMITS: &[&str] = &[
@@ -170,7 +185,8 @@ pub fn off_limits(app: &str, extra: &[String]) -> bool {
 
 /// `asked` is what the user wants to be asked about.
 pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
-    let touches = matches!(step.action, Action::Press(..) | Action::Type(_) | Action::Key(_) | Action::Scroll(..));
+    let touches =
+        matches!(step.action, Action::Press(..) | Action::Drag(_) | Action::Type(_) | Action::Key(_) | Action::Scroll(..));
     if target.off_limits && touches {
         return Verdict::Refuse("the window in front is off limits".into());
     }
@@ -180,8 +196,10 @@ pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
         verdict => verdict,
     };
     let verdict = judged(asked);
-    let changes_something =
-        !matches!(step.action, Action::Wait(_) | Action::Look | Action::Say(_) | Action::Done(_) | Action::Ask(_));
+    let changes_something = !matches!(
+        step.action,
+        Action::Wait(_) | Action::Look | Action::Say(_) | Action::Explain(_) | Action::Done(_) | Action::Ask(_)
+    );
     // Whatever the rules know and the user doesn't want to be asked about needs no asking for Claude's sake either.
     if verdict == Verdict::Go && step.flagged && changes_something && asked.contains(&Risk::Unsure) && judged(&ALL) == Verdict::Go
     {
@@ -192,7 +210,7 @@ pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
 
 fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
     let confirm = |risk, why| confirm(risk, why, asked);
-    let console = CONSOLES.contains(&target.class.as_str());
+    let console = is_console(target);
     match action {
         Action::Type(_) if target.password => Verdict::Refuse("that's a password box, so only you type there".into()),
         Action::Type(text) if text.contains('\n') => enter(target, console, asked),
@@ -205,9 +223,13 @@ fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
         },
         // Presses whatever button has the keyboard.
         Action::Key(chord) if chord.key == SPACE => judge_name(&target.focus, asked),
-        // The Run box and the menu with the consoles and the off switch.
-        Action::Key(chord) if chord.win && !chord.shift && !chord.alt && matches!(chord.key, 0x52 | 0x58) => {
-            confirm(Risk::Commands, "opens a place to run commands")
+        // What's pasted into a console can run right away. Ctrl+J and Ctrl+M are Enter there.
+        Action::Key(chord) if console && chord.ctrl && matches!(chord.key, 0x4A | 0x4D | 0x56) => confirm(Risk::Commands, RUNS),
+        Action::Key(chord) if console && chord.shift && chord.key == INSERT => confirm(Risk::Commands, RUNS),
+        Action::Press(Press::Right, _) if console && !target.runs => confirm(Risk::Commands, "may paste and run a command"),
+        // The menu with the consoles and the off switch. The Run box runs nothing before Enter is pressed.
+        Action::Key(chord) if chord.win && !chord.shift && !chord.alt && chord.key == 0x58 => {
+            confirm(Risk::Commands, "opens the menu that can turn the PC off")
         }
         Action::Key(chord) if chord.key == DELETE && FILE_WINDOWS.contains(&target.class.as_str()) => {
             confirm(Risk::Deleting, "deletes a file")
@@ -217,11 +239,28 @@ fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
             confirm(Risk::Account, "shuts down the PC")
         }
         Action::Press(..) => target.control.as_deref().map_or(Verdict::Go, |name| judge_name(name, asked)),
-        Action::Open(name) if CONSOLE_APPS.contains(&plain(name).as_str()) => {
-            confirm(Risk::Commands, "opens a console, which can change anything on the PC")
+        Action::Drag(stops) => {
+            let last = stops.last().and_then(|stop| stop.name.as_deref());
+            let names = [target.control.as_deref(), last].into_iter().flatten();
+            let judged = names.map(|name| {
+                if has_any(&plain(name), BINS) { confirm(Risk::Deleting, "deletes something") } else { judge_name(name, asked) }
+            });
+            judged.into_iter().find(|verdict| *verdict != Verdict::Go).unwrap_or(Verdict::Go)
         }
         _ => Verdict::Go,
     }
+}
+
+fn is_console(target: &Target) -> bool {
+    target.runs || CONSOLES.contains(&target.class.as_str()) || has_any(&plain(&target.focus), &["terminal"])
+}
+
+/// A command for the Start menu or the address bar of a folder, such as "cmd /c del x". Only opening a console
+/// runs nothing yet.
+fn starts_a_command(target: &Target) -> bool {
+    let text = plain(&target.text);
+    let words = text.split(' ').filter(|word| *word != "exe").collect::<Vec<_>>();
+    LAUNCHERS.contains(&target.app.to_lowercase().as_str()) && words.len() > 1 && CONSOLE_APPS.contains(&words[0])
 }
 
 fn confirm(risk: Risk, why: &str, asked: &[Risk]) -> Verdict {
@@ -231,10 +270,10 @@ fn confirm(risk: Risk, why: &str, asked: &[Risk]) -> Verdict {
 fn enter(target: &Target, console: bool, asked: &[Risk]) -> Verdict {
     if target.password {
         Verdict::Refuse("that's a password box, so only you type there".into())
-    } else if console || has_any(&plain(&target.focus), &["terminal"]) {
-        confirm(Risk::Commands, "runs a command", asked)
+    } else if console || starts_a_command(target) {
+        confirm(Risk::Commands, RUNS, asked)
     } else if has_any(&plain(&target.focus), MESSAGE_BOXES) {
-        confirm(Risk::Sending, "sends a message", asked)
+        confirm(Risk::Sending, SENDS, asked)
     } else {
         judge_name(&target.focus, asked)
     }
@@ -307,9 +346,7 @@ mod tests {
     /// Win+Shift+R and Win+Alt+R record the screen, and are nothing like Win+R.
     #[test]
     fn recording_the_screen_is_no_command() {
-        for line in ["key win+r", "key win+x"] {
-            assert!(asks(&judge_line(line, &Target::default())), "{line}");
-        }
+        assert!(asks(&judge_line("key win+x", &Target::default())));
         for line in ["key win+shift+r", "key win+alt+r"] {
             assert_eq!(judge_line(line, &Target::default()), Verdict::Go, "{line}");
         }
@@ -394,7 +431,7 @@ mod tests {
     #[test]
     fn the_keyboard_is_no_way_around_the_rules() {
         let anywhere = Target::default();
-        for line in ["key win+r", "key win+x", "key ctrl+enter"] {
+        for line in ["key win+x", "key ctrl+enter"] {
             assert!(asks(&judge_line(line, &anywhere)), "{line}");
         }
         let on_send = Target { focus: "Enviar".into(), ..Target::default() };
@@ -428,7 +465,6 @@ mod tests {
     fn claude_can_ask_for_more_checks_but_not_fewer() {
         assert!(asks(&judge_line("! click 1", &Target { control: Some("Continue".into()), ..Target::default() })));
         assert_eq!(judge_line("! done all set", &Target::default()), Verdict::Go);
-        assert!(asks(&judge_line("open PowerShell", &Target::default())));
         assert_eq!(judge_line("open Notepad", &Target::default()), Verdict::Go);
     }
 
@@ -464,9 +500,40 @@ mod tests {
         assert!(asks(&judge("click 1", &button("Pay and send"), all_but_sending)), "the other reason still counts");
         assert!(asks(&judge("! click 1", &button("Continue"), all_but_sending)));
         assert_eq!(judge("! click 1", &button("Continue"), &ALL[..6]), Verdict::Go);
-        for line in ["! click 1", "key win+r", "open powershell", "key ctrl+enter"] {
+        for line in ["! click 1", "key win+x", "key ctrl+enter"] {
             assert_eq!(judge(line, &button("Buy now"), &[]), Verdict::Go, "{line}");
         }
+    }
+
+    /// Opening the Run box or a console does nothing yet, and there would be no command to show.
+    #[test]
+    fn it_asks_when_a_command_runs() {
+        for line in ["key win+r", "open powershell"] {
+            assert_eq!(judge_line(line, &Target::default()), Verdict::Go, "{line}");
+        }
+        let run_box = Target { runs: true, ..Target::default() };
+        let console = Target { class: "ConsoleWindowClass".into(), ..Target::default() };
+        for target in [&run_box, &console] {
+            for line in ["key enter", "key shift+enter", "key ctrl+j", "key ctrl+v", "key shift+insert", r"type dir\n"] {
+                assert_eq!(judge_line(line, target), Verdict::Confirm(RUNS.into()), "{line}");
+            }
+            assert_eq!(judge_line("type dir", target), Verdict::Go);
+        }
+        assert!(asks(&judge_line("rightclick 5,5", &console)), "that pastes");
+        let start = |text: &str| Target { app: "SearchHost.exe".into(), text: text.into(), ..Target::default() };
+        assert!(asks(&judge_line("key enter", &start("cmd.exe /c del notes.txt"))));
+        for harmless in ["notepad", "powershell", "cmd.exe", "command and conquer"] {
+            assert_eq!(judge_line("key enter", &start(harmless)), Verdict::Go, "{harmless}");
+        }
+    }
+
+    #[test]
+    fn dropping_something_in_the_bin_asks() {
+        assert!(asks(&judge_line("drag 1 \"Notes\" to 9,9 \"Recycle Bin\"", &Target::default())));
+        assert!(asks(&judge_line("drag 1 2", &Target { control: Some("Lixeira".into()), ..Target::default() })));
+        assert_eq!(judge_line("drag 1 \"Trash talk.txt\" to 9,9 \"Pictures\"", &Target::default()), Verdict::Go);
+        let private = Target { off_limits: true, ..Target::default() };
+        assert!(matches!(judge_line("drag 1,1 9,9", &private), Verdict::Refuse(_)));
     }
 
     #[test]

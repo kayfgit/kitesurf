@@ -63,6 +63,7 @@ It's made for Windows 11. Windows 10 should work, but isn't tested.
 | **Be vague** | "change my nickname". If it isn't clear which app or what name, it asks, and you type the answer into the box |
 | **Find something** | "where do I turn off notifications here? circle it" |
 | **Draw** | "make a little house", "a blue door", "without the windows" |
+| **Drag** | "take a screenshot of the first comment", "move that card to Done" |
 | **Change Kitesurf** | "make your box white", "rounder corners", "use Opus 5.6", "change your shortcut to Alt+C", "back to normal" |
 
 Drawings lie on top of your windows, and clicks go through them. To remove one, move the mouse over it and click the X in its corner, or say "clear the screen".
@@ -82,7 +83,7 @@ Click the two sliders in the box, right-click the icon by the clock, or just say
 ### The box
 
 <p align="center">
-  <img src="docs/box.png" width="560" alt="The box waiting, working and asking before it sends something, and then in white, in dark blue with golden text, and with a thick red border">
+  <img src="docs/box.png" width="560" alt="The box waiting, working and asking before it runs a command, with what the command does in plain words, and then in white, in dark blue with golden text, and with a thick red border">
 </p>
 
 Drag it with the mouse, or ask for it to be moved, and it stays there. Its color, text, size, corners, border and transparency can all be changed. Text and buttons turn black by themselves on a light box.
@@ -122,12 +123,15 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `box_seconds` | `8` | How long the box stays after it's done. `0` keeps it open |
 | `box_focus` | `on` | Lets you answer a question without clicking the box first |
 | `keep_ready` | `150` | How long Claude Code stays open after a request, in seconds |
+| `logs`, `logs_pictures` | `on` | Writes down what happens during a request, with the pictures Claude got; see [Logs](#logs) |
+| `logs_size` | `100` | The oldest logs are deleted when all of them need more than this, in MB |
 
 </details>
 
 ## Staying in control
 
 - **It asks first** before it sends, deletes, posts, pays, changes an account or runs commands. You choose which of these, or turn safe mode off to never be asked. Then whatever it misunderstands is sent or deleted right away.
+- **You see what you're allowing.** Before a command runs, Claude says in plain words what it does, such as "This command moves the screenshot from Downloads to your Pictures folder." The command is below that, cut to one line; click it to see all of it. Before a message is sent, you see the message. The description is Claude's own, so check the command itself when it matters.
 - **It steps aside** while you use the mouse or keyboard. You can turn that off too, but then your click or typing can get mixed up with its own. Escape always stops it.
 - **It can't lower its own guard.** Changing a setting so that it asks less, pauses less or sees more programs always needs your yes, even with safe mode off.
 - **Passwords are never read or typed.** Password managers, and the programs you put off limits, are never read or used, whatever the other settings say.
@@ -139,7 +143,13 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 
 When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. A picture shows everything you can see in that window. Your drawings are left out of the pictures, and sent as a short list of what's in them.
 
-Nothing is sent while no request is running, and Kitesurf keeps no history.
+Nothing is sent while no request is running.
+
+### Logs
+
+For every request, Kitesurf writes down what it saw, what Claude answered, what it did, what it asked you and how long everything took, with the pictures Claude got. That makes it easy to find out why something went wrong. Each request has a folder of its own in `%APPDATA%\Kitesurf\logs`; right-click the icon by the clock and pick **Open the logs**.
+
+The logs stay on your PC, but they hold whatever was on the screen and what you typed into the box, so look through one before you give it to someone. You can turn them off, or only the pictures, on the Logs page of the settings.
 
 ## How it works
 
@@ -189,7 +199,7 @@ The last command uses the screen, mouse and keyboard for a few seconds. `cargo r
 
 <br>
 
-`cargo run --release --example bench` tries nine made-up apps that exist only in memory and say nothing about their buttons, so everything depends on pictures. It uses your Claude plan, but not your screen. Three tries each with Haiku 5.5, on a PC with a Core i5-9400F:
+`cargo run --release --example bench` tries eleven made-up apps that exist only in memory and say nothing about their buttons, so everything depends on pictures. It uses your Claude plan, but not your screen. The first nine of them, three tries each with Haiku 5.5, on a PC with a Core i5-9400F:
 
 | | Before watching | With watching |
 | --- | --- | --- |

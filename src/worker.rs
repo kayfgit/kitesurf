@@ -10,13 +10,15 @@ use std::time::Duration;
 use windows::Win32::Foundation::HWND;
 
 use kitesurf::brain::{ClaudeCode, Launch, find_claude};
+use kitesurf::log;
+use kitesurf::note;
 use kitesurf::prompt;
-use kitesurf::runner::{Outcome, Person, Runner};
+use kitesurf::runner::{Check, Outcome, Person, Runner};
 use kitesurf::settings::{self, Settings, Steps};
-use kitesurf::win::Com;
 use kitesurf::win::desk::WinDesk;
 use kitesurf::win::guard::{self, Guard, Pause, STOP};
 use kitesurf::win::save::save;
+use kitesurf::win::{Com, clock};
 
 use crate::ui;
 
@@ -112,7 +114,13 @@ fn work(jobs: &Receiver<Job>) {
                 let settings = Settings::load();
                 keep = Duration::from_secs(settings.keep_ready.into());
                 let ours = ours.map(|window| HWND(window as *mut _));
+                let logs = settings::logs().filter(|_| settings.logs);
+                let logging = logs.as_ref().map(|logs| log::begin(logs, &clock::now(), &request, settings.logs_pictures));
+                note!("Kitesurf", "{}", clock::about());
+                note!("request", "{request}");
+                note!("settings", "{}{}", settings.model, prefixed(&settings.changes()));
                 let outcome = do_request(&talk.say(&request), &settings, ours, &mut running);
+                drop(logging);
                 talk.heard(&outcome);
                 // Stopped or failed in the middle of an answer; the rest of it must not end up in the next one.
                 if !matches!(outcome, Outcome::Done(_) | Outcome::Question(_)) {
@@ -120,11 +128,19 @@ fn work(jobs: &Receiver<Job>) {
                 }
                 BUSY.store(false, SeqCst);
                 ui::finish(outcome);
+                if let Some(logs) = logs {
+                    log::clean(&logs, u64::from(settings.logs_size) * 1024 * 1024);
+                }
             }
             Err(RecvTimeoutError::Timeout) => running = None,
             Ok(Job::Quit) | Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// On lines of their own, if there are any.
+fn prefixed(changes: &str) -> String {
+    if changes.is_empty() { String::new() } else { format!(", and changed from normal:\n{changes}") }
 }
 
 fn do_request(request: &str, settings: &Settings, ours: Option<HWND>, running: &mut Option<Running>) -> Outcome {
@@ -134,6 +150,7 @@ fn do_request(request: &str, settings: &Settings, ours: Option<HWND>, running: &
     if running.as_mut().is_some_and(stale) {
         *running = None;
     }
+    note!("start", "Claude Code {}", if running.is_some() { "was ready" } else { "has to start first" });
     let running = match running {
         Some(running) => running,
         None => match start(&settings.model) {
@@ -154,6 +171,10 @@ fn do_request(request: &str, settings: &Settings, ours: Option<HWND>, running: &
         Runner { brain, desk: &mut desk, person: &mut Box { pause: settings.pause(), window: ours }, stop: &STOP, ask_before }
             .run(request);
     running.messages += running.brain.take_count();
+    note!("used", "in this conversation so far: {}", running.brain.used_so_far());
+    if matches!(outcome, Outcome::Failed(_)) {
+        note!("problem", "Claude Code's own words: {}", running.brain.complaints());
+    }
     outcome
 }
 
@@ -165,12 +186,13 @@ struct Box {
 
 impl Person for Box {
     fn show(&mut self, simply: &str, exactly: &str) {
+        note!("box", "{simply}");
         let every = Settings::load().box_steps == Steps::Every;
         ui::working(if every { exactly } else { simply }.into(), every);
     }
 
-    fn confirm(&mut self, what: &str, why: &str) -> bool {
-        ui::ask(what.into(), why.into());
+    fn confirm(&mut self, check: &Check) -> bool {
+        ui::ask(check.clone());
         let yes = guard::ask();
         ui::working(if yes { "Going on" } else { "Leaving that out" }.into(), true);
         yes

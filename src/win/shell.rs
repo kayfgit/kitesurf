@@ -17,6 +17,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use super::startup;
 use crate::action::Chord;
+use crate::settings;
 
 /// What the rest of Kitesurf does when something here is used.
 pub struct Actions {
@@ -37,6 +38,7 @@ const OPEN: usize = 1;
 const STARTUP: usize = 2;
 const SETTINGS: usize = 3;
 const EXIT: usize = 4;
+const LOGS: usize = 5;
 
 struct Shell {
     actions: Actions,
@@ -165,6 +167,9 @@ fn menu(window: HWND, shell: &Shell) {
         _ = AppendMenuW(menu, MF_STRING, OPEN, &HSTRING::from(format!("Open\t{}", shell.shortcut_name())));
         _ = AppendMenuW(menu, MF_STRING | checked, STARTUP, w!("Start with Windows"));
         _ = AppendMenuW(menu, MF_STRING, SETTINGS, w!("Settings"));
+        if settings::logs().is_some_and(|logs| logs.is_dir()) {
+            _ = AppendMenuW(menu, MF_STRING, LOGS, w!("Open the logs"));
+        }
         _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         _ = AppendMenuW(menu, MF_STRING, EXIT, w!("Exit"));
         let mut at = POINT::default();
@@ -177,6 +182,11 @@ fn menu(window: HWND, shell: &Shell) {
             OPEN => (shell.actions.open)(),
             STARTUP => startup::set(!startup::is_on()),
             SETTINGS => (shell.actions.settings)(),
+            LOGS => {
+                if let Some(logs) = settings::logs() {
+                    _ = std::process::Command::new("explorer.exe").arg(logs).spawn();
+                }
+            }
             EXIT => {
                 tray(window, NIM_DELETE);
                 PostQuitMessage(0);

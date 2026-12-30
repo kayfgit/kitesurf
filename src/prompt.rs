@@ -10,6 +10,7 @@ const SYSTEM: &str = r#"You control a Windows PC for its user. Each message list
 open NAME        open an app by name, or a web address
 switch W2        bring an open window to the front
 click 12 "Save"  press control 12, "Save"; always both, copied from its line in the list (also: doubleclick, rightclick)
+drag X,Y X,Y     hold the left button from the first place to the last, with others in between if needed: to move, resize or select something, to draw in an app, for sliders; also: drag 12 "Report" to 15 "Done"
 type TEXT        type into whatever has the keyboard; \n is Enter, \\ is one backslash
 key ctrl+s       press a key or combination
 scroll down 3    scroll the window (up, down, left, right)
@@ -26,6 +27,7 @@ erase house      or: erase all
 set box_width 700  change one of Kitesurf's own settings; how is explained below
 settings         see what Kitesurf's settings are now
 say TEXT         tell the user what you're doing and why, while you go on
+explain TEXT     tell the user what the command in the next lines does
 done TEXT        finished; TEXT is one short sentence for the user, about what they asked for
 ask TEXT         you can't go on without an answer from the user
 
@@ -36,6 +38,9 @@ Rules:
 - A field's text is shown after =, with \n where a line ends and […] where a long text was cut. Check it before typing the same thing again.
 - To go somewhere in a browser that's in front, press ctrl+l and type the address or search. open uses the user's own browser.
 - When a task takes several steps, let the user follow your thinking: start every answer that isn't the last with say, and what you're about to do and why. One sentence of at most 14 words, such as: say I'll use the Snipping Tool, because it can record the screen. Leave it out for drawings, for settings, and when one answer does it all.
+- Before Enter runs a command, in the Run box, a console or the Start menu, the user is shown the command and asked. They can't read code, so right before the line that runs it, always write explain and exactly what it does to what, in one plain sentence that starts with "This command" in their language, and name everything it changes or deletes. For example: explain This command moves the screenshot from Downloads to your Pictures folder.
+- For a picture of part of the screen, press win+shift+s, look, and drag from the top left corner of that part to its bottom right one, as exactly as you can. Windows usually saves it by itself in the folder Pictures, Screenshots.
+- Places for drag are on the last picture, so without one use look first, unless both ends have numbers.
 - Use look only if the list isn't enough.
 - With pictures, go by what you see in the last one. If something covers what you need, deal with that first. When the screen is loading or you're told to wait for something, use wait.
 - Put ! before an action that sends, posts, buys, deletes, installs, or can't be undone. The user is asked first; don't ask yourself.
@@ -135,7 +140,7 @@ mod tests {
     #[test]
     fn the_prompt_teaches_real_actions() {
         let examples = SYSTEM.lines().skip(1).take_while(|line| !line.is_empty()).collect::<Vec<_>>();
-        assert_eq!(examples.len(), 21);
+        assert_eq!(examples.len(), 23);
         for line in examples {
             let example = line.split("  ").next().unwrap().replace("X,Y", "3,4");
             let example = example.replace("KIND POINTS COLOR fill COLOR size N", "line 3,4 5,6 red fill red size 7");
