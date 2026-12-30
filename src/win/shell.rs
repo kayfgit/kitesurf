@@ -160,6 +160,11 @@ fn tray(window: HWND, what: NOTIFY_ICON_MESSAGE) {
     }
 }
 
+fn exit(window: HWND) {
+    tray(window, NIM_DELETE);
+    unsafe { PostQuitMessage(0) };
+}
+
 fn menu(window: HWND, shell: &Shell) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
@@ -187,10 +192,7 @@ fn menu(window: HWND, shell: &Shell) {
                     _ = std::process::Command::new("explorer.exe").arg(logs).spawn();
                 }
             }
-            EXIT => {
-                tray(window, NIM_DELETE);
-                PostQuitMessage(0);
-            }
+            EXIT => exit(window),
             _ => {}
         }
     }
@@ -201,6 +203,8 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
         match message {
             WM_HOTKEY => (shell.actions.toggle)(),
             WM_OPEN => (shell.actions.open)(),
+            // The installer asks for this before it replaces the exe.
+            WM_CLOSE => exit(window),
             WM_REBIND => {
                 let wanted = WANTED.lock().unwrap_or_else(PoisonError::into_inner).take();
                 let done = wanted.is_some_and(|chord| shell.rebind(window, chord));

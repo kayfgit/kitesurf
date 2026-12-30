@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-30)
 
 **TL;DR**
 
@@ -9,6 +9,7 @@
 
 ### Features
 
+- An installer, in black like the app. It needs no administrator rights, keeps your settings when you update, and cleans up after itself when you uninstall
 - A clean black box with the kite on it, which opens with a shortcut and shows what's happening
 - Says what it's doing in calm words that stay long enough to read, and in longer tasks also why. Showing every single step is a setting
 - The box can be dragged anywhere and stays there
