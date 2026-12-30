@@ -42,8 +42,10 @@
 ## Start
 
 1. Install [Claude Code](https://claude.com/claude-code) and sign in once with `claude auth login`.
-2. Build Kitesurf with `cargo build --release` and start `target\release\kitesurf.exe`. There's no installer yet.
+2. Download **KitesurfSetup** from the [newest release](https://github.com/kayfgit/kitesurf/releases/latest) and run it. It installs for your account only, so it doesn't ask for administrator rights. Windows may say "Windows protected your PC", because the installer isn't signed: click **More info**, then **Run anyway**.
 3. Press **Alt+W** and type.
+
+To update, run the newer installer; your settings stay. To remove Kitesurf with its settings and logs, use **Settings › Apps** in Windows.
 
 It's made for Windows 11. Windows 10 should work, but isn't tested.
 
@@ -191,6 +193,8 @@ cargo test --test desktop --test drawing --test box -- --ignored --test-threads 
 ```
 
 The last command uses the screen, mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal. `cargo run --release --example talk -- "go on my profile and change my nickname" "Kite"` tries requests that leave something open in a made-up chat app, without using your screen; what comes after a question is the answer to it.
+
+`package.cmd` builds the installer into `dist`, and needs [Inno Setup](https://jrsoftware.org/isdl.php) 6.7 or later. On every pull request, GitHub builds it too and then installs, updates and uninstalls Kitesurf with it. For a release, change the version in `Cargo.toml`, write its section in `CHANGELOG.md`, and push a tag such as `v0.1.0`. When everything passes, GitHub publishes the installer with that section as its text.
 
 `python docs/make-pictures.py` makes the pictures on this page.
 
