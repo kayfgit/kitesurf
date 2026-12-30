@@ -13,7 +13,7 @@
 - Reads the window in front as a list of its controls, with a picture only when that isn't enough
 - Clicks, types, scrolls, presses shortcuts, opens apps and web addresses, and switches windows
 - Uses the Claude plan you have, through Claude Code
-- Pauses while you use the mouse or keyboard
+- Pauses while you use the mouse or keyboard; you can choose which of them, and for how long
 - Never reads or types passwords, and stays out of password managers and the programs you list
 - An icon by the clock, with a settings file and starting with Windows
 - Checks every click by name as well as number, so a mixed-up number doesn't press the wrong thing
@@ -23,6 +23,7 @@
 - Leaves minimized windows alone when you start from the desktop, and keeps the box open while your mouse is on it
 - Shows where the mouse goes: it glides to its place and leaves a soft streak that fades
 - Safe mode can be turned off, or limited to what you want to be asked about, such as deleting but not sending
+- The box can be wider, larger or smaller, and drawings can be drawn faster, slower or all at once
 - Settings for nearly everything, explained in the settings file; new ones are added to it after an update
 - Asks when a request isn't clear, lets you type the answer right away, and still knows its question if you take a while
 - Puts text into Windows 11's Notepad in one piece, because it garbles fast typing
