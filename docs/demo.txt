@@ -1,4 +1,5 @@
-# What Claude Sonnet 5.6 answered to four requests in a row, and after how many seconds.
+# What Claude Sonnet 5.6 answered to six requests, and after how many seconds. The last two are from a
+# later conversation than the first four.
 # Recorded with examples/draw.rs and KITESURF_TRACE; make-pictures.py turns it into demo.gif.
 
 > make a little house
@@ -34,3 +35,12 @@
 2.50	draw sun.ray8 line 1006,146 1024,164 orange size 6
 2.68	draw sun.disc circle 960,100 52 orange fill yellow size 5
 2.74	done I added a sun above the house.
+
+> make your box white with rounder corners
+1.12	set box_color white
+1.12	set box_corners +20
+1.16	done My box is now white with rounder corners.
+
+> move your box a little up and to the left
+1.01	set box_place by -60,-60
+1.03	done I moved my box a little up and to the left.
