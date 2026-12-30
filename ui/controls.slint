@@ -1,0 +1,213 @@
+import { Theme } from "theme.slint";
+
+// In each control the TouchArea comes after the FocusScope, and so on top of it: a FocusScope keeps the
+// click that gives it the keyboard to itself.
+
+// Around whatever is reached with the Tab key.
+component Ring inherits Rectangle {
+    in property <bool> shown;
+    border-width: 2px;
+    border-color: Theme.accent;
+    opacity: shown ? 1 : 0;
+}
+
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <length> ring-radius: 9px;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked;
+    property <bool> tabbed;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { root.clicked(); }
+
+    Ring { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: root.ring-radius; shown: focus.has-focus && root.tabbed; }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => { root.tabbed = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { focus.focus(); root.clicked(); } }
+    @children
+}
+
+// A few quiet words that do something.
+export component Link inherits Press {
+    in property <string> text;
+    label: text;
+    width: words.preferred-width;
+    height: words.preferred-height;
+    ring-radius: 5px;
+    words := Text { text: root.text; color: root.hovered ? Theme.text : Theme.dim; font-size: 12.5px; accessible-role: none; }
+}
+
+export component Toggle inherits Press {
+    in property <bool> on;
+    width: 42px;
+    height: 24px;
+    ring-radius: 15px;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: on;
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.on ? (root.hovered ? Theme.accent-hover : Theme.accent) : (root.hovered ? Theme.raised-hover : Theme.raised);
+        border-width: root.on ? 0px : 1px;
+        border-color: Theme.edge;
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            y: (parent.height - self.height) / 2;
+            x: root.on ? parent.width - self.width - 5px : 5px;
+            background: root.on ? Theme.on-accent : Theme.dim;
+            animate x { duration: 120ms; easing: ease-out; }
+        }
+    }
+}
+
+export component Slider inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <float> value;
+    in property <float> least;
+    in property <float> most: 1;
+    in property <float> step: 1;
+    // What a value means, such as "0.2 s".
+    pure callback words(float) -> string;
+    callback changed-to(float);
+    property <bool> tabbed;
+    property <bool> dragging;
+    property <float> dragged;
+    property <float> shown: dragging ? dragged : value;
+    property <length> knob: 16px;
+    property <length> travel: 150px;
+    property <float> part: Math.clamp((shown - least) / (most - least), 0, 1);
+
+    function near(v: float) -> float { Math.clamp(Math.round((v - least) / step) * step + least, least, most) }
+    function go(v: float) { if (near(v) != value) { root.changed-to(near(v)); } }
+
+    width: 252px;
+    height: 26px;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-value: words(shown);
+    accessible-value-minimum: least;
+    accessible-value-maximum: most;
+    accessible-value-step: step;
+    accessible-action-increment => { root.go(root.value + root.step); }
+    accessible-action-decrement => { root.go(root.value - root.step); }
+
+    Text { x: 0; width: 76px; height: 100%; text: root.words(root.shown); color: Theme.text; font-size: 13px; horizontal-alignment: right; vertical-alignment: center; accessible-role: none; }
+    area := Rectangle {
+        x: parent.width - self.width;
+        width: root.travel + root.knob;
+        Ring { x: -5px; width: parent.width + 10px; border-radius: 9px; shown: focus.has-focus && root.tabbed; }
+        Rectangle { x: root.knob / 2; width: root.travel; height: 4px; border-radius: 2px; background: Theme.line; }
+        Rectangle { x: root.knob / 2; width: root.travel * root.part; height: 4px; border-radius: 2px; background: Theme.accent; }
+        Rectangle { x: root.travel * root.part; width: root.knob; height: root.knob; border-radius: self.height / 2; background: touch.has-hover ? Theme.accent-hover : Theme.accent; border-width: 3px; border-color: Theme.back; }
+        focus := FocusScope {
+            enabled: root.enabled;
+            focus-gained(reason) => { root.tabbed = reason == FocusReason.tab-navigation; }
+            key-pressed(event) => {
+                if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.go(root.value - root.step); return accept; }
+                if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.go(root.value + root.step); return accept; }
+                if (event.text == Key.Home) { root.go(root.least); return accept; }
+                if (event.text == Key.End) { root.go(root.most); return accept; }
+                reject
+            }
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            function follow() { root.dragged = root.near(root.least + (self.mouse-x - root.knob / 2) / root.travel * (root.most - root.least)); }
+            // It only counts once it's let go.
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                    focus.focus();
+                    self.follow();
+                    root.dragging = true;
+                } else if (root.dragging && event.kind == PointerEventKind.up) {
+                    root.go(root.dragged);
+                    root.dragging = false;
+                } else if (event.kind == PointerEventKind.cancel) {
+                    root.dragging = false;
+                }
+            }
+            moved => { if (root.dragging) { self.follow(); } }
+        }
+    }
+}
+
+// One of several things that can be chosen.
+export component Chip inherits Press {
+    in property <string> text;
+    in property <bool> on;
+    label: text;
+    accessible-checkable: true;
+    accessible-checked: on;
+    height: 30px;
+    width: words.preferred-width + 26px;
+    Rectangle {
+        border-radius: 7px;
+        background: root.on ? (root.hovered ? Theme.accent-hover : Theme.accent) : (root.hovered ? Theme.raised-hover : Theme.raised);
+        border-width: root.on ? 0px : 1px;
+        border-color: Theme.line;
+    }
+    words := Text { width: 100%; height: 100%; text: root.text; color: root.on ? Theme.on-accent : Theme.text; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+}
+
+export component Swatch inherits Press {
+    in property <color> shade;
+    in property <bool> on;
+    accessible-checkable: true;
+    accessible-checked: on;
+    width: 26px;
+    height: 26px;
+    ring-radius: 16px;
+    Rectangle { border-radius: self.height / 2; border-width: root.on ? 2px : root.hovered ? 1px : 0px; border-color: Theme.accent; }
+    Rectangle { width: 16px; height: 16px; border-radius: 8px; background: root.shade; }
+}
+
+export component Field inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <string> value;
+    // Goes up when the value is saved, also if it's the same as before.
+    in property <int> saved;
+    in property <string> hint;
+    callback typed(string);
+    callback done;
+    changed saved => { input.text = root.value; }
+    height: 32px;
+    border-radius: 7px;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.line;
+    clip: true;
+    input := TextInput {
+        x: 11px;
+        width: parent.width - 22px;
+        height: 100%;
+        text: root.value;
+        single-line: true;
+        enabled: root.enabled;
+        color: Theme.text;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+        font-size: 13px;
+        vertical-alignment: center;
+        accessible-role: text-input;
+        accessible-label: root.label;
+        edited => { root.typed(self.text); }
+        accepted => { root.done(); }
+        changed has-focus => { if (!self.has-focus) { root.done(); } }
+    }
+    if input.text == "": Text { x: 11px; height: 100%; vertical-alignment: center; text: root.hint; color: Theme.dim; font-size: 13px; accessible-role: none; }
+}

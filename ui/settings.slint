@@ -1,0 +1,247 @@
+import { Theme } from "theme.slint";
+import { Press, Link, Toggle, Slider, Chip, Swatch, Field } from "controls.slint";
+
+export enum Control { switch, number, choice, several, color, text, shortcut }
+
+export struct Pick {
+    value: string,
+    label: string,
+    color: color,
+    on: bool,
+}
+
+// One setting. settings.rs says what there is, and settings_window.rs fills these in.
+export struct Item {
+    name: string,
+    title: string,
+    about: string,
+    control: Control,
+    value: string,
+    on: bool,
+    number: float,
+    least: float,
+    most: float,
+    step: float,
+    options: [Pick],
+    // Not what it was at first.
+    changed: bool,
+    // Off if it needs another setting to be on.
+    enabled: bool,
+    problem: string,
+    saved: int,
+}
+
+export component SettingsWindow inherits Window {
+    in property <[string]> pages;
+    in property <int> page;
+    in property <[Item]> items;
+    in property <bool> recording;
+    in property <string> version;
+    out property <length> first-width: 800px;
+    out property <length> first-height: 640px;
+
+    callback turn-to(int);
+    callback change(string, string);
+    // Changes one part of a setting with several.
+    callback flip(string, string);
+    callback typed(string, string);
+    callback done-typing;
+    callback record;
+    callback stop-recording;
+    callback open-file;
+    callback dismiss;
+    pure callback words(string, float) -> string;
+
+    title: "Kitesurf settings";
+    icon: @image-url("../docs/icon.svg");
+    background: Theme.back;
+    default-font-family: Theme.font;
+    default-font-size: 14px;
+    preferred-width: first-width;
+    preferred-height: first-height;
+    // The widest row needs this.
+    min-width: first-width;
+    min-height: 380px;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.dismiss(); return accept; }
+            reject
+        }
+    }
+
+    HorizontalLayout {
+        VerticalLayout {
+            width: 176px;
+            padding: 16px;
+            spacing: 4px;
+            HorizontalLayout {
+                height: 48px;
+                padding-left: 8px;
+                padding-bottom: 14px;
+                spacing: 10px;
+                Image { source: @image-url("../docs/icon.svg"); width: 26px; height: 26px; y: 4px; accessible-role: none; }
+                Text { text: "Kitesurf"; font-size: 16px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+            }
+            for name[i] in root.pages: Press {
+                label: name;
+                height: 34px;
+                clicked => { root.turn-to(i); }
+                accessible-role: tab;
+                accessible-checked: i == root.page;
+                Rectangle {
+                    border-radius: 7px;
+                    background: i == root.page ? Theme.chosen : parent.hovered ? Theme.raised : transparent;
+                    Text { x: 12px; height: 100%; text: name; color: i == root.page ? Theme.text : Theme.dim; font-weight: i == root.page ? 600 : 400; vertical-alignment: center; accessible-role: none; }
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+            VerticalLayout {
+                padding-left: 12px;
+                spacing: 6px;
+                alignment: end;
+                HorizontalLayout { alignment: start; Link { text: "Open the file"; clicked => { root.open-file(); } } }
+                Text { text: root.version; color: Theme.faint; font-size: 12px; }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.line; }
+        area := Flickable {
+            horizontal-stretch: 1;
+            // Dragging is for the sliders; the wheel still works.
+            interactive: false;
+            content-width: self.width;
+            content-height: content.preferred-height;
+            content := VerticalLayout {
+                width: area.width;
+                height: self.preferred-height;
+                padding: 28px;
+                padding-top: 22px;
+                Text { text: root.pages[root.page]; font-size: 22px; font-weight: 600; color: Theme.text; }
+                Rectangle { height: 10px; }
+                for item[i] in root.items: Rectangle {
+                    accessible-role: groupbox;
+                    accessible-label: item.title;
+                    if i > 0: Rectangle { y: 0; height: 1px; background: Theme.line; }
+                    VerticalLayout {
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 24px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                opacity: item.enabled ? 1 : 0.45;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Text { text: item.title; color: Theme.text; font-size: 14.5px; }
+                                    if item.changed && item.enabled: VerticalLayout {
+                                        alignment: center;
+                                        Link { text: "Reset"; label: "Reset " + item.title; clicked => { root.change(item.name, ""); } }
+                                    }
+                                }
+                                Text { text: item.about; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                opacity: item.enabled ? 1 : 0.45;
+                                if item.control == Control.switch: Toggle {
+                                    label: item.title;
+                                    enabled: item.enabled;
+                                    on: item.on;
+                                    clicked => { root.change(item.name, item.on ? "off" : "on"); }
+                                }
+                                if item.control == Control.number: Slider {
+                                    label: item.title;
+                                    enabled: item.enabled;
+                                    value: item.number;
+                                    least: item.least;
+                                    most: item.most;
+                                    step: item.step;
+                                    words(value) => { root.words(item.name, value) }
+                                    changed-to(value) => { root.change(item.name, value); }
+                                }
+                                if item.control == Control.choice: HorizontalLayout {
+                                    spacing: 6px;
+                                    for option in item.options: Chip {
+                                        text: option.label;
+                                        on: option.on;
+                                        enabled: item.enabled;
+                                        clicked => { root.change(item.name, option.value); }
+                                    }
+                                }
+                                if item.control == Control.shortcut: Press {
+                                    label: item.title + ": " + item.value;
+                                    width: 168px;
+                                    height: 32px;
+                                    clicked => { if (root.recording) { root.stop-recording(); } else { root.record(); } }
+                                    Rectangle {
+                                        border-radius: 7px;
+                                        background: parent.hovered ? Theme.raised-hover : Theme.raised;
+                                        border-width: 1px;
+                                        border-color: root.recording ? Theme.accent : Theme.line;
+                                        Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; font-size: 13px; text: root.recording ? "Press the keys" : item.value; color: root.recording ? Theme.dim : Theme.text; accessible-role: none; }
+                                    }
+                                }
+                            }
+                        }
+                        if item.control == Control.several || item.control == Control.color: HorizontalLayout {
+                            alignment: start;
+                            spacing: item.control == Control.color ? 4px : 6px;
+                            opacity: item.enabled ? 1 : 0.45;
+                            for option in item.options: VerticalLayout {
+                                alignment: center;
+                                if item.control == Control.several: Chip {
+                                    text: option.label;
+                                    on: option.on;
+                                    enabled: item.enabled;
+                                    clicked => { root.flip(item.name, option.value); }
+                                }
+                                if item.control == Control.color: Swatch {
+                                    label: option.label;
+                                    shade: option.color;
+                                    on: option.on;
+                                    enabled: item.enabled;
+                                    clicked => { root.change(item.name, option.value); }
+                                }
+                            }
+                            if item.control == Control.color: Rectangle { width: 8px; }
+                            if item.control == Control.color: Field {
+                                width: 120px;
+                                label: item.title;
+                                enabled: item.enabled;
+                                value: item.value;
+                                saved: item.saved;
+                                typed(text) => { root.typed(item.name, text); }
+                                done => { root.done-typing(); }
+                            }
+                        }
+                        if item.control == Control.text: Field {
+                            label: item.title;
+                            enabled: item.enabled;
+                            value: item.value;
+                            saved: item.saved;
+                            hint: "None";
+                            typed(text) => { root.typed(item.name, text); }
+                            done => { root.done-typing(); }
+                        }
+                        if item.problem != "": Text { text: item.problem; color: Theme.red; font-size: 12.5px; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+    }
+    // How far down the page is, if it doesn't fit.
+    if area.content-height > area.height: Rectangle {
+        x: root.width - 6px;
+        y: 2px + -area.content-y / area.content-height * (root.height - 4px);
+        width: 3px;
+        height: area.height / area.content-height * (root.height - 4px);
+        border-radius: 1.5px;
+        background: Theme.edge;
+    }
+    changed page => { area.content-y = 0; }
+}

@@ -3,6 +3,7 @@
 #[cfg(not(windows))]
 compile_error!("Kitesurf only runs on Windows for now.");
 
+mod settings_window;
 mod ui;
 mod worker;
 
@@ -35,22 +36,16 @@ fn main() {
         settings::prepare(&path);
     }
     let Some(hotkey) = Chord::parse(&Settings::load().hotkey) else { return };
-    let actions = Actions { toggle: ui::toggle, open: ui::open, settings: open_settings };
+    let actions = Actions { toggle: ui::toggle, open: ui::open, settings: settings_window::open };
     shell::run(hotkey, actions, |shortcut_works| {
         if !shortcut_works {
             let name = hotkey.name();
             ui::tell(format!(
-                "{name} is used by another app. Pick another shortcut in the settings file, from Kitesurf's icon by the clock."
+                "{name} is used by another app. Pick another shortcut in the settings, from Kitesurf's icon by the clock."
             ));
         } else if !quiet {
             ui::open();
         }
     });
     worker::quit();
-}
-
-fn open_settings() {
-    if let Some(path) = settings::path() {
-        _ = std::process::Command::new("notepad.exe").arg(path).spawn();
-    }
 }
