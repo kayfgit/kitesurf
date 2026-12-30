@@ -13,13 +13,13 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { hotkey: "alt+w".into(), model: "claude-haiku-5-5".into(), off_limits: Vec::new() }
+        Self { hotkey: "alt+w".into(), model: "claude-sonnet-5-6".into(), off_limits: Vec::new() }
     }
 }
 
 const HEADER: &str = "; Kitesurf's settings. They count from the next request on.
 ; hotkey: opens the box, and stops Claude while it's working. Needs Kitesurf closed and opened again
-; model: claude-haiku-5-5 (uses your plan the least) or claude-sonnet-5-6 (smarter)
+; model: claude-sonnet-5-6, claude-opus-5-6 (slower, draws a little nicer) or claude-haiku-5-5 (uses your plan the least, draws worse)
 ; off_limits: programs Claude may never see or use, such as bank.exe, notes.exe
 ";
 
@@ -80,7 +80,7 @@ mod tests {
     fn survives_a_round_trip() {
         let settings = Settings {
             hotkey: "win+shift+k".into(),
-            model: "claude-sonnet-5-6".into(),
+            model: "claude-haiku-5-5".into(),
             off_limits: vec!["bank.exe".into(), "notes.exe".into()],
         };
         assert_eq!(Settings::parse(&settings.to_text()), settings);

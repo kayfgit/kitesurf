@@ -120,7 +120,16 @@ pub fn popups(main: HWND) -> Vec<HWND> {
 /// The window the user would say they're in. Kitesurf's own box doesn't count.
 pub fn front() -> Option<HWND> {
     let front = unsafe { GetForegroundWindow() };
-    if front.is_invalid() || is_ours(front) { open().first().copied() } else { Some(front) }
+    if front.is_invalid() || is_ours(front) { first_on_screen() } else { Some(front) }
+}
+
+/// The frontmost window that isn't minimized. None if only the desktop is there.
+pub fn first_on_screen() -> Option<HWND> {
+    open().into_iter().find(|window| !is_minimized(*window))
+}
+
+pub fn is_minimized(window: HWND) -> bool {
+    unsafe { IsIconic(window) }.as_bool()
 }
 
 pub fn bring_to_front(window: HWND) -> bool {

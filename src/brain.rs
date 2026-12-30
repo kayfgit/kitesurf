@@ -2,10 +2,12 @@
 //! Kitesurf starts it unchanged and never sees the sign-in.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -29,6 +31,52 @@ pub trait Brain {
     fn next(&mut self, wait: Duration) -> Option<Event>;
 }
 
+/// What a conversation used up, as Claude Code counts it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Used {
+    /// Tokens Claude had read before, which cost a fraction of new ones.
+    pub cached: u64,
+    pub new: u64,
+    pub written: u64,
+    /// What it would cost with an API key. On a plan nobody pays this, but it makes models comparable.
+    pub dollars: f64,
+}
+
+impl Used {
+    pub fn tokens(&self) -> u64 {
+        self.cached + self.new + self.written
+    }
+}
+
+impl std::ops::AddAssign for Used {
+    fn add_assign(&mut self, other: Self) {
+        self.cached += other.cached;
+        self.new += other.new;
+        self.written += other.written;
+        self.dollars += other.dollars;
+    }
+}
+
+impl fmt::Display for Used {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [all, cached, new, written] = [self.tokens(), self.cached, self.new, self.written].map(grouped);
+        write!(f, "{all} tokens ({cached} from cache, {new} new, {written} written), ${:.3} at API prices", self.dollars)
+    }
+}
+
+/// 1234567 as 1,234,567.
+pub fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 pub struct ClaudeCode {
     child: Child,
     input: ChildStdin,
@@ -36,6 +84,7 @@ pub struct ClaudeCode {
     /// Whether an answer is still coming.
     answering: bool,
     sent: u32,
+    used: Arc<Mutex<Used>>,
 }
 
 /// How to start Claude Code. Tests put a stand-in here.
@@ -83,6 +132,8 @@ impl ClaudeCode {
             return Err("Claude Code didn't start properly.".into());
         };
         let (send, events) = channel();
+        let used = Arc::new(Mutex::new(Used::default()));
+        let count = used.clone();
         // Read all the time, or Claude Code would stop once its error output is full.
         let complaints = thread::spawn(move || {
             let mut text = String::new();
@@ -91,14 +142,21 @@ impl ClaudeCode {
         });
         thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
-                if read_event(&line).is_some_and(|event| send.send(event).is_err()) {
+                let Some(event) = read_event(&line) else { continue };
+                // Only the line that ends an answer has the count, and it covers the whole conversation.
+                if !matches!(event, Event::Text(_))
+                    && let Some(so_far) = read_used(&line)
+                {
+                    *count.lock().unwrap_or_else(PoisonError::into_inner) = so_far;
+                }
+                if send.send(event).is_err() {
                     return;
                 }
             }
             let said = complaints.join().unwrap_or_default();
             _ = send.send(Event::Failed(explain(said.trim())));
         });
-        Ok(Self { child, input, events, answering: false, sent: 0 })
+        Ok(Self { child, input, events, answering: false, sent: 0, used })
     }
 
     /// Whether it's still running and has finished its last answer, waiting a moment for the end of that.
@@ -115,6 +173,12 @@ impl ClaudeCode {
     /// How many messages were sent since the last time this was asked.
     pub fn take_count(&mut self) -> u32 {
         std::mem::take(&mut self.sent)
+    }
+
+    /// What this conversation used so far, waiting a moment for the end of an answer that's still coming.
+    pub fn used(&mut self) -> Used {
+        self.is_ready();
+        *self.used.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -187,6 +251,20 @@ fn read_event(line: &str) -> Option<Event> {
     }
 }
 
+/// What the conversation used, from the line that ends an answer. Added up over models, in case Claude Code
+/// used another one on the side.
+fn read_used(line: &str) -> Option<Used> {
+    let event: Value = serde_json::from_str(line).ok()?;
+    let mut used = Used { dollars: event["total_cost_usd"].as_f64().unwrap_or_default(), ..Used::default() };
+    for model in event["modelUsage"].as_object()?.values() {
+        let count = |name: &str| model[name].as_u64().unwrap_or_default();
+        used.cached += count("cacheReadInputTokens");
+        used.new += count("inputTokens") + count("cacheCreationInputTokens");
+        used.written += count("outputTokens");
+    }
+    Some(used)
+}
+
 /// Claude Code's own words, unless they're ones a person can't do anything with.
 fn explain(said: &str) -> String {
     let lower = said.to_lowercase();
@@ -249,6 +327,26 @@ mod tests {
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}}"#,
         ] {
             assert_eq!(read_event(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn counts_tokens_of_every_model_used() {
+        let result = r#"{"type":"result","is_error":false,"total_cost_usd":0.25,"modelUsage":{
+            "a":{"inputTokens":2,"cacheCreationInputTokens":1000,"cacheReadInputTokens":2500,"outputTokens":40},
+            "b":{"inputTokens":3,"cacheCreationInputTokens":0,"cacheReadInputTokens":0,"outputTokens":5}}}"#;
+        let used = read_used(result).unwrap();
+        assert_eq!(used, Used { cached: 2500, new: 1005, written: 45, dollars: 0.25 });
+        assert_eq!(used.tokens(), 3550);
+        assert_eq!(used.to_string(), "3,550 tokens (2,500 from cache, 1,005 new, 45 written), $0.250 at API prices");
+        // An older or newer Claude Code that doesn't say.
+        assert_eq!(read_used(r#"{"type":"result","is_error":false}"#), None);
+    }
+
+    #[test]
+    fn long_numbers_are_grouped() {
+        for (number, text) in [(0, "0"), (999, "999"), (1000, "1,000"), (1_234_567, "1,234,567")] {
+            assert_eq!(grouped(number), text);
         }
     }
 

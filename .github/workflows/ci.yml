@@ -34,7 +34,7 @@ jobs:
 
       # On a real window, which nobody minds here.
       - name: Test on the screen
-        run: cargo test --locked --test desktop -- --ignored
+        run: cargo test --locked --test desktop --test drawing -- --ignored
 
   dependencies:
     # Known security problems, licenses and where the code comes from; the rules are in deny.toml.

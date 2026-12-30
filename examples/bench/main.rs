@@ -12,7 +12,7 @@ mod desk;
 
 #[cfg(windows)]
 fn main() {
-    use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, find_claude};
+    use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, Used, find_claude, grouped};
     use kitesurf::runner::{Outcome, Runner};
     use kitesurf::screen::Picture;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -80,39 +80,47 @@ fn main() {
                         _ => "",
                     };
                     let (passed, turns) = (desk.app.passed(answer), brain.0.take_count());
+                    let used = brain.0.used();
                     let said = if trace { brain.1.as_str() } else { "" };
                     println!(
-                        "{name:8} {round}  {}  {seconds:5.1} s  {turns:2} turns  {:2} pictures  {} bad clicks  {outcome:?}{said}",
+                        "{name:8} {round}  {}  {seconds:5.1} s  {turns:2} turns  {:2} pictures  {} bad clicks  {:>7} tokens  {outcome:?}{said}",
                         if passed { "ok  " } else { "FAIL" },
                         desk.pictures,
-                        desk.app.harm()
+                        desk.app.harm(),
+                        grouped(used.tokens())
                     );
-                    results.lock().unwrap().push((*name, passed, seconds, turns, desk.pictures, desk.app.harm()));
+                    results.lock().unwrap().push((*name, passed, seconds, turns, desk.pictures, desk.app.harm(), used));
                 }
             });
         }
     });
 
     let results = results.into_inner().unwrap();
-    println!("\n| App | Passed | Seconds | Turns | Pictures | Bad clicks |\n| --- | --- | --- | --- | --- | --- |");
-    let line = |label: &str, runs: &[&(&str, bool, f64, u32, u32, u32)]| {
+    println!("\n| App | Passed | Seconds | Turns | Pictures | Bad clicks | Tokens | API price |\n{}", "| --- ".repeat(8) + "|");
+    let line = |label: &str, runs: &[&(&str, bool, f64, u32, u32, u32, Used)]| -> Used {
         let count = runs.len().max(1) as f64;
         let mut seconds = runs.iter().map(|run| run.2).collect::<Vec<_>>();
         seconds.sort_by(f64::total_cmp);
+        let mut used = Used::default();
+        runs.iter().for_each(|run| used += run.6);
         println!(
-            "| {label} | {}/{} | {:.1} | {:.1} | {:.1} | {} |",
+            "| {label} | {}/{} | {:.1} | {:.1} | {:.1} | {} | {} | ${:.4} |",
             runs.iter().filter(|run| run.1).count(),
             runs.len(),
             seconds.get(seconds.len() / 2).copied().unwrap_or_default(),
             runs.iter().map(|run| f64::from(run.3)).sum::<f64>() / count,
             runs.iter().map(|run| f64::from(run.4)).sum::<f64>() / count,
             runs.iter().map(|run| run.5).sum::<u32>(),
+            grouped(used.tokens() / runs.len().max(1) as u64),
+            used.dollars / count,
         );
+        used
     };
     for name in &names {
         line(name, &results.iter().filter(|run| run.0 == *name).collect::<Vec<_>>());
     }
-    line("all", &results.iter().collect::<Vec<_>>());
+    let used = line("all", &results.iter().collect::<Vec<_>>());
+    println!("\nTokens and price are for one try. Everything together, with {model}: {used}");
 }
 
 #[cfg(not(windows))]

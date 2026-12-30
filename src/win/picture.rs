@@ -7,8 +7,9 @@ use std::mem::size_of;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
 
+use super::overlay;
 use super::windows_list::bounds;
 use crate::screen::{Picture, Rect};
 use crate::watch::light;
@@ -36,17 +37,18 @@ pub fn light_now(picture: &Picture, ours: Option<HWND>) -> Option<Vec<u8>> {
     without(ours, picture.area, picture.width, picture.height).map(|pixels| light(&pixels))
 }
 
-/// Part of the screen without Kitesurf's own box.
+/// Part of the screen without Kitesurf's own box and drawings.
 fn without(ours: Option<HWND>, area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
-    let in_the_way = ours.filter(|window| !bounds(*window).overlap(area).is_empty());
-    if let Some(window) = in_the_way {
-        unsafe {
-            _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
-            _ = DwmFlush();
-        }
+    let covers = |window: &HWND| unsafe { IsWindowVisible(*window) }.as_bool() && !bounds(*window).overlap(area).is_empty();
+    let in_the_way = ours.into_iter().chain(overlay::windows()).filter(covers).collect::<Vec<_>>();
+    for window in &in_the_way {
+        unsafe { _ = SetWindowDisplayAffinity(*window, WDA_EXCLUDEFROMCAPTURE) };
+    }
+    if !in_the_way.is_empty() {
+        unsafe { _ = DwmFlush() };
     }
     let pixels = pixels(area, width, height);
-    if let Some(window) = in_the_way {
+    for window in in_the_way {
         unsafe { _ = SetWindowDisplayAffinity(window, WDA_NONE) };
     }
     pixels

@@ -157,5 +157,10 @@ fn reads_clicks_types_and_asks() {
     assert_eq!(seen.title, "Pressed plus", "Send must not have been pressed");
     assert_eq!(person.0, ["Click Send"]);
     assert_eq!(outcome, Outcome::Done("Left out: Click Send".into()));
+    // Someone who minimized everything wants to be on the desktop.
+    assert_eq!(windows_list::first_on_screen(), Some(window));
+    unsafe { _ = ShowWindow(window, SW_MINIMIZE) };
+    thread::sleep(Duration::from_millis(500));
+    assert_ne!(windows_list::first_on_screen(), Some(window), "a minimized window isn't what they're in");
     assert!(seen.picture.is_some_and(|picture| picture.jpeg.starts_with(&[0xFF, 0xD8]) && picture.width > 300));
 }

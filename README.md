@@ -8,6 +8,7 @@ Type what you want done, and Claude does it on your Windows PC.
 
 - Press **Alt+W**, type something like "open Notepad and write a shopping list", and press Enter.
 - It works in the apps you already have, by clicking and typing like you would.
+- It can draw and write on the screen itself: ask for "a little house", then "make it a little bigger".
 - **Escape stops it** at once, and it pauses whenever you touch the mouse or keyboard. It asks before it sends, buys or deletes something.
 - It uses your own Claude plan through Claude Code, so there's no API key. It's built to be light on slow PCs.
 
@@ -27,9 +28,15 @@ Type what you want done, and Claude does it on your Windows PC.
 
 Right-click the icon by the clock for the settings file, starting with Windows, and closing Kitesurf. In the settings file you can change the shortcut, choose a smarter model, and list programs Claude may never see.
 
+## Drawing on the screen
+
+Ask for a drawing, for something to be pointed out, or for an answer written on the screen. It appears line by line, on top of your windows, and clicks go through it. Then change it in your own words: bigger, to the left, a blue door, without the windows.
+
+To remove a drawing, move the mouse over it and click the X in its corner, or say "clear the screen".
+
 ## What Claude sees
 
-When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. A picture shows everything you can see in that window. Nothing is sent while no request is running, and Kitesurf keeps no history.
+When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. A picture shows everything you can see in that window. Your drawings are left out of the pictures, and sent as a short list of what's in them. Nothing is sent while no request is running, and Kitesurf keeps no history.
 
 Password boxes are never read or typed in. Password managers, and the programs you list, are never read or used.
 
@@ -43,7 +50,8 @@ The checks before risky actions go by the names of buttons, in English and Portu
 2. `src/brain.rs` sends the list to Claude Code, which runs unchanged and hidden, with its own tools turned off.
 3. Claude answers in short lines such as `click 12 "Save"` (`src/action.rs`). Each runs as soon as its line is complete, after the name has been checked against the list and `src/risk.rs` has checked that it's safe.
 4. `src/watch.rs` keeps an eye on the screen in between, on your PC and without Claude. It compares small pictures to know when a window has finished changing, and looks at the place of a click right before clicking there. If that looks different from the picture Claude saw, Kitesurf doesn't click and shows Claude the new screen.
-5. `src/runner.rs` repeats that until Claude says it's done.
+5. `src/ink.rs` keeps the drawing as named parts, such as `house.door`. To change it, Claude only writes something like `scale house 1.25`, and your PC works out the rest, so nothing else about the drawing changes. If a solid part Claude just drew touches nothing else of its drawing, such as a door below its house, Kitesurf asks Claude about it once before calling it done. `src/win/paint.rs` paints it with what comes with Windows, and `src/win/overlay.rs` shows it in a see-through window only as large as the drawing.
+6. `src/runner.rs` repeats that until Claude says it's done.
 
 Claude Code starts when the box opens and closes after two and a half minutes without use, because it takes much more memory: around 200 MB. Kitesurf itself takes about 2 MB of its own before the box is first opened, and 6 MB after some use (12 and 35 MB with what it shares with Windows), and no processor time while idle.
 
@@ -52,10 +60,10 @@ Claude Code starts when the box opens and closes after two and a half minutes wi
 ```
 cargo build --release
 cargo test
-cargo test --test desktop -- --ignored
+cargo test --test desktop --test drawing -- --ignored
 ```
 
-The last one uses the mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal.
+The last one uses the screen, mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal.
 
 ## Measuring
 
@@ -70,6 +78,21 @@ The last one uses the mouse and keyboard for a few seconds. `cargo run --example
 | Wrong clicks | 10 | 1 |
 
 The one that failed pressed a wrong button out of 40 tiny ones. Watching itself takes about 3% of one processor core, and only while a request is running; looking before a click takes about 16 ms. Claude only gets still pictures and needs about a second for each answer, so fast games are out of reach.
+
+Kitesurf uses Sonnet 5.6 unless the settings file says otherwise. How the models compare, from a few later rounds of the same nine tasks (two with Haiku, four with Sonnet, two with Opus), so only a rough guide:
+
+| | Haiku 5.5 | Sonnet 5.6 | Opus 5.6 |
+| --- | --- | --- | --- |
+| Tasks done right | 17 of 18 | 36 of 36 | 18 of 18 |
+| Typical time | 5.4 to 8.2 s | 5.7 to 7.6 s | 7.1 to 8.7 s |
+| Wrong clicks | 3 | 0 | 0 |
+| Tokens for all nine tasks | 119,000 | 132,000 to 134,000 | 125,000 |
+| The same at API prices | $0.01 | $0.12 to $0.14 | $0.26 |
+| Drawings | basic | good | a little nicer, but often slower |
+
+On a Claude plan nobody pays those prices, but they show roughly how much heavier one model is than another. Both `bench` and `draw` end with the tokens they used, as counted by Claude Code. `KITESURF_MODEL` picks another model for them.
+
+`cargo run --release --example draw -- "make a little house" "make it a little bigger"` lets Claude draw on a made-up screen and saves how it looks after each request in `target/draw`. In one try of each on the same PC, the first line of a simple drawing came after 1 to 3.4 seconds (5.6 for a whole scene), and eight changes in a row to a house were all right, each done in 0.7 to 1.4 seconds. While something moves, it's painted about 60 times a second with 17 to 19% of one processor core; a drawing at rest takes no processor time worth measuring.
 
 ## License
 
