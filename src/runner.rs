@@ -9,6 +9,7 @@ use crate::ink::{self, Change};
 use crate::prompt;
 use crate::risk::{Risk, Target, Verdict, judge};
 use crate::screen::{Observation, Picture};
+use crate::settings::{ALL, Settings, Steps};
 use crate::watch;
 
 /// The PC, as the runner needs it.
@@ -31,12 +32,20 @@ pub trait Desk {
 
 /// The person at the PC.
 pub trait Person {
-    /// Shows what's happening.
-    fn show(&mut self, line: &str);
+    /// Shows what's happening: in a few calm words, and exactly.
+    fn show(&mut self, simply: &str, exactly: &str);
     /// Asks for a yes or no, and waits for it. No if they stopped everything instead.
     fn confirm(&mut self, what: &str, why: &str) -> bool;
     /// If they're using the mouse or keyboard, waits until they've finished. True if they were.
     fn step_aside(&mut self) -> bool;
+    /// How they've set up Kitesurf.
+    fn settings(&self) -> Settings {
+        Settings::default()
+    }
+    /// Changes one of their settings. Err holds what to tell Claude.
+    fn set(&mut self, _name: &str, _value: &str) -> Result<(), String> {
+        Err("there are no settings here".into())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +74,9 @@ pub struct Runner<'a, B, D, P> {
     pub ask_before: &'a [Risk],
 }
 
+/// Not in the file, because Windows keeps it.
+pub const STARTUP: &str = "startup";
+
 /// For an answer in plain words, which the user would never see.
 const SAY_WITH_DONE: &str = "Anything for the user goes on one line after done, and nothing else is said.";
 
@@ -79,12 +91,16 @@ struct Turn {
     did: u32,
     /// Like `did`, for what was drawn on the screen.
     drew: u32,
+    /// Like `did`, for what it did with Kitesurf itself.
+    own: u32,
     /// Part of the drawing didn't work, so it isn't done, whatever Claude says.
     drew_wrong: bool,
     /// The names of what was drawn, until it has been checked. Once for each request is enough: a part may be
     /// apart from the others because the user wants it so.
     drawn: Option<Vec<String>>,
     look: bool,
+    /// What Claude said it's doing. That tells the user more than each of the steps for it.
+    said: Option<String>,
     /// A click wasn't done because its place looks different by now.
     held_back: bool,
     /// Click even where the screen changed.
@@ -105,6 +121,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             seen = self.watch(seen)?;
         }
         let mut message = prompt::request(task, &seen, self.ask_before);
+        if self.person.settings().box_steps == Steps::Simple {
+            message += "The user doesn't want to read along, so never use say.\n";
+        }
         let (mut useless, mut held_back, mut drawn) = (0, 0, Some(Vec::new()));
         for _ in 0..MOST_TURNS {
             if self.stopped() {
@@ -117,13 +136,13 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             if let Some(outcome) = turn.outcome {
                 return Ok(outcome);
             }
-            useless = if turn.did + turn.drew == 0 && !turn.look { useless + 1 } else { 0 };
+            useless = if turn.did + turn.drew + turn.own == 0 && !turn.look { useless + 1 } else { 0 };
             if useless == MOST_USELESS_TURNS {
                 return Ok(Outcome::Failed("Claude got stuck, so Kitesurf stopped.".into()));
             }
             held_back = if turn.held_back { held_back + 1 } else { 0 };
-            // Its own drawing is no reason to wait for the screen.
-            let still = (turn.did == 0 && turn.drew > 0) || self.desk.settle();
+            // Its own drawing and its own box are no reason to wait for the screen.
+            let still = (turn.did == 0 && turn.drew + turn.own > 0) || self.desk.settle();
             seen = self.desk.observe(turn.look || turn.held_back)?;
             if !still && seen.picture.is_some() {
                 seen = self.watch(seen)?;
@@ -173,7 +192,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                     if let Some(line) = lines.finish() {
                         self.take_line(&line, seen, &mut turn);
                     }
-                    if turn.did + turn.drew == 0 && turn.news.is_empty() && !turn.look && turn.outcome.is_none() {
+                    if turn.did + turn.drew + turn.own == 0 && turn.news.is_empty() && !turn.look && turn.outcome.is_none() {
                         turn.news.push("You gave no action. Answer with actions only, or done.".into());
                     }
                     return Ok(turn);
@@ -219,9 +238,19 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                         ));
                     }
                 }
+                Action::Say(text) => {
+                    self.person.show(&text, &text);
+                    turn.said = Some(text);
+                }
                 Action::Ask(text) => turn.outcome = Some(Outcome::Question(text)),
                 Action::Look => turn.look = true,
                 Action::Draw(change) => self.draw(change, line.trim(), seen, turn),
+                Action::Set(name, value) => self.set(&name, &value, step.flagged, line.trim(), turn),
+                Action::Settings => {
+                    // What follows was written without knowing them.
+                    (turn.own, turn.broken) = (turn.own + 1, true);
+                    turn.news.push(format!("Kitesurf's settings are now:\n{}", self.person.settings().describe()));
+                }
                 _ => self.act(&step, line.trim(), seen, turn),
             },
         }
@@ -229,7 +258,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
 
     /// Drawing touches nothing, so it needs no OK and doesn't mind the user's mouse.
     fn draw(&mut self, change: Change, line: &str, seen: &Observation, turn: &mut Turn) {
-        self.person.show(&change.summary());
+        self.person.show(turn.said.as_ref().unwrap_or(&change.simply()), &change.summary());
         if let (Change::Draw(draft), Some(drawn)) = (&change, &mut turn.drawn) {
             drawn.push(draft.name.clone());
         }
@@ -238,6 +267,37 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             Err(problem) => {
                 turn.drew_wrong = true;
                 turn.news.push(format!("\"{line}\" didn't work: {problem}."));
+            }
+        }
+    }
+
+    /// Kitesurf's own settings. Whatever would protect the user less needs their yes, also without safe mode.
+    fn set(&mut self, name: &str, value: &str, flagged: bool, line: &str, turn: &mut Turn) {
+        let now = self.person.settings();
+        let new = match value.strip_prefix("by ").and_then(crate::settings::point) {
+            // Only the box itself knows where it is.
+            Some(_) if name == "box_place" => Ok(value.to_owned()),
+            _ if name == STARTUP => Ok(value.to_lowercase()),
+            _ => now.resolve(name, value),
+        };
+        let done = new.and_then(|new| {
+            let title = ALL.iter().find(|setting| setting.name == name).map_or("Start with Windows", |setting| setting.title);
+            let summary = format!("Change \"{title}\" to {}", if new.is_empty() { "nothing" } else { &new });
+            let less_safe = now.with(name, &new).is_some_and(|then| then.protects_less_than(&now));
+            let why = if less_safe { "protects you less" } else { "is something Claude wants to check with you" };
+            if (less_safe || (flagged && self.ask_before.contains(&Risk::Unsure))) && !self.person.confirm(&summary, why) {
+                turn.outcome =
+                    Some(if self.stopped() { Outcome::Stopped } else { Outcome::Done(format!("Left out: {summary}")) });
+                return Ok(());
+            }
+            self.person.show(turn.said.as_deref().unwrap_or("Changing the settings"), &summary);
+            self.person.set(name, &new)
+        });
+        match done {
+            Ok(()) => turn.own += 1,
+            Err(problem) => {
+                turn.broken = true;
+                turn.news.push(format!("\"{line}\" didn't work: {problem} What followed wasn't done."));
             }
         }
     }
@@ -267,9 +327,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             return hold_back(line, turn);
         }
         let target = self.desk.target(&step.action, seen);
-        let mut summary = summarize(&step.action, seen);
+        let (mut simply, mut summary) = (simplify(&step.action, seen), summarize(&step.action, seen));
         if let (Action::Press(_, Spot::Point(..)), Some(name)) = (&step.action, &step.name) {
-            summary = summary.replace("on the window", &short(name));
+            (simply, summary) = (format!("Clicking {}", short(name)), summary.replace("on the window", &short(name)));
         }
         match judge(&step, &target, self.ask_before) {
             Verdict::Go => {}
@@ -295,7 +355,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             turn.outcome = Some(Outcome::Stopped);
             return;
         }
-        self.person.show(&summary);
+        self.person.show(turn.said.as_ref().unwrap_or(&simply), &summary);
         match self.desk.perform(&step.action, seen) {
             Ok(()) => turn.did += 1,
             Err(problem) => {
@@ -320,6 +380,26 @@ fn hold_back(line: &str, turn: &mut Turn) {
 fn short(text: &str) -> String {
     let line = text.replace(['\n', '\t'], " ");
     if line.chars().count() > 48 { format!("{}…", line.chars().take(47).collect::<String>()) } else { line }
+}
+
+/// What's happening, in a few calm words.
+fn simplify(action: &Action, seen: &Observation) -> String {
+    let summary = summarize(action, seen);
+    let after = |verb: &str| summary.strip_prefix(verb).unwrap_or_default().to_owned();
+    match action {
+        Action::Open(_) => format!("Opening{}", after("Open")),
+        Action::Switch(_) => format!("Switching{}", after("Switch")),
+        Action::Press(..) => {
+            let name = ["Click", "Double-click", "Right-click"].iter().find_map(|verb| summary.strip_prefix(verb));
+            name.filter(|name| *name != " on the window").map_or("Clicking".into(), |name| format!("Clicking{name}"))
+        }
+        Action::Type(_) => "Typing".into(),
+        Action::Key(_) => "Using the keyboard".into(),
+        Action::Scroll(..) => "Scrolling".into(),
+        Action::Wait(_) => "Waiting for the screen".into(),
+        Action::Draw(change) => change.simply(),
+        _ => summary,
+    }
 }
 
 /// An action in words, for the person.
@@ -351,8 +431,10 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
         Action::Scroll(direction, _) => format!("Scroll {}", format!("{direction:?}").to_lowercase()),
         Action::Wait(_) => "Wait for the screen".into(),
         Action::Draw(change) => change.summary(),
+        Action::Set(name, value) => format!("Change {} to {}", name.replace('_', " "), short(value)),
+        Action::Settings => "Look at the settings".into(),
         Action::Look => "Look closer".into(),
-        Action::Done(text) | Action::Ask(text) => text.clone(),
+        Action::Say(text) | Action::Done(text) | Action::Ask(text) => text.clone(),
     }
 }
 
@@ -469,14 +551,30 @@ mod tests {
     #[derive(Default)]
     struct FakePerson {
         shown: Vec<String>,
+        simply: Vec<String>,
+        settings: Settings,
+        set: Vec<String>,
         asked: Vec<String>,
         says_yes: bool,
         busy: VecDeque<bool>,
     }
 
     impl Person for FakePerson {
-        fn show(&mut self, line: &str) {
-            self.shown.push(line.into());
+        fn show(&mut self, simply: &str, exactly: &str) {
+            self.simply.push(simply.into());
+            self.shown.push(exactly.into());
+        }
+
+        fn settings(&self) -> Settings {
+            self.settings.clone()
+        }
+
+        fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+            if name == "hotkey" && value == "alt+x" {
+                return Err("another app uses it.".into());
+            }
+            self.set.push(format!("{name}={value}"));
+            Ok(())
         }
 
         fn confirm(&mut self, what: &str, _: &str) -> bool {
@@ -504,6 +602,7 @@ mod tests {
         assert_eq!(run(&mut brain, &mut desk, &mut person), Outcome::Done("Saved".into()));
         assert_eq!(desk.done, [click(1), Action::Type("hi".into())]);
         assert_eq!(person.shown, ["Click Save", "Type \"hi\""]);
+        assert_eq!(person.simply, ["Clicking Save", "Typing"]);
         assert!(person.asked.is_empty());
         assert!(brain.sent[0].0.starts_with("The user's request: test"));
         assert_eq!(brain.sent.len(), 2);
@@ -665,6 +764,75 @@ mod tests {
     }
 
     #[test]
+    fn changes_its_own_settings() {
+        let mut person = FakePerson::default();
+        let mut brain =
+            Script::new(&["set box_color White\nset box_width +40\nset box_place by -60,-40\nset startup on\ndone There"]);
+        assert_eq!(run(&mut brain, &mut FakeDesk::default(), &mut person), Outcome::Done("There".into()));
+        assert_eq!(person.set, ["box_color=white", "box_width=600", "box_place=by -60,-40", "startup=on"]);
+        assert!(person.asked.is_empty());
+    }
+
+    #[test]
+    fn a_setting_that_does_not_work_is_not_done() {
+        for (wrong, why) in
+            [("set hotkey alt+x", "another app"), ("set model gpt", "claude-opus-5-6"), ("set nothing 1", "hotkey")]
+        {
+            let line: &'static str = Box::leak(format!("{wrong}\ndone There").into_boxed_str());
+            let (mut brain, mut person) = (Script::new(&[line, "done It's taken"]), FakePerson::default());
+            assert_eq!(run(&mut brain, &mut FakeDesk::default(), &mut person), Outcome::Done("It's taken".into()));
+            assert!(brain.sent[1].0.contains(wrong) && brain.sent[1].0.contains(why), "{}", brain.sent[1].0);
+            assert!(person.set.is_empty());
+        }
+    }
+
+    #[test]
+    fn what_claude_says_stays_until_the_next_answer() {
+        let mut person = FakePerson::default();
+        let mut brain = Script::new(&["say Saving it first\nclick 1\ntype hi", "click 1", "done"]);
+        run(&mut brain, &mut FakeDesk::default(), &mut person);
+        assert_eq!(person.simply, ["Saving it first", "Saving it first", "Saving it first", "Clicking Save"]);
+        assert_eq!(person.shown[1..], ["Click Save", "Type \"hi\"", "Click Save"]);
+        assert!(!brain.sent[0].0.contains("never use say"));
+
+        let settings = Settings { box_steps: Steps::Simple, ..Settings::default() };
+        let (mut brain, mut person) = (Script::new(&["done"]), FakePerson { settings, ..FakePerson::default() });
+        run(&mut brain, &mut FakeDesk::default(), &mut person);
+        assert!(brain.sent[0].0.contains("never use say"));
+    }
+
+    /// Talking isn't doing anything.
+    #[test]
+    fn only_talking_is_getting_stuck() {
+        let mut brain = Script::new(&["say Hm", "say Hm", "say Hm", "say Hm", "done"]);
+        let outcome = run(&mut brain, &mut FakeDesk::default(), &mut FakePerson::default());
+        assert!(matches!(outcome, Outcome::Failed(reason) if reason.contains("stuck")));
+    }
+
+    /// Something written on the screen could make Claude try it.
+    #[test]
+    fn being_less_safe_always_needs_a_yes() {
+        for (safe_mode, says_yes) in [(true, false), (true, true), (false, false)] {
+            let settings = Settings { safe_mode, off_limits: vec!["bank.exe".into()], ..Settings::default() };
+            let mut person = FakePerson { says_yes, settings, ..FakePerson::default() };
+            let mut brain = Script::new(&["set off_limits other.exe\ndone There"]);
+            let (stop, asks) = (AtomicBool::new(false), person.settings.clone());
+            let mut desk = FakeDesk::default();
+            Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &stop, ask_before: asks.asks() }.run("test");
+            assert_eq!(person.asked, ["Change \"Off limits\" to other.exe"]);
+            assert_eq!(person.set.len(), usize::from(says_yes));
+        }
+    }
+
+    #[test]
+    fn claude_can_look_at_the_settings() {
+        let mut brain = Script::new(&["settings\ndone Alt+Z", "done Alt+W"]);
+        let outcome = run(&mut brain, &mut FakeDesk::default(), &mut FakePerson::default());
+        assert_eq!(outcome, Outcome::Done("Alt+W".into()), "what it guessed before seeing them doesn't count");
+        assert!(brain.sent[1].0.contains("\nhotkey = alt+w "), "{}", brain.sent[1].0);
+    }
+
+    #[test]
     fn plain_words_before_a_drawing_do_not_matter() {
         let mut desk = FakeDesk::default();
         let mut brain = Script::new(&["Draw is what I'll do.\ndraw sun circle 5,5 3\ndone There"]);
@@ -701,7 +869,7 @@ mod tests {
     fn stopping_stops_before_the_next_action() {
         struct StopsAfterOne<'a>(&'a AtomicBool);
         impl Person for StopsAfterOne<'_> {
-            fn show(&mut self, _: &str) {
+            fn show(&mut self, _: &str, _: &str) {
                 self.0.store(true, Ordering::SeqCst);
             }
             fn confirm(&mut self, _: &str, _: &str) -> bool {

@@ -12,10 +12,11 @@ use windows::Win32::Foundation::HWND;
 use kitesurf::brain::{ClaudeCode, Launch, find_claude};
 use kitesurf::prompt;
 use kitesurf::runner::{Outcome, Person, Runner};
-use kitesurf::settings::Settings;
+use kitesurf::settings::{self, Settings, Steps};
 use kitesurf::win::Com;
 use kitesurf::win::desk::WinDesk;
 use kitesurf::win::guard::{self, Guard, Pause, STOP};
+use kitesurf::win::save::save;
 
 use crate::ui;
 
@@ -84,7 +85,7 @@ struct Running {
 }
 
 fn start(model: &str) -> Result<Running, String> {
-    let launch = Launch { program: find_claude(), model: model.into(), system: prompt::SYSTEM.into() };
+    let launch = Launch { program: find_claude(), model: model.into(), system: prompt::system() };
     Ok(Running { brain: ClaudeCode::start(&launch)?, model: model.into(), messages: 0 })
 }
 
@@ -150,7 +151,8 @@ fn do_request(request: &str, settings: &Settings, ours: Option<HWND>, running: &
     };
     let (brain, ask_before) = (&mut running.brain, settings.asks());
     let outcome =
-        Runner { brain, desk: &mut desk, person: &mut Box { pause: settings.pause() }, stop: &STOP, ask_before }.run(request);
+        Runner { brain, desk: &mut desk, person: &mut Box { pause: settings.pause(), window: ours }, stop: &STOP, ask_before }
+            .run(request);
     running.messages += running.brain.take_count();
     outcome
 }
@@ -158,21 +160,35 @@ fn do_request(request: &str, settings: &Settings, ours: Option<HWND>, running: &
 /// The user, through the box.
 struct Box {
     pause: Pause,
+    window: Option<HWND>,
 }
 
 impl Person for Box {
-    fn show(&mut self, line: &str) {
-        ui::working(line.into());
+    fn show(&mut self, simply: &str, exactly: &str) {
+        let every = Settings::load().box_steps == Steps::Every;
+        ui::working(if every { exactly } else { simply }.into(), every);
     }
 
     fn confirm(&mut self, what: &str, why: &str) -> bool {
         ui::ask(what.into(), why.into());
         let yes = guard::ask();
-        ui::working(if yes { what.into() } else { "Leaving that out".into() });
+        ui::working(if yes { "Going on" } else { "Leaving that out" }.into(), true);
         yes
     }
 
     fn step_aside(&mut self) -> bool {
-        guard::step_aside(self.pause, || ui::working("Paused while you use the PC".into()))
+        guard::step_aside(self.pause, || ui::working("Paused while you use the PC".into(), true))
+    }
+
+    fn settings(&self) -> Settings {
+        Settings::load()
+    }
+
+    fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+        let moved = value.strip_prefix("by ").and_then(settings::point).filter(|_| name == "box_place");
+        let place = moved.and_then(|by| self.window.and_then(|window| ui::moved(window, by)));
+        save(name, place.as_deref().unwrap_or(value))?;
+        ui::refresh();
+        Ok(())
     }
 }

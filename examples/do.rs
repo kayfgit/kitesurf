@@ -26,7 +26,7 @@ fn main() {
 
     struct Terminal(Instant, guard::Pause);
     impl Person for Terminal {
-        fn show(&mut self, line: &str) {
+        fn show(&mut self, _: &str, line: &str) {
             println!("{:6.2} s  {line}", self.0.elapsed().as_secs_f64());
         }
         fn confirm(&mut self, what: &str, why: &str) -> bool {
@@ -103,7 +103,7 @@ fn main() {
         return;
     }
     let model = std::env::var("KITESURF_MODEL").unwrap_or_else(|_| kitesurf::settings::Settings::default().model);
-    let launch = Launch { program: find_claude(), model, system: kitesurf::prompt::SYSTEM.into() };
+    let launch = Launch { program: find_claude(), model, system: kitesurf::prompt::system() };
     let claude = ClaudeCode::start(&launch).expect("Claude Code starts");
     let mut brain = Traced(claude, std::env::var_os("KITESURF_TRACE").is_some());
     // In the app it starts when the box opens, so it's ready by the time a request is typed.

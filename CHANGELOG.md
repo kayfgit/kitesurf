@@ -9,7 +9,11 @@
 
 ### Features
 
-- A black box that opens with a shortcut and shows what's happening
+- A clean black box with the kite on it, which opens with a shortcut and shows what's happening
+- Says what it's doing in calm words that stay long enough to read, and in longer tasks also why. Showing every single step is a setting
+- The box can be dragged anywhere and stays there
+- The box can have any color, border, roundness, height and transparency. The text turns black by itself on a light box
+- Changes itself when asked: "make your box white", "move it up a little", "use Opus 5.6", "change your shortcut to Alt+C". Whatever would make it ask or pause less always needs a yes first
 - Reads the window in front as a list of its controls, with a picture only when that isn't enough
 - Clicks, types, scrolls, presses shortcuts, opens apps and web addresses, and switches windows
 - Uses the Claude plan you have, through Claude Code
@@ -28,3 +32,4 @@
 - Asks when a request isn't clear, lets you type the answer right away, and still knows its question if you take a while
 - Puts text into Windows 11's Notepad in one piece, because it garbles fast typing
 - The benchmark and the drawing try-out show how many tokens they used and what that would cost with an API key
+- The shortcuts that record the screen, such as Win+Shift+R, no longer ask as if they ran commands

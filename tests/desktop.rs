@@ -90,7 +90,7 @@ fn show_window() {
 struct SaysNo(Vec<String>);
 
 impl Person for SaysNo {
-    fn show(&mut self, _: &str) {}
+    fn show(&mut self, _: &str, _: &str) {}
     fn confirm(&mut self, what: &str, _: &str) -> bool {
         self.0.push(what.into());
         false

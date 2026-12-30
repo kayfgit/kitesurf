@@ -4,18 +4,25 @@
 
 #[cfg(windows)]
 slint::include_modules!();
+#[cfg(windows)]
+#[path = "../src/ui/look.rs"]
+mod look;
 
 #[cfg(windows)]
 fn main() {
     use std::io::Write;
     use std::rc::Rc;
+    use std::time::{Duration, Instant};
 
-    use kitesurf::ink::{Change, Stage, parse};
+    use kitesurf::action::{Action, parse_line};
+    use kitesurf::ink::{Change, Stage};
     use kitesurf::screen::Rect;
+    use kitesurf::settings::{Settings, point};
+    use kitesurf::steady::Steady;
     use kitesurf::win::paint::paint;
-    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType};
     use slint::platform::{Platform, WindowAdapter, WindowEvent};
-    use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel, SharedPixelBuffer};
+    use slint::{ComponentHandle, PhysicalSize, PlatformError};
 
     const WIDE: usize = 1920;
     /// More than a screen, so that the box is below the drawing.
@@ -48,44 +55,54 @@ fn main() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(NoScreen(window.clone()))).expect("the only one");
     let view = KitesurfBox::new().expect("the box");
-    view.set_hotkey("Alt+W".into());
     view.show().expect("nothing to go wrong");
     window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
 
     let mut stage = Stage::new(SPACE);
+    let mut settings = Settings::default();
+    let mut steady = Steady::default();
+    let began = Instant::now();
     let mut out = std::io::stdout().lock();
     let mut now = 0.0;
-    let mut frame = |stage: &mut Stage, now: f64| {
+    // Where the middle of the box's lower edge is.
+    let mut place = (WIDE as i32 / 2, TALL as i32 - 40);
+    // One picture, FRAME after the one before.
+    let mut frame = |stage: &mut Stage, steady: &mut Steady, settings: &Settings, place: (i32, i32), now: &mut f64| {
+        if let Some(line) = steady.take(began + Duration::from_secs_f64(*now)) {
+            view.set_status(line.into());
+        }
+        look::dress(&view, settings);
+        view.set_box_width(settings.box_width as f32);
         let mut drawn = vec![0u8; WIDE * TALL * 4];
-        paint(&stage.marks(now), SPACE, &mut drawn[..WIDE * 1080 * 4]);
+        paint(&stage.marks(*now), SPACE, &mut drawn[..WIDE * 1080 * 4]);
         let mut pixels: Vec<[f32; 3]> = drawn
             .as_chunks::<4>()
             .0
             .iter()
             .map(|[b, g, r, solid]| [r, g, b].map(|part| f32::from(*part) + BACK * (1.0 - f32::from(*solid) / 255.0)))
             .collect();
-        let area = PhysicalSize::new(1120, (view.get_content_height() * 2.0).round() as u32);
-        window.set_size(area);
-        slint::platform::update_timers_and_animations();
-        let mut picture = SharedPixelBuffer::<Rgb8Pixel>::new(area.width, area.height);
-        window.request_redraw();
-        window.draw_if_needed(|renderer| _ = renderer.render(picture.make_mut_slice(), area.width as usize));
-        // The rounded corners and the thin line around it come from Windows.
-        let (left, top, round) = ((WIDE - area.width as usize) / 2, TALL - 40 - area.height as usize, 16.0);
-        for (at, pixel) in picture.as_slice().iter().enumerate() {
+        let mut picture = Vec::new();
+        let mut area = PhysicalSize::default();
+        // Twice, because the height is only known after what's in it was drawn.
+        for _ in 0..2 {
+            area = PhysicalSize::new(settings.box_width * 2, (view.get_content_height() * 2.0).round() as u32);
+            window.set_size(area);
+            slint::platform::update_timers_and_animations();
+            picture = vec![PremultipliedRgbaColor::default(); (area.width * area.height) as usize];
+            window.request_redraw();
+            window.draw_if_needed(|renderer| _ = renderer.render(&mut picture, area.width as usize));
+        }
+        let (left, top) = (place.0 as usize - area.width as usize / 2, place.1 as usize - area.height as usize);
+        for (at, pixel) in picture.iter().enumerate() {
             let (x, y) = (at % area.width as usize, at / area.width as usize);
-            let beyond = |at: usize, size: u32| {
-                let half = size as f32 / 2.0;
-                ((at as f32 + 0.5 - half).abs() - half + round).max(0.0)
-            };
-            let inside = round - beyond(x, area.width).hypot(beyond(y, area.height));
             let to = &mut pixels[(top + y) * WIDE + left + x];
-            let own = if inside < 2.0 { [51.0; 3] } else { [pixel.r, pixel.g, pixel.b].map(f32::from) };
-            let solid = (inside + 0.5).clamp(0.0, 1.0);
-            *to = [0, 1, 2].map(|i| own[i] * solid + to[i] * (1.0 - solid));
+            let see_through = 1.0 - f32::from(pixel.alpha) / 255.0;
+            let own = [pixel.red, pixel.green, pixel.blue].map(f32::from);
+            *to = [0, 1, 2].map(|i| own[i] + to[i] * see_through);
         }
         let bytes: Vec<u8> = pixels.iter().flatten().map(|part| part.min(255.0) as u8).collect();
         out.write_all(&bytes).expect("someone reads the frames");
+        *now += FRAME;
     };
 
     for (request, answer) in requests {
@@ -97,41 +114,49 @@ fn main() {
             }
             let until = now + if end == request.len() { BEFORE } else { LETTER };
             while now < until {
-                frame(&mut stage, now);
-                now += FRAME;
+                frame(&mut stage, &mut steady, &settings, place, &mut now);
             }
         }
         let asked = now;
-        view.set_request(request.into());
         view.set_typed("".into());
-        view.set_status("Reading the screen".into());
         view.set_mode(Mode::Working);
+        steady = Steady::default();
+        steady.say("Thinking");
         for (at, said) in answer {
             while now < asked + at {
-                frame(&mut stage, now);
-                now += FRAME;
+                frame(&mut stage, &mut steady, &settings, place, &mut now);
             }
-            let (verb, rest) = said.split_once(' ').expect("a verb and more");
-            if verb == "done" {
-                view.set_status(rest.into());
-                view.set_mode(Mode::Finished);
-                view.invoke_focus_input();
-                continue;
-            }
-            let change = parse(verb, rest).expect("something to draw");
-            view.set_status(change.summary().into());
-            match change {
-                Change::Draw(draft) => {
-                    let shape = stage.place(&draft, |_, _| None, |_, _| Err("no controls".into())).expect("a place");
-                    stage.draw(shape, now);
+            match parse_line(said).expect("something").expect("an action").action {
+                Action::Done(text) => {
+                    steady = Steady::default();
+                    view.set_status(text.into());
+                    view.set_mode(Mode::Finished);
+                    view.invoke_focus_input();
                 }
-                change => stage.apply(&change, now).expect("it's there"),
+                Action::Set(name, value) => {
+                    if let Some((x, y)) = value.strip_prefix("by ").and_then(point) {
+                        place = (place.0 + x, place.1 + y);
+                    } else {
+                        let value = settings.resolve(&name, &value).expect("a setting");
+                        settings = settings.with(&name, &value).expect("a setting");
+                    }
+                }
+                Action::Draw(change) => {
+                    steady.say(&change.simply());
+                    match change {
+                        Change::Draw(draft) => {
+                            let shape = stage.place(&draft, |_, _| None, |_, _| Err("no controls".into())).expect("a place");
+                            stage.draw(shape, now);
+                        }
+                        change => stage.apply(&change, now).expect("it's there"),
+                    }
+                }
+                other => panic!("nothing to show for {other:?}"),
             }
         }
         let until = now + AFTER;
         while now < until {
-            frame(&mut stage, now);
-            now += FRAME;
+            frame(&mut stage, &mut steady, &settings, place, &mut now);
         }
     }
 }

@@ -16,15 +16,15 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForeground
 use kitesurf::action::Chord;
 use kitesurf::ink;
 use kitesurf::risk;
+use kitesurf::runner::STARTUP;
 use kitesurf::settings::{self, ALL, Kind, PAGES, Page, Setting, Settings};
 use kitesurf::win::keys::Recorder;
-use kitesurf::win::{shell, startup, windows_list};
+use kitesurf::win::save::save;
+use kitesurf::win::{startup, windows_list};
 
 use crate::ui::{self, Control, Item, Pick, SettingsWindow};
 
-/// Not in the file, because Windows keeps it.
-const STARTUP: &str = "startup";
-const COLORS: [&str; 9] = ["white", "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink"];
+const COLORS: [&str; 10] = ["black", "white", "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink"];
 
 struct Open {
     view: SettingsWindow,
@@ -85,7 +85,7 @@ fn create() -> Result<(), slint::PlatformError> {
         close();
         CloseRequestResponse::KeepWindowShown // Until it's closed right after this.
     });
-    let (area, scale) = ui::monitor();
+    let (area, scale) = ui::monitor(None);
     let size = ((view.get_first_width() * scale) as i32, (view.get_first_height() * scale) as i32);
     let (left, top) = ui::corner(settings::Place::Middle, area, size, 0);
     view.window().set_position(PhysicalPosition::new(left, top));
@@ -168,22 +168,9 @@ impl Open {
 
     /// Nothing at all brings back what it was at first, where nothing isn't a value of its own.
     fn save(&self, name: &str, value: &str) {
-        let result = if name == STARTUP {
-            startup::set(value == "on");
-            Ok(())
-        } else {
-            settings::path().ok_or_else(|| "Windows didn't say where settings go.".into()).and_then(|path| {
-                let normal = Settings::default().get(name);
-                let value = if value.trim().is_empty() { &normal } else { value };
-                if name == "hotkey"
-                    && let Some(chord) = Chord::parse(value)
-                    && !shell::rebind(chord)
-                {
-                    return Err(format!("Another app uses {}.", chord.name()));
-                }
-                settings::change(&path, name, value)
-            })
-        };
+        let normal = Settings::default().get(name);
+        let result = save(name, if value.trim().is_empty() { &normal } else { value });
+        ui::refresh();
         let (saved, problem) = (result.is_ok(), result.err().unwrap_or_default());
         let fresh = list(self.page.get(), &Settings::load());
         update(&self.items, fresh, name, saved, &problem);
@@ -276,7 +263,7 @@ fn item(setting: &Setting, now: &Settings) -> Item {
             let mut options: Vec<_> = values.iter().map(|(name, label)| option(name, label, *name == value)).collect();
             // The file can say more, such as another model.
             if options.iter().all(|option| !option.on) {
-                options.push(option(&value, "Other", true));
+                options.push(option(&value, if setting.name == "box_place" { "Yours" } else { "Other" }, true));
             }
             options
         }
@@ -285,7 +272,7 @@ fn item(setting: &Setting, now: &Settings) -> Item {
             let label = |name: &str| name[..1].to_uppercase() + &name[1..];
             risk::ALL.map(|risk| option(risk.name(), &label(risk.name()), now.ask_before.contains(&risk))).into()
         }
-        Kind::Color => {
+        Kind::Color | Kind::AutoColor => {
             item.control = Control::Color;
             let swatch = |name: &&str| {
                 let [r, g, b, _] = ink::color(name).unwrap_or([1.0; 4]);
@@ -383,7 +370,7 @@ mod tests {
             view.set_page(page as i32);
             items.set_vec(list(page, &normal));
             let picture = screen.picture(width, height);
-            assert!(picture.as_slice().iter().filter(|pixel| pixel.r > 200).count() > 500, "{name}");
+            assert!(picture.pixels.iter().filter(|pixel| pixel.red > 200).count() > 500, "{name}");
             save(&picture, &format!("settings-{}", name.to_lowercase()));
         }
 

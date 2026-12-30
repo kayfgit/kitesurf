@@ -112,7 +112,7 @@ impl Desk for FakeDesk {
 pub struct Agrees;
 
 impl Person for Agrees {
-    fn show(&mut self, _: &str) {}
+    fn show(&mut self, _: &str, _: &str) {}
     fn confirm(&mut self, _: &str, _: &str) -> bool {
         true
     }

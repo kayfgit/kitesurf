@@ -1,20 +1,22 @@
 //! The box. It has a thread of its own, started the first time it opens, and the window only exists while
 //! it's on the screen.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::SeqCst;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
 use slint::{ComponentHandle, PhysicalPosition, Timer};
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -22,15 +24,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, WS_EX_NOACTIVATE,
 };
 
-use kitesurf::action::Chord;
 use kitesurf::runner::Outcome;
 use kitesurf::settings::{Place, Settings};
+use kitesurf::steady::Steady;
 use kitesurf::win::guard::{self, STOP};
+use kitesurf::win::save::save;
 use kitesurf::win::windows_list;
 
 use crate::{settings_window, worker};
 
 slint::include_modules!();
+
+mod look;
+use look::dress;
 
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
@@ -39,11 +45,12 @@ struct Open {
     /// The window the user was in, which gets the keyboard back.
     before: Option<HWND>,
     closing: Timer,
-    place: Place,
-    /// How wide it should be, if there's room.
-    width: f32,
-    /// 1 is the normal size.
-    size: f32,
+    settings: RefCell<Settings>,
+    /// While it's dragged: where the mouse and the box were at the start.
+    held: Cell<Option<(POINT, RECT)>>,
+    steady: RefCell<Steady>,
+    /// Until the next line may be shown.
+    pacing: Timer,
 }
 
 thread_local! {
@@ -76,15 +83,38 @@ pub fn tell(problem: String) {
     in_ui(move || show(Some(problem)));
 }
 
-pub fn working(status: String) {
+/// Says what's happening. Unless it has to be seen `at_once`, no line goes by too fast to be read.
+pub fn working(status: String, at_once: bool) {
     with(move |open| {
-        open.view.set_status(status.into());
         open.view.set_mode(Mode::Working);
+        if at_once {
+            open.steady.take();
+        }
+        open.steady.borrow_mut().say(&status);
+        open.show_status();
     });
+}
+
+/// After a setting has changed, so that an open box shows it.
+pub fn refresh() {
+    with(|open| {
+        open.settings.replace(Settings::load());
+        open.dress();
+        open.place();
+    });
+}
+
+/// The place setting for the box after moving it by this much.
+pub fn moved(window: HWND, (x, y): (i32, i32)) -> Option<String> {
+    let mut now = RECT::default();
+    unsafe { GetWindowRect(window, &mut now) }.ok()?;
+    let there = RECT { left: now.left + x, right: now.right + x, top: now.top + y, bottom: now.bottom + y };
+    Some(spot(there))
 }
 
 pub fn ask(what: String, why: String) {
     with(move |open| {
+        open.forget_status();
         open.view.set_status(format!("{what}?").into());
         open.view.set_reason(format!("It {why}.").into());
         open.view.set_mode(Mode::Asking);
@@ -101,7 +131,9 @@ pub fn finish(outcome: Outcome) {
             Outcome::Stopped => ("Stopped".into(), Mode::Finished, true),
             Outcome::Failed(reason) => (reason, Mode::Failed, false),
         };
+        open.forget_status();
         open.view.set_status(text.into());
+        open.view.set_has_question(asks);
         open.view.set_mode(mode);
         // Clicking the box may give it the keyboard again.
         open.take_keyboard(true);
@@ -142,7 +174,7 @@ pub fn in_ui(action: impl FnOnce() + Send + 'static) {
             let selected = slint::BackendSelector::new()
                 .backend_name("winit".into())
                 .renderer_name("software".into())
-                .with_winit_window_attributes_hook(|window| window.with_skip_taskbar(true).with_undecorated_shadow(true))
+                .with_winit_window_attributes_hook(|window| window.with_skip_taskbar(true))
                 .select();
             _ = ready.send(selected.is_ok());
             _ = slint::run_event_loop_until_quit();
@@ -195,19 +227,17 @@ fn bring_to_front(open: Rc<Open>, tries: u32) {
 }
 
 fn create(before: Option<HWND>) -> Result<Rc<Open>, slint::PlatformError> {
-    let settings = Settings::load();
-    let size = settings.box_size as f32 / 100.0;
     let open = Rc::new(Open {
         view: KitesurfBox::new()?,
         before,
         closing: Timer::default(),
-        place: settings.box_place,
-        width: settings.box_width as f32 * size,
-        size,
+        settings: RefCell::new(Settings::load()),
+        held: Cell::default(),
+        steady: RefCell::default(),
+        pacing: Timer::default(),
     });
-    open.view.global::<Theme>().set_unit(size);
-    let hotkey = Chord::parse(&settings.hotkey).map_or(String::new(), Chord::name);
-    open.view.set_hotkey(hotkey.into());
+    open.dress();
+    open.view.on_drag(|what| _ = current().map(|open| open.drag(what)));
     open.view.on_dismiss(close);
     open.view.on_open_settings(|| {
         settings_window::open();
@@ -215,8 +245,7 @@ fn create(before: Option<HWND>) -> Result<Rc<Open>, slint::PlatformError> {
     });
     open.view.on_stop(|| STOP.store(true, SeqCst));
     open.view.on_answer(guard::answer);
-    // After the layout is done, or it would still have the old size.
-    open.view.on_resized(|| Timer::single_shot(Duration::ZERO, || _ = current().map(|open| open.place())));
+    open.view.on_resized(|| _ = current().map(|open| open.place_later()));
     open.view.on_submit(|request| {
         if let Some(open) = current() {
             open.submit(request.trim());
@@ -245,12 +274,14 @@ pub fn native(window: &slint::Window) -> Option<HWND> {
     }
 }
 
-/// The room on the monitor the mouse is on, and how much larger than usual things are there.
-pub fn monitor() -> (RECT, f32) {
+/// The room on the monitor at this point, or on the one the mouse is on, and how much larger than usual things
+/// are there.
+pub fn monitor(at: Option<(i32, i32)>) -> (RECT, f32) {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let (mut dpi, mut dpi_y, mut at) = (96, 96, POINT::default());
+    let (mut dpi, mut dpi_y, mut mouse) = (96, 96, POINT::default());
     unsafe {
-        _ = GetCursorPos(&mut at);
+        _ = GetCursorPos(&mut mouse);
+        let at = at.map_or(mouse, |(x, y)| POINT { x, y });
         let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
         _ = GetMonitorInfoW(monitor, &mut info);
         _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
@@ -266,14 +297,35 @@ fn fitting(width: f32, room: i32, scale: f32) -> f32 {
     width.min(room as f32 / scale - 2.0 * GAP)
 }
 
-/// Where the box goes. One that's too tall keeps its top on the screen.
+/// Where the box goes. It never leaves the screen, and one that's too tall keeps its top there.
 pub fn corner(place: Place, area: RECT, (width, height): (i32, i32), gap: i32) -> (i32, i32) {
     let top = match place {
         Place::Top => area.top + gap,
         Place::Middle => area.top + (area.bottom - area.top - height) / 2,
         Place::Bottom => area.bottom - height - gap,
+        Place::At(_, y) if y < (area.top + area.bottom) / 2 => y,
+        Place::At(_, y) => y - height,
     };
-    (area.left + (area.right - area.left - width) / 2, top.max(area.top))
+    let middle = if let Place::At(x, _) = place { x } else { (area.left + area.right) / 2 };
+    let inside = |at: i32, least: i32, most: i32| at.min(most).max(least);
+    (inside(middle - width / 2, area.left, area.right - width), inside(top, area.top, area.bottom - height))
+}
+
+/// The place setting that puts the box right here, as far as that's on the screen.
+fn spot(there: RECT) -> String {
+    let middle = ((there.left + there.right) / 2, (there.top + there.bottom) / 2);
+    let Place::At(x, y) = edge(there, monitor(Some(middle)).0) else { return String::new() };
+    format!("{x},{y}")
+}
+
+/// The edge that's closer to the edge of the screen, because the box grows and shrinks at the other one.
+fn edge(there: RECT, area: RECT) -> Place {
+    let (width, height) = (there.right - there.left, there.bottom - there.top);
+    let left = there.left.min(area.right - width).max(area.left);
+    let top = there.top.min(area.bottom - height).max(area.top);
+    let is_low = top + height / 2 >= (area.top + area.bottom) / 2;
+    // The last line of a screen, not the first of one below it.
+    Place::At(left + width / 2, if is_low { (top + height).min(area.bottom - 1) } else { top })
 }
 
 impl Open {
@@ -282,9 +334,10 @@ impl Open {
             return;
         }
         self.closing.stop();
-        self.view.set_request(request.into());
         self.view.set_typed("".into());
-        self.view.set_status("Reading the screen".into());
+        self.forget_status();
+        self.steady.borrow_mut().say("Thinking");
+        self.show_status();
         self.view.set_mode(Mode::Working);
         // From here on the box may not take the keyboard from the app Claude is typing in, not even when
         // it's clicked.
@@ -320,20 +373,80 @@ impl Open {
         }
     }
 
+    /// Shows the next line now, or as soon as the one before was there for long enough.
+    fn show_status(&self) {
+        let next = self.steady.borrow_mut().take(Instant::now());
+        if let Some(line) = next {
+            self.view.set_status(line.into());
+        } else if let Some(wait) = self.steady.borrow().wait(Instant::now()) {
+            self.pacing.start(slint::TimerMode::SingleShot, wait, || _ = current().map(|open| open.show_status()));
+        }
+    }
+
+    fn forget_status(&self) {
+        self.pacing.stop();
+        self.steady.take();
+    }
+
+    /// Gives the box the look from the settings.
+    fn dress(&self) {
+        let settings = self.settings.borrow();
+        dress(&self.view, &settings);
+        self.place_later();
+    }
+
+    /// After the layout is done, or it would still have the old size.
+    fn place_later(&self) {
+        Timer::single_shot(Duration::ZERO, || _ = current().map(|open| open.place()));
+    }
+
     /// Where the settings say, usually just above the taskbar, on the monitor the mouse was on when it opened.
     fn place(&self) {
-        let (area, scale) = monitor();
+        if self.held.get().is_some() {
+            return; // The user is just putting it somewhere.
+        }
+        let settings = self.settings.borrow();
+        let at = if let Place::At(x, y) = settings.box_place { Some((x, y)) } else { None };
+        let (area, scale) = monitor(at);
+        let larger = settings.box_size as f32 / 100.0;
         // Before the height, which depends on it.
-        let width = fitting(self.width, area.right - area.left, scale);
+        let width = fitting(settings.box_width as f32 * larger, area.right - area.left, scale);
         self.view.set_box_width(width);
         let size = ((width * scale) as i32, (self.view.get_content_height() * scale) as i32);
-        let (left, top) = corner(self.place, area, size, (GAP * self.size * scale) as i32);
+        let (left, top) = corner(settings.box_place, area, size, (GAP * larger * scale) as i32);
         self.view.window().set_position(PhysicalPosition::new(left, top));
+    }
+
+    /// Follows the mouse, and stays where it's let go.
+    fn drag(&self, what: Drag) {
+        let (mut mouse, mut now) = (POINT::default(), RECT::default());
+        let Some(window) = self.native() else { return };
+        unsafe {
+            _ = GetCursorPos(&mut mouse);
+            _ = GetWindowRect(window, &mut now);
+        }
+        if what == Drag::Start {
+            self.held.set(Some((mouse, now)));
+            return;
+        }
+        let Some((from, first)) = self.held.get() else { return };
+        self.view.window().set_position(PhysicalPosition::new(first.left + mouse.x - from.x, first.top + mouse.y - from.y));
+        if what == Drag::End {
+            self.held.set(None);
+            unsafe { _ = GetWindowRect(window, &mut now) };
+            // A click isn't a drag.
+            if (now.left - first.left).abs().max((now.top - first.top).abs()) > 2 {
+                _ = save("box_place", &spot(now));
+                self.settings.replace(Settings::load());
+            }
+            self.place_later();
+        }
     }
 
     fn style_frame(&self) {
         let Some(window) = self.native() else { return };
-        let (line, corners) = (COLORREF(0x33_3333), DWMWCP_ROUND);
+        // The box draws its own border and corners.
+        let (line, corners) = (DWMWA_COLOR_NONE, DWMWCP_DONOTROUND);
         unsafe {
             let size = size_of::<u32>() as u32;
             _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), size);
@@ -347,11 +460,15 @@ impl Open {
 pub mod drawn {
     use std::rc::Rc;
 
-    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType};
     use slint::platform::{Platform, WindowAdapter, WindowEvent};
-    use slint::{PhysicalSize, PlatformError, Rgb8Pixel, SharedPixelBuffer};
+    use slint::{PhysicalSize, PlatformError};
 
-    pub type Picture = SharedPixelBuffer<Rgb8Pixel>;
+    pub struct Picture {
+        pub width: usize,
+        pub height: usize,
+        pub pixels: Vec<PremultipliedRgbaColor>,
+    }
 
     pub struct NoScreen(pub Rc<MinimalSoftwareWindow>);
 
@@ -375,10 +492,11 @@ pub mod drawn {
             let area = PhysicalSize::new((width as f32 * scale_factor) as u32, (height as f32 * scale_factor) as u32);
             self.0.set_size(area);
             slint::platform::update_timers_and_animations();
-            let mut pixels = SharedPixelBuffer::new(area.width, area.height);
+            let (width, height) = (area.width as usize, area.height as usize);
+            let mut pixels = vec![PremultipliedRgbaColor::default(); width * height];
             self.0.request_redraw();
-            self.0.draw_if_needed(|renderer| _ = renderer.render(pixels.make_mut_slice(), area.width as usize));
-            pixels
+            self.0.draw_if_needed(|renderer| _ = renderer.render(&mut pixels, width));
+            Picture { width, height, pixels }
         }
     }
 
@@ -387,11 +505,12 @@ pub mod drawn {
         std::env::var_os("KITESURF_PICTURES").is_some()
     }
 
+    /// As raw red, green, blue and alpha, with the size in the name.
     pub fn save(picture: &Picture, name: &str) {
         if let Some(folder) = std::env::var_os("KITESURF_PICTURES") {
-            let mut file = format!("P6 {} {} 255\n", picture.width(), picture.height()).into_bytes();
-            file.extend(picture.as_slice().iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]));
-            std::fs::write(std::path::Path::new(&folder).join(format!("{name}.ppm")), file).unwrap();
+            let bytes: Vec<u8> = picture.pixels.iter().flat_map(|p| [p.red, p.green, p.blue, p.alpha]).collect();
+            let file = format!("{name}-{}x{}.rgba", picture.width, picture.height);
+            std::fs::write(std::path::Path::new(&folder).join(file), bytes).unwrap();
         }
     }
 }
@@ -402,39 +521,87 @@ mod tests {
     use super::*;
 
     /// The box as a picture.
-    fn picture(screen: &NoScreen, view: &KitesurfBox, size: f32, width: f32) -> Picture {
-        view.global::<Theme>().set_unit(size);
-        view.set_box_width(width * size);
-        screen.picture((width * size) as u32, view.get_content_height().ceil() as u32)
+    fn picture(screen: &NoScreen, view: &KitesurfBox, settings: &Settings) -> Picture {
+        dress(view, settings);
+        let width = settings.box_width as f32 * settings.box_size as f32 / 100.0;
+        view.set_box_width(width);
+        // What's in the box is only made when it's drawn, and its height is only known after that.
+        screen.picture(width as u32, 400);
+        screen.picture(width as u32, view.get_content_height().ceil() as u32)
+    }
+
+    fn asking() -> KitesurfBox {
+        let view = KitesurfBox::new().unwrap();
+        view.set_status("Click \"Send\"?".into());
+        view.set_reason("It sends something.".into());
+        view.set_mode(Mode::Asking);
+        view.show().unwrap();
+        view
     }
 
     #[test]
     fn the_whole_box_grows_with_its_text() {
         let screen = NoScreen::start();
-        let view = KitesurfBox::new().unwrap();
-        view.set_request("send tuts a message".into());
-        view.set_status("Click \"Send\"?".into());
-        view.set_reason("It sends something.".into());
-        view.set_hotkey("Alt+W".into());
-        view.set_mode(Mode::Asking);
-        view.show().unwrap();
-        // Where the first and last bright pixels are, from the left and from the top.
+        let view = asking();
+        // Where the last bright pixels are, from the left and from the top.
         let bright = |picture: &Picture| {
-            let wide = picture.width() as usize;
-            let lit = picture.as_slice().iter().enumerate().filter(|(_, pixel)| pixel.r > 200 && pixel.b > 200);
-            let places: Vec<_> = lit.map(|(at, _)| (at % wide, at / wide)).collect();
+            let lit = picture.pixels.iter().enumerate().filter(|(_, pixel)| pixel.red > 200 && pixel.blue > 200);
+            let places: Vec<_> = lit.map(|(at, _)| (at % picture.width, at / picture.width)).collect();
             (places.iter().map(|at| at.0).max().unwrap() as f32, places.iter().map(|at| at.1).max().unwrap() as f32)
         };
-        let [normal, large, wide] =
-            [(1.0, 560.0), (2.0, 560.0), (1.0, 900.0)].map(|(size, width)| picture(&screen, &view, size, width));
-        for (name, picture) in [("box-normal", &normal), ("box-large", &large), ("box-wide", &wide)] {
-            save(picture, name);
-        }
+        let [normal, large, wide] = [(100, 560), (200, 560), (100, 900)]
+            .map(|(box_size, box_width)| picture(&screen, &view, &Settings { box_size, box_width, ..Settings::default() }));
         // Letters don't grow by exactly the same as everything else.
-        assert!((large.height() as f32 / normal.height() as f32 - 2.0).abs() < 0.1);
+        assert!((large.height as f32 / normal.height as f32 - 2.0).abs() < 0.1);
         let (small, big) = (bright(&normal), bright(&large));
         assert!((big.0 / small.0 - 2.0).abs() < 0.1 && (big.1 / small.1 - 2.0).abs() < 0.1, "{small:?} {big:?}");
-        assert_eq!((wide.width() * 560, wide.height()), (normal.width() * 900, normal.height()), "wider, but no larger");
+        assert_eq!((wide.width * 560, wide.height), (normal.width * 900, normal.height), "wider, but no larger");
+    }
+
+    /// Every kind of box there is, also for looking at them.
+    #[test]
+    fn can_look_different() {
+        let screen = NoScreen::start();
+        let view = asking();
+        let normal = Settings::default();
+        for (name, mode, status) in [
+            ("ready", Mode::Ready, ""),
+            ("working", Mode::Working, "Drawing the sun"),
+            ("asking", Mode::Asking, "Click \"Send\"?"),
+            ("finished", Mode::Finished, "I drew a little house in the middle of your screen, with a blue door."),
+            ("failed", Mode::Failed, "Claude didn't answer for a minute."),
+        ] {
+            view.set_mode(mode);
+            view.set_status(status.into());
+            save(&picture(&screen, &view, &normal), &format!("box-{name}"));
+        }
+        view.set_mode(Mode::Working);
+        view.set_status("Drawing the sun".into());
+        let settings = |text: &str| Settings::parse(text);
+        let corner = |picture: &Picture| picture.pixels[0].alpha;
+        let middle = |picture: &Picture| picture.pixels[picture.width * (picture.height - 6) + picture.width / 2];
+        let light = |picture: &Picture| picture.pixels.iter().filter(|p| p.red > 200 && p.blue > 200).count();
+
+        let black = picture(&screen, &view, &normal);
+        assert_eq!((corner(&black), middle(&black).alpha, middle(&black).red), (0, 255, 0), "round, and black");
+        let square = picture(&screen, &view, &settings("box_corners = 0"));
+        assert_eq!(corner(&square), 255);
+        let white = picture(&screen, &view, &settings("box_color = white"));
+        assert_eq!(middle(&white).red, 245, "the white of drawings");
+        let dark = white.pixels.iter().filter(|p| p.alpha == 255 && p.red < 60).count();
+        assert!(dark > 200, "the text and the kite are black on white: {dark}");
+        let glass = picture(&screen, &view, &settings("box_opacity = 50"));
+        assert!((120..=135).contains(&middle(&glass).alpha));
+        let tall = picture(&screen, &view, &settings("box_height = 200"));
+        assert_eq!(tall.height * 560, tall.width * 200);
+        let bare = picture(&screen, &view, &settings("box_icon = off"));
+        assert!(light(&bare) < light(&black), "no kite");
+        let framed = picture(&screen, &view, &settings("box_border = 4\nbox_border_color = red\nbox_corners = 28"));
+        assert!(framed.pixels[framed.width * 2 + framed.width / 2].red > 200);
+        let blue = picture(&screen, &view, &settings("box_color = #0a2a6a\nbox_text = #ffd27d\nbox_corners = 8"));
+        for (name, picture) in [("white", white), ("glass", glass), ("tall", tall), ("framed", framed), ("blue", blue)] {
+            save(&picture, &format!("look-{name}"));
+        }
     }
 
     #[test]
@@ -444,7 +611,24 @@ mod tests {
         assert_eq!(corner(Place::Top, area, (560, 100), 24), (780, 24));
         assert_eq!(corner(Place::Middle, area, (560, 100), 24), (780, 470));
         assert_eq!(corner(Place::Bottom, area, (560, 1200), 24).1, 0, "too tall");
+        assert_eq!(corner(Place::At(-500, 30), area, (560, 100), 24), (100, 30), "from a screen that's gone");
+        assert_eq!(corner(Place::At(9000, 9000), area, (560, 100), 24), (1460, 940));
         assert_eq!(fitting(560.0, 1920, 1.0), 560.0);
         assert_eq!(fitting(6000.0, 1920, 1.5), 1232.0);
+    }
+
+    /// The edge near the edge of the screen stays where it is when the box grows.
+    #[test]
+    fn a_box_that_was_moved_stays_there() {
+        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let there = |left: i32, top: i32| RECT { left, top, right: left + 560, bottom: top + 56 };
+        for (left, top) in [(300, 100), (300, 480), (300, 700), (0, 0)] {
+            let place = edge(there(left, top), area);
+            assert_eq!(corner(place, area, (560, 56), 24), (left, top), "{place:?}");
+        }
+        let (low, high) = (edge(there(300, 700), area), edge(there(300, 100), area));
+        assert_eq!(corner(low, area, (560, 200), 24), (300, 556), "grows up");
+        assert_eq!(corner(high, area, (560, 200), 24), (300, 100), "grows down");
+        assert_eq!(edge(there(-90, 1030), area), Place::At(280, 1039), "back onto the screen");
     }
 }

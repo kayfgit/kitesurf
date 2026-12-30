@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" width="760" alt="Someone types 'make a little house', and a house is drawn line by line. Then 'make it a little bigger', 'give it a blue door' and 'draw a sun above it' change just that.">
+  <img src="docs/demo.gif" width="760" alt="Someone types 'make a little house', and a house is drawn line by line. Then 'make it a little bigger', 'give it a blue door' and 'draw a sun above it' change just that. At the end the box itself becomes white and moves, because it's asked to.">
 </p>
 
 <p align="center"><sub>What Claude Sonnet 5.6 really drew, at the speed it did, replayed with Kitesurf's own box and drawing code.</sub></p>
@@ -35,6 +35,7 @@
 
 - **What it does:** press **Alt+W**, type something like "open Notepad and write a shopping list", and press Enter. It works in the apps you already have, by clicking and typing like you would.
 - **It draws too:** ask for "a little house", then "make it a little bigger". Or let it circle the button you're looking for.
+- **It changes itself:** say "make your box white", "move it up a little" or "change your shortcut to Alt+C".
 - **You stay in charge:** **Escape** stops it at once, it pauses while you use the mouse or keyboard, and it asks before it sends, buys or deletes something.
 - **What it costs you:** no API key, just the Claude plan you have, through Claude Code. While it waits, it takes about 2 MB of memory and no processor time.
 
@@ -62,8 +63,11 @@ It's made for Windows 11. Windows 10 should work, but isn't tested.
 | **Be vague** | "change my nickname". If it isn't clear which app or what name, it asks, and you type the answer into the box |
 | **Find something** | "where do I turn off notifications here? circle it" |
 | **Draw** | "make a little house", "a blue door", "without the windows" |
+| **Change Kitesurf** | "make your box white", "rounder corners", "use Opus 5.6", "change your shortcut to Alt+C", "back to normal" |
 
 Drawings lie on top of your windows, and clicks go through them. To remove one, move the mouse over it and click the X in its corner, or say "clear the screen".
+
+In longer tasks the box says what Claude is doing and why, one line at a time and long enough to read it.
 
 A soft streak shows where the mouse went when Claude moves it, so you never lose it.
 
@@ -73,7 +77,15 @@ A soft streak shows where the mouse went when Claude moves it, so you never lose
   <img src="docs/settings.png" width="720" alt="The settings window: pages on the left, and the mouse trail's color, width and fading on the right, in black and white">
 </p>
 
-Click **Settings** in the box, or right-click the icon by the clock. Changes are saved right away and count from the next request on.
+Click the two sliders in the box, right-click the icon by the clock, or just say what you want changed. It's saved right away. Anything about the box shows at once, and the rest counts from the next request on.
+
+### The box
+
+<p align="center">
+  <img src="docs/box.png" width="560" alt="The box waiting, working and asking before it sends something, and then in white, in dark blue with golden text, and with a thick red border">
+</p>
+
+Drag it with the mouse, or ask for it to be moved, and it stays there. Its color, text, size, corners, border and transparency can all be changed. Text and buttons turn black by themselves on a light box.
 
 <details>
 <summary>Every setting, as it's written in the settings file</summary>
@@ -97,9 +109,16 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `pause_mouse`, `pause_keyboard` | `on` | Waits while you use the mouse or the keyboard |
 | `pause_time` | `1000` | How long after your last touch it goes on, in thousandths of a second |
 | `drawing_speed` | `100` | How fast it draws, in percent, from `10` to `1000`. `0` shows everything at once |
-| `box_place` | `bottom` | Where the box opens: `top`, `middle` or `bottom` |
-| `box_width` | `560` | How wide the box is, from `320` to `2000`, but never wider than the screen |
+| `box_place` | `bottom` | Where the box opens: `top`, `middle`, `bottom`, or a point such as `960,1000` after you've moved it |
+| `box_drag` | `on` | Lets you drag it with the mouse |
+| `box_steps` | `reasons` | What it says while working: `reasons` for what and why, `simple` for only what, or `every` step as fast as it happens |
+| `box_width`, `box_height` | `560`, `0` | How wide it is, but never wider than the screen, and how tall at least |
 | `box_size` | `100` | How large the box is with its text, in percent, from `50` to `300` |
+| `box_color`, `box_text` | `black`, `auto` | A color such as `white` or `#00aaff`. With `auto` the text goes with the box |
+| `box_opacity` | `100` | Below `100`, what's behind it shines through |
+| `box_corners` | `20` | How round the corners are. `0` is square |
+| `box_border`, `box_border_color` | `1`, `auto` | The line around it |
+| `box_icon`, `box_motion` | `on` | The kite, and whether it fades in and out while Claude works |
 | `box_seconds` | `8` | How long the box stays after it's done. `0` keeps it open |
 | `box_focus` | `on` | Lets you answer a question without clicking the box first |
 | `keep_ready` | `150` | How long Claude Code stays open after a request, in seconds |
@@ -110,6 +129,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 
 - **It asks first** before it sends, deletes, posts, pays, changes an account or runs commands. You choose which of these, or turn safe mode off to never be asked. Then whatever it misunderstands is sent or deleted right away.
 - **It steps aside** while you use the mouse or keyboard. You can turn that off too, but then your click or typing can get mixed up with its own. Escape always stops it.
+- **It can't lower its own guard.** Changing a setting so that it asks less, pauses less or sees more programs always needs your yes, even with safe mode off.
 - **Passwords are never read or typed.** Password managers, and the programs you put off limits, are never read or used, whatever the other settings say.
 
 > [!WARNING]
@@ -157,7 +177,7 @@ Claude Code starts when the box opens and closes after two and a half minutes wi
 ```
 cargo build --release
 cargo test
-cargo test --test desktop --test drawing -- --ignored
+cargo test --test desktop --test drawing --test box -- --ignored --test-threads 1
 ```
 
 The last command uses the screen, mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal. `cargo run --release --example talk -- "go on my profile and change my nickname" "Kite"` tries requests that leave something open in a made-up chat app, without using your screen; what comes after a question is the answer to it.

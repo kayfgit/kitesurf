@@ -147,6 +147,27 @@ impl Change {
     }
 }
 
+impl Change {
+    /// What's happening, in a few calm words. The eight rays of a sun all say "Drawing the sun".
+    pub fn simply(&self) -> String {
+        let thing = |name: &String| {
+            let whole = name.split('.').next().unwrap_or_default().trim_end_matches(|c: char| c.is_ascii_digit());
+            let whole = whole.replace(['_', '-'], " ");
+            if is_all(name) || whole.trim().is_empty() { "the drawing".into() } else { format!("the {}", whole.trim()) }
+        };
+        match self {
+            Self::Draw(draft) if draft.name.split('.').next() == Some("tip") => "Showing you where".into(),
+            Self::Draw(draft) if matches!(draft.kind, Kind::Text(_)) => "Writing on the screen".into(),
+            Self::Draw(draft) => format!("Drawing {}", thing(&draft.name)).replace(" the drawing", ""),
+            Self::Scale(name, by) => format!("Making {} {}", thing(name), if *by < 1.0 { "smaller" } else { "bigger" }),
+            Self::Move(name, ..) | Self::MoveTo(name, _) => format!("Moving {}", thing(name)),
+            Self::Turn(name, _) => format!("Turning {}", thing(name)),
+            Self::Color(name, _) | Self::Outline(name, _) | Self::Fill(name, _) => format!("Coloring {}", thing(name)),
+            Self::Erase(name) => format!("Erasing {}", thing(name)),
+        }
+    }
+}
+
 fn is_all(name: &str) -> bool {
     matches!(name, "all" | "everything" | "*")
 }
@@ -983,6 +1004,27 @@ mod tests {
 
     fn bounds(stage: &Stage, group: &str) -> Bounds {
         stage.groups().into_iter().find(|(name, _)| name == group).unwrap().1
+    }
+
+    #[test]
+    fn says_simply_what_it_draws() {
+        let simply = |line: &str| {
+            let (verb, rest) = line.split_once(' ').unwrap();
+            parse(verb, rest).unwrap().simply()
+        };
+        for (line, expected) in [
+            ("draw sun.ray1 line 1,1 5,5", "Drawing the sun"),
+            ("draw sun.ray2 line 2,1 5,5", "Drawing the sun"),
+            ("draw palm_tree2 circle 5,5 3", "Drawing the palm tree"),
+            ("draw 7 circle 5,5 3", "Drawing"),
+            ("draw tip.words text \"Here\" around 3", "Showing you where"),
+            ("draw note text 5,5 \"Hi\"", "Writing on the screen"),
+            ("scale house 1.25", "Making the house bigger"),
+            ("fill house.door blue", "Coloring the house"),
+            ("erase all", "Erasing the drawing"),
+        ] {
+            assert_eq!(simply(line), expected, "{line}");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
     pip install pillow
     python docs/make-pictures.py
 
-settings.png is the settings window as a test draws it. demo.gif is examples/demo.rs playing demo.txt.
+settings.png and box.png are the windows as a test draws them. demo.gif is examples/demo.rs playing demo.txt.
 """
 
 import os
@@ -17,20 +17,38 @@ DOCS = Path(__file__).parent
 ROOT = DOCS.parent
 
 
-def settings(page: str) -> None:
-    """One page, with the round corners and the thin line that Windows adds."""
+def drawn(folder: str, name: str) -> Image.Image:
+    """What a test drew, with its corners see-through."""
+    (file,) = Path(folder).glob(f"{name}-*.rgba")
+    size = tuple(int(part) for part in file.stem.rsplit("-", 1)[1].split("x"))
+    return Image.frombuffer("RGBa", size, file.read_bytes(), "raw", "RGBa", 0, 1).convert("RGBA")
+
+
+def windows() -> None:
     with tempfile.TemporaryDirectory() as folder:
-        test = ["cargo", "test", "--bin", "kitesurf", "works_with_the_mouse"]
+        test = ["cargo", "test", "--bin", "kitesurf", "--", "works_with_the_mouse", "can_look_different"]
         subprocess.run(test, cwd=ROOT, env=os.environ | {"KITESURF_PICTURES": folder}, check=True, capture_output=True)
-        picture = Image.open(Path(folder) / f"settings-{page}.ppm").convert("RGB")
-        picture.load()
-    wide, tall = picture.size
+        page = drawn(folder, "settings-mouse").convert("RGB")
+        names = ("box-ready", "box-working", "box-asking", "look-white", "look-blue", "look-framed")
+        boxes = [drawn(folder, name) for name in names]
+
+    # The settings window, with the round corners and the thin line that Windows adds.
+    wide, tall = page.size
     shape, line = (Image.new("L", (wide * 2, tall * 2)) for _ in range(2))
     ImageDraw.Draw(shape).rounded_rectangle((0, 0, wide * 2 - 1, tall * 2 - 1), 44, fill=255)
     ImageDraw.Draw(line).rounded_rectangle((1, 1, wide * 2 - 2, tall * 2 - 2), 44, outline=255, width=5)
-    picture.paste((0x33, 0x33, 0x33), (0, 0), line.resize(picture.size))
-    picture.putalpha(shape.resize(picture.size))
-    picture.save(DOCS / "settings.png", optimize=True)
+    page.paste((0x33, 0x33, 0x33), (0, 0), line.resize(page.size))
+    page.putalpha(shape.resize(page.size))
+    page.save(DOCS / "settings.png", optimize=True)
+
+    # The box: as it is, and in other looks.
+    gap = 28
+    sheet = Image.new("RGBA", (boxes[0].width, sum(box.height + gap for box in boxes) - gap))
+    top = 0
+    for box in boxes:
+        sheet.alpha_composite(box, (0, top))
+        top += box.height + gap
+    sheet.save(DOCS / "box.png", optimize=True)
 
 
 def demo() -> None:
@@ -64,7 +82,7 @@ def demo() -> None:
     flat[0].save(DOCS / "demo.gif", save_all=True, append_images=flat[1:], duration=times, loop=0, optimize=False)
 
 
-settings("mouse")
+windows()
 demo()
-for name in ("settings.png", "demo.gif"):
+for name in ("settings.png", "box.png", "demo.gif"):
     print(f"{name}: {(DOCS / name).stat().st_size / 1e6:.2f} MB")

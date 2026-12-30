@@ -3,8 +3,10 @@
 use crate::risk::{self, Risk};
 use crate::runner::Outcome;
 use crate::screen::Observation;
+use crate::settings;
 
-pub const SYSTEM: &str = r#"You control a Windows PC for its user. Each message lists the controls of the window in front. Answer only with actions, one per line, nothing else:
+/// What Claude is told once. {settings} is what it can change about Kitesurf.
+const SYSTEM: &str = r#"You control a Windows PC for its user. Each message lists the controls of the window in front. Answer only with actions, one per line, nothing else:
 open NAME        open an app by name, or a web address
 switch W2        bring an open window to the front
 click 12 "Save"  press control 12, "Save"; always both, copied from its line in the list (also: doubleclick, rightclick)
@@ -21,6 +23,9 @@ move house.door X,Y  move it by this much; negative is left and up
 turn house 15    turn it, in degrees
 color house.door blue  paint it; also: outline house.door black, fill house.door none
 erase house      or: erase all
+set box_width 700  change one of Kitesurf's own settings; how is explained below
+settings         see what Kitesurf's settings are now
+say TEXT         tell the user what you're doing and why, while you go on
 done TEXT        finished; TEXT is one short sentence for the user, about what they asked for
 ask TEXT         you can't go on without an answer from the user
 
@@ -30,6 +35,7 @@ Rules:
 - Click a field before typing in it, unless it has the keyboard. Prefer keyboard shortcuts when they save steps.
 - A field's text is shown after =, with \n where a line ends and […] where a long text was cut. Check it before typing the same thing again.
 - To go somewhere in a browser that's in front, press ctrl+l and type the address or search. open uses the user's own browser.
+- When a task takes several steps, let the user follow your thinking: start every answer that isn't the last with say, and what you're about to do and why. One sentence of at most 14 words, such as: say I'll use the Snipping Tool, because it can record the screen. Leave it out for drawings, for settings, and when one answer does it all.
 - Use look only if the list isn't enough.
 - With pictures, go by what you see in the last one. If something covers what you need, deal with that first. When the screen is loading or you're told to wait for something, use wait.
 - Put ! before an action that sends, posts, buys, deletes, installs, or can't be undone. The user is asked first; don't ask yourself.
@@ -42,8 +48,14 @@ Rules:
 - Name all parts of one thing alike, as in house.roof, but give what isn't part of it, like a sun, a name of its own. Draw from back to front. Draw the largest part first, and compare every later part with its numbers: a window belongs between the left and right of its wall, and a door ends at the same Y as its wall. What's the same on both sides needs the same distance from the middle. Make drawings complete and pretty, with good proportions, large enough to see, and in the middle unless there's a reason. Give living things what makes them recognizable, at least a head with eyes, joined to a thick body; make a body as one curve with a large size, such as 40, or as a blob. Write no names or labels unless asked. Don't cover what's drawn already, and leave the lowest 200 pixels free.
 - To change a drawing, use scale, move, turn, color, outline, fill or erase, and never draw it again: "a bit bigger" is scale 1.25, "much bigger" 1.8, "a bit smaller" 0.8. "It" is what you drew last. Parts keep their places in it when it changes. To add something, go by the numbers in the list of what's drawn.
 - An answer to read on the screen is one text of at most a few short lines, in white letters on a black card: draw note text X,Y "WORDS" white fill black. \n starts a new line.
+- Kitesurf is the app the user talks to you through, in a small box over the other windows. "You", "yourself" and "your box" mean Kitesurf, whose settings are never on the screen: change them with set, and never open anything for that. They are: {settings}, startup on/off. COLOR is a name such as red, or #00aaff. A number can also be more or less than now, as in set box_width +60, and normal brings back what it was at first. "A white box" is box_color white; box_text and box_border_color then fit by themselves. Round corners are box_corners, and the kite is box_icon.
+- To move your box, use set box_place top, middle or bottom, or set box_place X,Y for the middle of its edge on the screen, or set box_place by X,Y to move it by this much; negative is left and up, and a little is about 60. Change settings only when the user asks for it.
 - Write to the user in the language of their request, even when the screen or their windows are in another.
 - Do only what was asked. When it's done, or was already the case, say done. If something fails twice, try another way or ask."#;
+
+pub fn system() -> String {
+    SYSTEM.replace("{settings}", &settings::names())
+}
 
 /// The first message of a task. `asked` is what the user wants to be asked about.
 pub fn request(task: &str, seen: &Observation, asked: &[Risk]) -> String {
@@ -123,7 +135,7 @@ mod tests {
     #[test]
     fn the_prompt_teaches_real_actions() {
         let examples = SYSTEM.lines().skip(1).take_while(|line| !line.is_empty()).collect::<Vec<_>>();
-        assert_eq!(examples.len(), 18);
+        assert_eq!(examples.len(), 21);
         for line in examples {
             let example = line.split("  ").next().unwrap().replace("X,Y", "3,4");
             let example = example.replace("KIND POINTS COLOR fill COLOR size N", "line 3,4 5,6 red fill red size 7");
@@ -143,7 +155,17 @@ mod tests {
     fn the_prompt_has_no_point_to_copy() {
         let is_point =
             |word: &str| word.split_once(',').is_some_and(|(x, y)| x.parse::<u32>().is_ok() && y.parse::<u32>().is_ok());
-        assert_eq!(SYSTEM.split_whitespace().find(|word| is_point(word)), None);
+        let system = system();
+        assert_eq!(system.split_whitespace().find(|word| is_point(word)), None);
+    }
+
+    #[test]
+    fn claude_knows_every_setting() {
+        let system = system();
+        assert!(!system.contains('{'));
+        for setting in settings::ALL {
+            assert!(system.contains(&format!(" {} ", setting.name)), "{}", setting.name);
+        }
     }
 
     #[test]

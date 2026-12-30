@@ -296,7 +296,9 @@ impl Desk for WinDesk {
                 return overlay::draw(draft, seen.picture.as_ref(), control);
             }
             Action::Draw(change) => return overlay::change(change),
-            Action::Look | Action::Done(_) | Action::Ask(_) => return Ok(()),
+            Action::Set(..) | Action::Settings | Action::Look | Action::Say(_) | Action::Done(_) | Action::Ask(_) => {
+                return Ok(());
+            }
         };
         self.expected = None;
         // So that the next action in the same answer finds the app ready.

@@ -180,7 +180,8 @@ pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
         verdict => verdict,
     };
     let verdict = judged(asked);
-    let changes_something = !matches!(step.action, Action::Wait(_) | Action::Look | Action::Done(_) | Action::Ask(_));
+    let changes_something =
+        !matches!(step.action, Action::Wait(_) | Action::Look | Action::Say(_) | Action::Done(_) | Action::Ask(_));
     // Whatever the rules know and the user doesn't want to be asked about needs no asking for Claude's sake either.
     if verdict == Verdict::Go && step.flagged && changes_something && asked.contains(&Risk::Unsure) && judged(&ALL) == Verdict::Go
     {
@@ -205,7 +206,7 @@ fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
         // Presses whatever button has the keyboard.
         Action::Key(chord) if chord.key == SPACE => judge_name(&target.focus, asked),
         // The Run box and the menu with the consoles and the off switch.
-        Action::Key(chord) if chord.win && matches!(chord.key, 0x52 | 0x58) => {
+        Action::Key(chord) if chord.win && !chord.shift && !chord.alt && matches!(chord.key, 0x52 | 0x58) => {
             confirm(Risk::Commands, "opens a place to run commands")
         }
         Action::Key(chord) if chord.key == DELETE && FILE_WINDOWS.contains(&target.class.as_str()) => {
@@ -301,6 +302,17 @@ mod tests {
 
     fn asks(verdict: &Verdict) -> bool {
         matches!(verdict, Verdict::Confirm(_))
+    }
+
+    /// Win+Shift+R and Win+Alt+R record the screen, and are nothing like Win+R.
+    #[test]
+    fn recording_the_screen_is_no_command() {
+        for line in ["key win+r", "key win+x"] {
+            assert!(asks(&judge_line(line, &Target::default())), "{line}");
+        }
+        for line in ["key win+shift+r", "key win+alt+r"] {
+            assert_eq!(judge_line(line, &Target::default()), Verdict::Go, "{line}");
+        }
     }
 
     /// Ticking "Send me a copy" sends nothing, and neither does clicking a box to write in.
