@@ -35,6 +35,7 @@ SetupIconFile=..\Kitesurf.ico
 WizardStyle=modern dark hidebevels
 WizardBackColor=black
 WizardSmallImageFile=kite.png
+WizardImageFile=side.png
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\dist
@@ -44,6 +45,8 @@ UsePreviousTasks=no
 
 [Messages]
 ; The second page is the last one, so its button installs.
+FinishedHeadingLabel=Kitesurf is installed
+FinishedLabel=Press Alt+W, or the shortcut you chose, and type what you want.
 SelectTasksLabel2=Choose what you want, then click Install.
 
 [Tasks]
