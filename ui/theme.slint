@@ -1,5 +1,7 @@
 // Blackout: pure black, greys for structure, white as the only accent. Colour is kept for meaning.
 export global Theme {
+    // One pixel at the normal size; the box_size setting changes it.
+    in property <length> unit: 1px;
     out property <string> font: "Segoe UI Variable Text";
     out property <brush> back: #000000;
     out property <brush> raised: #0e0e0e;

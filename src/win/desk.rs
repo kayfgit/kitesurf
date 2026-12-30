@@ -50,6 +50,7 @@ impl WinDesk {
     pub fn new(settings: &Settings, ours: Option<HWND>) -> Result<Self, String> {
         let reader = Reader::new().map_err(|error| format!("Windows doesn't let Kitesurf read the screen: {error}"))?;
         let (elements, windows) = (Vec::new(), Vec::new());
+        overlay::set_speed(settings.drawing_speed);
         Ok(Self {
             reader,
             off_limits: settings.off_limits.clone(),

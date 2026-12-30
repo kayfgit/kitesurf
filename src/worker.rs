@@ -15,7 +15,7 @@ use kitesurf::runner::{Outcome, Person, Runner};
 use kitesurf::settings::Settings;
 use kitesurf::win::Com;
 use kitesurf::win::desk::WinDesk;
-use kitesurf::win::guard::{self, Guard, STOP};
+use kitesurf::win::guard::{self, Guard, Pause, STOP};
 
 use crate::ui;
 
@@ -149,13 +149,16 @@ fn do_request(request: &str, settings: &Settings, ours: Option<HWND>, running: &
         Err(reason) => return Outcome::Failed(reason),
     };
     let (brain, ask_before) = (&mut running.brain, settings.asks());
-    let outcome = Runner { brain, desk: &mut desk, person: &mut Box, stop: &STOP, ask_before }.run(request);
+    let outcome =
+        Runner { brain, desk: &mut desk, person: &mut Box { pause: settings.pause() }, stop: &STOP, ask_before }.run(request);
     running.messages += running.brain.take_count();
     outcome
 }
 
 /// The user, through the box.
-struct Box;
+struct Box {
+    pause: Pause,
+}
 
 impl Person for Box {
     fn show(&mut self, line: &str) {
@@ -170,6 +173,6 @@ impl Person for Box {
     }
 
     fn step_aside(&mut self) -> bool {
-        guard::step_aside(|| ui::working("Paused while you use the PC".into()))
+        guard::step_aside(self.pause, || ui::working("Paused while you use the PC".into()))
     }
 }

@@ -24,7 +24,7 @@ fn main() {
         seconds(times[2]) + seconds(times[3])
     }
 
-    struct Terminal(Instant);
+    struct Terminal(Instant, guard::Pause);
     impl Person for Terminal {
         fn show(&mut self, line: &str) {
             println!("{:6.2} s  {line}", self.0.elapsed().as_secs_f64());
@@ -34,7 +34,7 @@ fn main() {
             false
         }
         fn step_aside(&mut self) -> bool {
-            guard::step_aside(|| println!("        paused: you're using the PC"))
+            guard::step_aside(self.1, || println!("        paused: you're using the PC"))
         }
     }
 
@@ -59,7 +59,8 @@ fn main() {
 
     unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let _com = Com::start();
-    let mut desk = WinDesk::new(&kitesurf::settings::Settings::load(), None).expect("the reader starts");
+    let settings = kitesurf::settings::Settings::load();
+    let mut desk = WinDesk::new(&settings, None).expect("the reader starts");
     let words = std::env::args().skip(1).collect::<Vec<_>>();
     if words.first().is_some_and(|word| word == "--read") {
         for _ in 0..3 {
@@ -108,7 +109,7 @@ fn main() {
     // In the app it starts when the box opens, so it's ready by the time a request is typed.
     std::thread::sleep(Duration::from_secs(2));
     let _guard = guard::Guard::start().expect("the guard starts");
-    let mut person = Terminal(Instant::now());
+    let mut person = Terminal(Instant::now(), settings.pause());
     let outcome =
         Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &guard::STOP, ask_before: &kitesurf::risk::ALL }
             .run(&words.join(" "));

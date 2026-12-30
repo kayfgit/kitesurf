@@ -40,6 +40,10 @@ struct Open {
     before: Option<HWND>,
     closing: Timer,
     place: Place,
+    /// How wide it should be, if there's room.
+    width: f32,
+    /// 1 is the normal size.
+    size: f32,
 }
 
 thread_local! {
@@ -192,7 +196,16 @@ fn bring_to_front(open: Rc<Open>, tries: u32) {
 
 fn create(before: Option<HWND>) -> Result<Rc<Open>, slint::PlatformError> {
     let settings = Settings::load();
-    let open = Rc::new(Open { view: KitesurfBox::new()?, before, closing: Timer::default(), place: settings.box_place });
+    let size = settings.box_size as f32 / 100.0;
+    let open = Rc::new(Open {
+        view: KitesurfBox::new()?,
+        before,
+        closing: Timer::default(),
+        place: settings.box_place,
+        width: settings.box_width as f32 * size,
+        size,
+    });
+    open.view.global::<Theme>().set_unit(size);
     let hotkey = Chord::parse(&settings.hotkey).map_or(String::new(), Chord::name);
     open.view.set_hotkey(hotkey.into());
     open.view.on_dismiss(close);
@@ -218,6 +231,24 @@ fn close() {
             _ = open.view.hide();
         }
     });
+}
+
+/// Between the box and the edge of the screen.
+const GAP: f32 = 24.0;
+
+/// The width that was asked for, or what a small screen has room for.
+fn fitting(width: f32, room: i32, scale: f32) -> f32 {
+    width.min(room as f32 / scale - 2.0 * GAP)
+}
+
+/// Where the box goes. One that's too tall keeps its top on the screen.
+fn corner(place: Place, area: RECT, (width, height): (i32, i32), gap: i32) -> (i32, i32) {
+    let top = match place {
+        Place::Top => area.top + gap,
+        Place::Middle => area.top + (area.bottom - area.top - height) / 2,
+        Place::Bottom => area.bottom - height - gap,
+    };
+    (area.left + (area.right - area.left - width) / 2, top.max(area.top))
 }
 
 impl Open {
@@ -277,17 +308,12 @@ impl Open {
             _ = GetMonitorInfoW(monitor, &mut info);
             _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
         }
-        const WIDTH: f32 = 560.0;
-        const GAP: f32 = 24.0;
-        let scale = dpi as f32 / 96.0;
-        let area = info.rcWork;
-        let left = area.left + ((area.right - area.left) - (WIDTH * scale) as i32) / 2;
-        let (height, gap) = ((self.view.get_content_height() * scale) as i32, (GAP * scale) as i32);
-        let top = match self.place {
-            Place::Top => area.top + gap,
-            Place::Middle => area.top + (area.bottom - area.top - height) / 2,
-            Place::Bottom => area.bottom - height - gap,
-        };
+        let (area, scale) = (info.rcWork, dpi as f32 / 96.0);
+        // Before the height, which depends on it.
+        let width = fitting(self.width, area.right - area.left, scale);
+        self.view.set_box_width(width);
+        let size = ((width * scale) as i32, (self.view.get_content_height() * scale) as i32);
+        let (left, top) = corner(self.place, area, size, (GAP * self.size * scale) as i32);
         self.view.window().set_position(PhysicalPosition::new(left, top));
     }
 
@@ -299,5 +325,79 @@ impl Open {
             _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), size);
             _ = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, (&raw const line).cast(), size);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, WindowAdapter};
+    use slint::{PhysicalSize, PlatformError, Rgb8Pixel, SharedPixelBuffer};
+
+    /// Draws the box into memory, without a window.
+    struct NoScreen(Rc<MinimalSoftwareWindow>);
+    impl Platform for NoScreen {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// The box as a picture, while it asks for something.
+    fn picture(window: &MinimalSoftwareWindow, view: &KitesurfBox, size: f32, width: f32) -> SharedPixelBuffer<Rgb8Pixel> {
+        view.global::<Theme>().set_unit(size);
+        view.set_box_width(width * size);
+        window.set_size(PhysicalSize::new((width * size) as u32, view.get_content_height().ceil() as u32));
+        let area = window.size();
+        let mut pixels = SharedPixelBuffer::new(area.width, area.height);
+        window.request_redraw();
+        window.draw_if_needed(|renderer| _ = renderer.render(pixels.make_mut_slice(), area.width as usize));
+        pixels
+    }
+
+    #[test]
+    fn the_whole_box_grows_with_its_text() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(std::boxed::Box::new(NoScreen(window.clone()))).unwrap();
+        let view = KitesurfBox::new().unwrap();
+        view.set_request("send tuts a message".into());
+        view.set_status("Click \"Send\"?".into());
+        view.set_reason("It sends something.".into());
+        view.set_hotkey("Alt+W".into());
+        view.set_mode(Mode::Asking);
+        view.show().unwrap();
+        // Where the first and last bright pixels are, from the left and from the top.
+        let bright = |picture: &SharedPixelBuffer<Rgb8Pixel>| {
+            let wide = picture.width() as usize;
+            let lit = picture.as_slice().iter().enumerate().filter(|(_, pixel)| pixel.r > 200 && pixel.b > 200);
+            let places: Vec<_> = lit.map(|(at, _)| (at % wide, at / wide)).collect();
+            (places.iter().map(|at| at.0).max().unwrap() as f32, places.iter().map(|at| at.1).max().unwrap() as f32)
+        };
+        let [normal, large, wide] =
+            [(1.0, 560.0), (2.0, 560.0), (1.0, 900.0)].map(|(size, width)| picture(&window, &view, size, width));
+        if let Some(folder) = std::env::var_os("KITESURF_PICTURES") {
+            for (name, picture) in [("normal", &normal), ("large", &large), ("wide", &wide)] {
+                let bytes: Vec<u8> = picture.as_slice().iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]).collect();
+                let path = std::path::Path::new(&folder).join(format!("box-{name}.jpg"));
+                let encoder = jpeg_encoder::Encoder::new_file(path, 95).unwrap();
+                encoder.encode(&bytes, picture.width() as u16, picture.height() as u16, jpeg_encoder::ColorType::Rgb).unwrap();
+            }
+        }
+        // Letters don't grow by exactly the same as everything else.
+        assert!((large.height() as f32 / normal.height() as f32 - 2.0).abs() < 0.1);
+        let (small, big) = (bright(&normal), bright(&large));
+        assert!((big.0 / small.0 - 2.0).abs() < 0.1 && (big.1 / small.1 - 2.0).abs() < 0.1, "{small:?} {big:?}");
+        assert_eq!((wide.width(), wide.height()), (900, normal.height()), "wider, but no larger");
+    }
+
+    #[test]
+    fn the_box_stays_on_the_screen() {
+        let area = RECT { left: 100, top: 0, right: 2020, bottom: 1040 };
+        assert_eq!(corner(Place::Bottom, area, (560, 100), 24), (780, 916));
+        assert_eq!(corner(Place::Top, area, (560, 100), 24), (780, 24));
+        assert_eq!(corner(Place::Middle, area, (560, 100), 24), (780, 470));
+        assert_eq!(corner(Place::Bottom, area, (560, 1200), 24).1, 0, "too tall");
+        assert_eq!(fitting(560.0, 1920, 1.0), 560.0);
+        assert_eq!(fitting(6000.0, 1920, 1.5), 1232.0);
     }
 }

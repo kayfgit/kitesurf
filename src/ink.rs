@@ -584,6 +584,31 @@ fn length(lines: &[Vec<Point>]) -> f32 {
     lines.iter().flat_map(|line| line.windows(2)).map(|ends| (ends[1].x - ends[0].x).hypot(ends[1].y - ends[0].y)).sum()
 }
 
+/// The time drawings live in, in seconds. It can run faster or slower than the real one, and never jumps when
+/// that changes, so whatever is moving goes on from where it is.
+#[derive(Default)]
+pub struct Clock {
+    speed: f64,
+    /// The real time when the speed was last set, and what this clock said then.
+    since: (f64, f64),
+}
+
+impl Clock {
+    /// So fast that everything is over by the next time it's painted.
+    const AT_ONCE: f64 = 1e6;
+
+    /// In percent. 0 is without any animation.
+    pub fn set_speed(&mut self, percent: u32, real: f64) {
+        self.since = (real, self.now(real));
+        self.speed = if percent == 0 { Self::AT_ONCE } else { f64::from(percent) / 100.0 };
+    }
+
+    pub fn now(&self, real: f64) -> f64 {
+        let (since, then) = self.since;
+        then + (real - since) * self.speed
+    }
+}
+
 /// Everything that's drawn. Times are in seconds from any fixed moment.
 #[derive(Default)]
 pub struct Stage {
@@ -1202,6 +1227,43 @@ mod tests {
         let late = stage.marks(3.0)[0].clone();
         assert!((length(&late.lines()) - 1000.0).abs() < 0.1 && late.filled() == 1.0);
         assert!(stage.is_moving(0.5) && !stage.is_moving(3.0));
+    }
+
+    /// How long the house takes to draw and then to grow, in real seconds.
+    fn takes(percent: u32) -> (f64, f64) {
+        let (mut stage, mut clock) = (Stage::new(SPACE), Clock::default());
+        clock.set_speed(percent, 5.0);
+        let until_still = |stage: &Stage, from: f64| {
+            (0..).map(|step| f64::from(step) * 0.001).find(|after| !stage.is_moving(clock.now(from + after))).unwrap()
+        };
+        for line in HOUSE {
+            give(&mut stage, line, clock.now(5.0)).unwrap();
+        }
+        let drawing = until_still(&stage, 5.0);
+        give(&mut stage, "scale house 1.25", clock.now(20.0)).unwrap();
+        (drawing, until_still(&stage, 20.0))
+    }
+
+    #[test]
+    fn everything_follows_the_speed() {
+        let (normal, twice, half, at_once) = (takes(100), takes(200), takes(50), takes(0));
+        assert!((normal.1 - CHANGE).abs() < 0.002, "{normal:?}");
+        for (one, other, factor) in [(normal, twice, 2.0), (half, normal, 2.0)] {
+            assert!((one.0 - other.0 * factor).abs() < 0.01 && (one.1 - other.1 * factor).abs() < 0.01, "{one:?} {other:?}");
+        }
+        assert!(at_once.0 <= 0.001 && at_once.1 <= 0.001, "{at_once:?}");
+    }
+
+    #[test]
+    fn a_new_speed_goes_on_from_where_it_is() {
+        let mut clock = Clock::default();
+        clock.set_speed(100, 0.0);
+        for (real, percent) in [(10.0, 0), (11.0, 10), (12.0, 1000), (12.5, 100)] {
+            let before = clock.now(real);
+            clock.set_speed(percent, real);
+            assert_eq!(clock.now(real), before);
+            assert!(clock.now(real + 0.1) > before);
+        }
     }
 
     #[test]
