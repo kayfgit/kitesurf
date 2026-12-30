@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS) { throw 'This would remove the Kitesurf on this PC. It is meant for GitHub.' }
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type -Namespace Win32 -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);'
 
 function Assert($condition, $message) {
     if (-not $condition) { throw "Failed: $message" }
@@ -51,7 +52,8 @@ function Press($name) {
     Assert $button "there's a button named $name"
     Start-Sleep -Milliseconds 700
     Save-Screen "installer-$name"
-    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    # BM_CLICK. Buttons in a dark installer don't offer UI Automation's own way to press them.
+    [Win32.User32]::PostMessageW($button.Current.NativeWindowHandle, 0xF5, 0, 0) | Out-Null
 }
 
 $setup = Get-Item dist\KitesurfSetup-*.exe
