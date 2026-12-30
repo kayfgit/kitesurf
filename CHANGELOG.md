@@ -14,6 +14,9 @@
 - The box can be dragged anywhere and stays there
 - The box can have any color, border, roundness, height and transparency. The text turns black by itself on a light box
 - Changes itself when asked: "make your box white", "move it up a little", "use Opus 5.6", "change your shortcut to Alt+C". Whatever would make it ask or pause less always needs a yes first
+- Drags with the mouse: selects part of the screen for a screenshot, moves cards and files, and uses sliders. Dropping something in the recycle bin asks first
+- Before a command runs, says in plain words what it does and shows it, cut to one line until you click it. Before a message is sent, shows the message
+- Keeps logs of every request on your PC, with the pictures Claude got, so that problems are easy to find. They can be turned off, and the oldest are deleted by themselves
 - Reads the window in front as a list of its controls, with a picture only when that isn't enough
 - Clicks, types, scrolls, presses shortcuts, opens apps and web addresses, and switches windows
 - Uses the Claude plan you have, through Claude Code
@@ -33,3 +36,5 @@
 - Puts text into Windows 11's Notepad in one piece, because it garbles fast typing
 - The benchmark and the drawing try-out show how many tokens they used and what that would cost with an API key
 - The shortcuts that record the screen, such as Win+Shift+R, no longer ask as if they ran commands
+- A command typed into the Run box no longer runs without a yes. Until now it only asked before opening the Run box, when there was no command to see yet
+- The box stays out of screenshots that Claude takes with Windows' own shortcuts

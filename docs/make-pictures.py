@@ -26,10 +26,10 @@ def drawn(folder: str, name: str) -> Image.Image:
 
 def windows() -> None:
     with tempfile.TemporaryDirectory() as folder:
-        test = ["cargo", "test", "--bin", "kitesurf", "--", "works_with_the_mouse", "can_look_different"]
+        test = ["cargo", "test", "--bin", "kitesurf", "--", "works_with_the_mouse", "can_look_different", "a_long_command"]
         subprocess.run(test, cwd=ROOT, env=os.environ | {"KITESURF_PICTURES": folder}, check=True, capture_output=True)
         page = drawn(folder, "settings-mouse").convert("RGB")
-        names = ("box-ready", "box-working", "box-asking", "look-white", "look-blue", "look-framed")
+        names = ("box-ready", "box-working", "command-cut", "look-white", "look-blue", "look-framed")
         boxes = [drawn(folder, name) for name in names]
 
     # The settings window, with the round corners and the thin line that Windows adds.
