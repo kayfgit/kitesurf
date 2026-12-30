@@ -9,6 +9,7 @@ pub mod overlay;
 pub mod paint;
 pub mod picture;
 pub mod reader;
+pub mod save;
 pub mod shell;
 pub mod startup;
 pub mod windows_list;

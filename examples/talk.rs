@@ -10,6 +10,7 @@ fn main() {
     use kitesurf::risk::{Target, pressed};
     use kitesurf::runner::{Desk, Person, Runner};
     use kitesurf::screen::{Control, Observation, Picture, Rect, Role};
+    use kitesurf::settings::Settings;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
@@ -174,9 +175,20 @@ fn main() {
         }
     }
 
-    struct Agrees;
+    /// Says yes to everything, and has settings of its own, away from the real ones.
+    struct Agrees(Settings);
     impl Person for Agrees {
-        fn show(&mut self, _: &str) {}
+        fn show(&mut self, simply: &str, _: &str) {
+            println!("    [{simply}]");
+        }
+        fn settings(&self) -> Settings {
+            self.0.clone()
+        }
+        fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+            println!("    {name} = {value}");
+            self.0 = self.0.with(name, value).unwrap_or(self.0.clone());
+            Ok(())
+        }
         fn confirm(&mut self, what: &str, why: &str) -> bool {
             println!("    (asked: {what}? It {why}.)");
             true
@@ -202,9 +214,9 @@ fn main() {
         }
     }
 
-    let model = std::env::var("KITESURF_MODEL").unwrap_or_else(|_| kitesurf::settings::Settings::default().model);
+    let model = std::env::var("KITESURF_MODEL").unwrap_or_else(|_| Settings::default().model);
     let start =
-        || ClaudeCode::start(&Launch { program: find_claude(), model: model.clone(), system: kitesurf::prompt::SYSTEM.into() });
+        || ClaudeCode::start(&Launch { program: find_claude(), model: model.clone(), system: kitesurf::prompt::system() });
     let mut brain = Traced(start().expect("Claude Code starts"), std::env::var_os("KITESURF_TRACE").is_some());
     let mut chat = Chat {
         page: Page::Channel,
@@ -214,8 +226,8 @@ fn main() {
         focus: String::new(),
         selected: false,
     };
-    let settings =
-        kitesurf::settings::Settings { safe_mode: !std::env::args().any(|arg| arg == "--unsafe"), ..Default::default() };
+    let settings = Settings { safe_mode: !std::env::args().any(|arg| arg == "--unsafe"), ..Default::default() };
+    let mut agrees = Agrees(settings.clone());
     let mut talk = kitesurf::prompt::Talk::default();
     for request in std::env::args().skip(1) {
         match request.as_str() {
@@ -226,7 +238,7 @@ fn main() {
                 println!("> {request}");
                 let (began, stop) = (Instant::now(), AtomicBool::new(false));
                 let outcome =
-                    Runner { brain: &mut brain, desk: &mut chat, person: &mut Agrees, stop: &stop, ask_before: settings.asks() }
+                    Runner { brain: &mut brain, desk: &mut chat, person: &mut agrees, stop: &stop, ask_before: settings.asks() }
                         .run(&talk.say(&request));
                 talk.heard(&outcome);
                 println!("  {outcome:?} after {:.1} s", began.elapsed().as_secs_f64());

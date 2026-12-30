@@ -11,15 +11,32 @@ use crate::trail::Style;
 #[cfg(windows)]
 use crate::win::guard::Pause;
 
-/// Where on the screen the box opens.
+/// Where on the screen the box is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Top,
     Middle,
     Bottom,
+    /// Where the user put it: the middle of its lower edge in the lower half of the screen, and of its upper
+    /// edge in the upper half. That edge stays where it is when the box grows.
+    At(i32, i32),
+}
+
+/// What the box says while Claude is working.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Steps {
+    /// What Claude says it's doing and why.
+    Reasons,
+    /// Only what's happening, in a few calm words.
+    Simple,
+    /// Everything, as it happens.
+    Every,
 }
 
 const PLACES: [(&str, Place); 3] = [("top", Place::Top), ("middle", Place::Middle), ("bottom", Place::Bottom)];
+const STEPS: [(&str, Steps); 3] = [("reasons", Steps::Reasons), ("simple", Steps::Simple), ("every", Steps::Every)];
+/// Goes with the other colors.
+const AUTO: &str = "auto";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -42,10 +59,21 @@ pub struct Settings {
     pub pause_time: u32,
     pub drawing_speed: u32,
     pub box_place: Place,
+    pub box_drag: bool,
     pub box_width: u32,
+    pub box_height: u32,
     pub box_size: u32,
     pub box_seconds: u32,
     pub box_focus: bool,
+    pub box_steps: Steps,
+    pub box_color: String,
+    pub box_text: String,
+    pub box_opacity: u32,
+    pub box_corners: u32,
+    pub box_border: u32,
+    pub box_border_color: String,
+    pub box_icon: bool,
+    pub box_motion: bool,
     pub keep_ready: u32,
 }
 
@@ -69,10 +97,21 @@ impl Default for Settings {
             pause_time: 1000,
             drawing_speed: 100,
             box_place: Place::Bottom,
+            box_drag: true,
             box_width: 560,
+            box_height: 0,
             box_size: 100,
             box_seconds: 8,
             box_focus: true,
+            box_steps: Steps::Reasons,
+            box_color: "black".into(),
+            box_text: AUTO.into(),
+            box_opacity: 100,
+            box_corners: 20,
+            box_border: 1,
+            box_border_color: AUTO.into(),
+            box_icon: true,
+            box_motion: true,
             keep_ready: 150,
         }
     }
@@ -88,14 +127,16 @@ pub enum Page {
     Mouse,
     Pausing,
     Box,
+    Look,
 }
 
-pub const PAGES: [(Page, &str); 5] = [
+pub const PAGES: [(Page, &str); 6] = [
     (Page::General, "General"),
     (Page::Safety, "Safety"),
     (Page::Mouse, "Mouse"),
     (Page::Pausing, "Pausing"),
     (Page::Box, "Box"),
+    (Page::Look, "Look"),
 ];
 
 /// What a setting can be.
@@ -116,6 +157,8 @@ pub enum Kind {
     Choice(&'static [(&'static str, &'static str)]),
     Risks,
     Color,
+    /// A color, or "auto" for one that goes with the others.
+    AutoColor,
     Text,
 }
 
@@ -158,11 +201,32 @@ impl Setting {
                 format!(" From {least} to {most}{unit}.")
             }
             Kind::Choice(values) => {
-                format!(" One of these: {}.", values.iter().map(|(value, _)| *value).collect::<Vec<_>>().join(", "))
+                let point = if self.name == "box_place" {
+                    " Or a point such as 960,1000: the middle of its lower edge, or of its upper edge in the upper half of the screen."
+                } else {
+                    ""
+                };
+                format!(" One of these: {}.{point}", values.iter().map(|(value, _)| *value).collect::<Vec<_>>().join(", "))
             }
             Kind::Risks => format!(" Any of these: {}.", risk::ALL.map(Risk::name).join(", ")),
             Kind::Color => " A color such as white, red or cyan, or a code such as #00aaff.".into(),
+            Kind::AutoColor => " A color such as white or #00aaff, or auto.".into(),
             Kind::Text => String::new(),
+        }
+    }
+
+    /// The same for Claude, in as few words as possible.
+    fn briefly(&self) -> String {
+        let name = self.name;
+        match self.kind {
+            Kind::Switch => format!("{name} on/off"),
+            Kind::Number { least, most, unit, .. } => format!("{name} {least}-{most} {unit}"),
+            Kind::Choice(values) => format!("{name} {}", values.iter().map(|(value, _)| *value).collect::<Vec<_>>().join("/")),
+            Kind::Risks => format!("{name} any of {}", risk::ALL.map(Risk::name).join(" ")),
+            Kind::Color => format!("{name} COLOR"),
+            Kind::AutoColor => format!("{name} COLOR/auto"),
+            Kind::Text if name == "hotkey" => format!("{name} such as alt+w"),
+            Kind::Text => format!("{name} programs such as bank.exe"),
         }
     }
 
@@ -305,16 +369,15 @@ pub const ALL: &[Setting] = &[
         "box_place",
         Kind::Choice(&[("top", "Top"), ("middle", "Middle"), ("bottom", "Bottom")]),
         "Place",
-        "Where on the screen the box opens.",
+        "Where on the screen the box opens. You can also drag it somewhere, and it stays there.",
     ),
     setting(
         Page::Box,
-        "box_width",
-        number(320, 2000, (1600, 20), "px", ""),
-        "Width",
-        "How wide the box is, if your screen has room.",
+        "box_drag",
+        Kind::Switch,
+        "Move it with the mouse",
+        "Drag the box by its icon, or by anything on it that isn't a button.",
     ),
-    setting(Page::Box, "box_size", number(50, 300, (300, 5), "%", ""), "Size", "How large the box is, with everything in it."),
     setting(
         Page::Box,
         "box_seconds",
@@ -329,6 +392,61 @@ pub const ALL: &[Setting] = &[
         "Answer right away",
         "When Claude asks you something, you can type the answer without clicking the box first.",
     ),
+    setting(
+        Page::Box,
+        "box_steps",
+        Kind::Choice(&[("reasons", "What and why"), ("simple", "Simple"), ("every", "Every step")]),
+        "While it works",
+        "In longer tasks Claude says what it's doing and why. Simple only says what's happening. Every step shows all of it, as fast as it happens.",
+    ),
+    setting(
+        Page::Look,
+        "box_width",
+        number(320, 2000, (1600, 20), "px", ""),
+        "Width",
+        "How wide the box is, if your screen has room.",
+    ),
+    setting(
+        Page::Look,
+        "box_height",
+        number(0, 1000, (400, 10), "px", "Fits the text"),
+        "Height",
+        "The least the box takes. It still grows when there's more to say.",
+    ),
+    setting(Page::Look, "box_size", number(50, 300, (300, 5), "%", ""), "Size", "How large the box is, with everything in it."),
+    setting(Page::Look, "box_color", Kind::Color, "Box color", "The background of the box."),
+    setting(
+        Page::Look,
+        "box_text",
+        Kind::AutoColor,
+        "Text color",
+        "The words, the icon and the buttons. With auto they're white on a dark box and black on a light one.",
+    ),
+    setting(
+        Page::Look,
+        "box_opacity",
+        number(10, 100, (100, 5), "%", ""),
+        "Opacity",
+        "Less than 100 lets what's behind the box shine through.",
+    ),
+    setting(
+        Page::Look,
+        "box_corners",
+        number(0, 100, (40, 1), "px", "Square"),
+        "Round corners",
+        "How round the corners of the box are.",
+    ),
+    setting(Page::Look, "box_border", number(0, 20, (8, 1), "px", "None"), "Border", "How thick the line around the box is."),
+    setting(Page::Look, "box_border_color", Kind::AutoColor, "Border color", "With auto it's a faint line."),
+    setting(Page::Look, "box_icon", Kind::Switch, "Icon", "Shows the kite in the box."),
+    setting(
+        Page::Look,
+        "box_motion",
+        Kind::Switch,
+        "Moving icon",
+        "The kite fades in and out while Claude is working. It costs next to nothing.",
+    )
+    .needs("box_icon"),
 ];
 
 fn on_off(value: bool) -> String {
@@ -359,6 +477,7 @@ impl Settings {
     }
 
     fn set(&mut self, name: &str, value: &str) -> Option<()> {
+        let auto_or_color = || (value == AUTO || ink::color(value).is_some()).then(|| value.to_owned());
         // Too little becomes the least that works.
         let number = || match ALL.iter().find(|setting| setting.name == name)?.kind {
             Kind::Number { least, most, .. } => value.parse::<u32>().ok().filter(|n| *n <= most).map(|n| n.max(least)),
@@ -391,7 +510,11 @@ impl Settings {
             "mouse_trail_recorded" => self.mouse_trail_recorded = is_on(value)?,
             "mouse_glide" => self.mouse_glide = number()?,
             "mouse_return" => self.mouse_return = is_on(value)?,
-            "box_place" => self.box_place = PLACES.iter().find(|(name, _)| *name == value.to_lowercase())?.1,
+            "box_place" => {
+                let known = PLACES.iter().find(|(name, _)| *name == value.to_lowercase()).map(|(_, place)| *place);
+                self.box_place = known.or_else(|| point(value).map(|(x, y)| Place::At(x, y)))?;
+            }
+            "box_drag" => self.box_drag = is_on(value)?,
             "pause_mouse" => self.pause_mouse = is_on(value)?,
             "pause_keyboard" => self.pause_keyboard = is_on(value)?,
             "pause_time" => self.pause_time = number()?,
@@ -400,9 +523,22 @@ impl Settings {
                 self.drawing_speed = if speed == 0 { 0 } else { speed.max(10) };
             }
             "box_width" => self.box_width = number()?,
+            "box_height" => self.box_height = number()?,
             "box_size" => self.box_size = number()?,
             "box_seconds" => self.box_seconds = number()?,
             "box_focus" => self.box_focus = is_on(value)?,
+            "box_steps" => self.box_steps = STEPS.iter().find(|(name, _)| *name == value.to_lowercase())?.1,
+            "box_color" => {
+                ink::color(value)?;
+                self.box_color = value.into();
+            }
+            "box_text" => self.box_text = auto_or_color()?,
+            "box_opacity" => self.box_opacity = number()?,
+            "box_corners" => self.box_corners = number()?,
+            "box_border" => self.box_border = number()?,
+            "box_border_color" => self.box_border_color = auto_or_color()?,
+            "box_icon" => self.box_icon = is_on(value)?,
+            "box_motion" => self.box_motion = is_on(value)?,
             "keep_ready" => self.keep_ready = number()?,
             _ => {}
         }
@@ -424,15 +560,29 @@ impl Settings {
             "mouse_trail_recorded" => on_off(self.mouse_trail_recorded),
             "mouse_glide" => self.mouse_glide.to_string(),
             "mouse_return" => on_off(self.mouse_return),
-            "box_place" => PLACES.iter().find(|(_, place)| *place == self.box_place).map_or("", |(name, _)| name).into(),
+            "box_place" => match self.box_place {
+                Place::At(x, y) => format!("{x},{y}"),
+                place => PLACES.iter().find(|(_, known)| *known == place).map_or("", |(name, _)| name).into(),
+            },
+            "box_drag" => on_off(self.box_drag),
             "pause_mouse" => on_off(self.pause_mouse),
             "pause_keyboard" => on_off(self.pause_keyboard),
             "pause_time" => self.pause_time.to_string(),
             "drawing_speed" => self.drawing_speed.to_string(),
             "box_width" => self.box_width.to_string(),
+            "box_height" => self.box_height.to_string(),
             "box_size" => self.box_size.to_string(),
             "box_seconds" => self.box_seconds.to_string(),
             "box_focus" => on_off(self.box_focus),
+            "box_steps" => STEPS.iter().find(|(_, steps)| *steps == self.box_steps).map_or("", |(name, _)| name).into(),
+            "box_color" => self.box_color.clone(),
+            "box_text" => self.box_text.clone(),
+            "box_opacity" => self.box_opacity.to_string(),
+            "box_corners" => self.box_corners.to_string(),
+            "box_border" => self.box_border.to_string(),
+            "box_border_color" => self.box_border_color.clone(),
+            "box_icon" => on_off(self.box_icon),
+            "box_motion" => on_off(self.box_motion),
             "keep_ready" => self.keep_ready.to_string(),
             _ => String::new(),
         }
@@ -461,6 +611,66 @@ impl Settings {
         if self.safe_mode { &self.ask_before } else { &[] }
     }
 
+    /// The same with one of them changed. None if the value makes no sense.
+    pub fn with(&self, name: &str, value: &str) -> Option<Self> {
+        let mut new = self.clone();
+        new.set(name, value).map(|()| new)
+    }
+
+    /// Whether these protect the user less than the ones before. Claude may never decide that by itself: what
+    /// it reads on the screen could talk it into it.
+    pub fn protects_less_than(&self, before: &Self) -> bool {
+        let asks_less = before.asks().iter().any(|risk| !self.asks().contains(risk));
+        let list = |settings: &Self| settings.off_limits.iter().map(|program| program.to_lowercase()).collect::<Vec<_>>();
+        let (now, then) = (list(self), list(before));
+        let forgets = then.iter().any(|program| !now.contains(program));
+        let waits_less = (before.pause_mouse && !self.pause_mouse)
+            || (before.pause_keyboard && !self.pause_keyboard)
+            || self.pause_time < before.pause_time;
+        asks_less || forgets || waits_less
+    }
+
+    /// What a setting would be after `set NAME VALUE` from Claude, as it's written in the file. Besides what the
+    /// file takes, a number can be more or less than now, as in `+20`, and `normal` is what it was at first. Err
+    /// holds what to tell Claude.
+    pub fn resolve(&self, name: &str, value: &str) -> Result<String, String> {
+        let setting = ALL.iter().find(|setting| setting.name == name).ok_or_else(|| {
+            format!(
+                "there's no such setting. These are: {}",
+                ALL.iter().map(|setting| setting.name).collect::<Vec<_>>().join(", ")
+            )
+        })?;
+        let mut value = value.trim().trim_matches('"').to_owned();
+        if matches!(value.to_lowercase().as_str(), "normal" | "default" | "reset") {
+            return Ok(Self::default().get(name));
+        }
+        match setting.kind {
+            Kind::Number { least, most, unit, .. } => {
+                let bare = value.trim_end_matches(unit).trim();
+                let now: i64 = self.get(name).parse().unwrap_or(0);
+                let by = bare.starts_with(['+', '-']).then(|| bare.parse::<i64>().ok()).flatten();
+                value = by.map_or(bare.into(), |by| now.saturating_add(by).clamp(least.into(), most.into()).to_string());
+            }
+            // Any other model could be one that doesn't exist, and then nothing would work anymore.
+            Kind::Choice(values) if name != "box_place" => {
+                let is_it = |(known, label): &&(&str, &str)| [known, label].iter().any(|word| word.eq_ignore_ascii_case(&value));
+                value = values.iter().find(is_it).ok_or_else(|| setting.problem())?.0.into();
+            }
+            Kind::Color | Kind::AutoColor | Kind::Risks => value = value.to_lowercase(),
+            _ => {}
+        }
+        // One that isn't understood would become everything, which is right for the file but not here.
+        let unknown_risk =
+            setting.kind == Kind::Risks && list(&value).any(|word| risk::ALL.iter().all(|risk| risk.name() != word));
+        let new = if unknown_risk || value.contains(['\r', '\n']) { None } else { self.with(name, &value) };
+        new.map(|new| new.get(name)).ok_or_else(|| setting.problem())
+    }
+
+    /// For Claude: what each setting is now, and what it does.
+    pub fn describe(&self) -> String {
+        ALL.iter().map(|setting| format!("{} = {}  ({})\n", setting.name, self.get(setting.name), setting.about)).collect()
+    }
+
     /// The streak behind the mouse, unless it's turned off.
     pub fn trail(&self) -> Option<Style> {
         self.mouse_trail.then(|| Style {
@@ -477,6 +687,18 @@ impl Settings {
         let quiet = Duration::from_millis(self.pause_time.into());
         Pause { mouse: self.pause_mouse, keyboard: self.pause_keyboard, quiet }
     }
+}
+
+/// For Claude: every setting, and what it can be.
+pub fn names() -> String {
+    ALL.iter().map(Setting::briefly).collect::<Vec<_>>().join(", ")
+}
+
+/// "960,1000", as two whole numbers.
+pub fn point(text: &str) -> Option<(i32, i32)> {
+    let (x, y) = text.split_once(',')?;
+    let number = |text: &str| text.trim().parse::<i16>().ok().map(i32::from);
+    Some((number(x)?, number(y)?))
 }
 
 const WHITE: Color = [1.0; 4];
@@ -569,11 +791,22 @@ mod tests {
             pause_keyboard: false,
             pause_time: 0,
             drawing_speed: 250,
-            box_place: Place::Top,
+            box_place: Place::At(-400, 1010),
+            box_drag: false,
             box_width: 800,
+            box_height: 200,
             box_size: 150,
             box_seconds: 0,
             box_focus: false,
+            box_steps: Steps::Every,
+            box_color: "white".into(),
+            box_text: "#112233".into(),
+            box_opacity: 60,
+            box_corners: 0,
+            box_border: 3,
+            box_border_color: "red".into(),
+            box_icon: false,
+            box_motion: false,
             keep_ready: 20,
         };
         assert_eq!(Settings::parse(&settings.to_text()), settings);
@@ -611,7 +844,7 @@ mod tests {
                 Kind::Switch => vec!["on".into(), "off".into()],
                 Kind::Number { least, most, usual, step, .. } => {
                     let value: u32 = value.parse().unwrap();
-                    assert!(least <= value && value < usual && usual <= most, "{name}");
+                    assert!(least <= value && value <= usual && usual <= most, "{name}");
                     assert!((value - least).is_multiple_of(step) && (usual - least).is_multiple_of(step), "{name}");
                     vec![least.to_string(), most.to_string()]
                 }
@@ -621,6 +854,7 @@ mod tests {
                 }
                 Kind::Risks => vec!["money".into()],
                 Kind::Color => vec!["#00aaff".into()],
+                Kind::AutoColor => vec!["#00aaff".into(), "auto".into()],
                 Kind::Text => vec!["ctrl+f5".into()],
             };
             for other in others {
@@ -664,7 +898,7 @@ mod tests {
     fn bad_values_fall_back() {
         let text = "\u{FEFF}hotkey = w\nmodel = x --dangerously\nnonsense\noff_limits = , ,\nother = 1\nsafe_mode = maybe
             ask_before = sending, deletin\nmouse_trail_color = blurple-ish\nmouse_trail_size = big\nmouse_glide = -5
-            box_place = left\nbox_width = wide\nbox_size = 301\nbox_seconds = 99999999999\npause_mouse = sometimes
+            box_place = left\nbox_text = loud\nbox_steps = some\nbox_corners = 101\nbox_width = wide\nbox_size = 301\nbox_seconds = 99999999999\npause_mouse = sometimes
             pause_time = 60001\ndrawing_speed = fast\n; mouse_trail = off";
         assert_eq!(Settings::parse(text), Settings::default());
         assert_eq!(Settings::parse("ask_before =").ask_before, risk::ALL, "that's what safe_mode is for");
@@ -675,6 +909,63 @@ mod tests {
         let settings = Settings::parse("drawing_speed = 1\nbox_width = 5\nbox_size = 0");
         assert_eq!((settings.drawing_speed, settings.box_width, settings.box_size), (10, 320, 50));
         assert_eq!(Settings::parse("drawing_speed = 0").drawing_speed, 0, "without the animation");
+    }
+
+    #[test]
+    fn claude_can_say_more_or_less_or_normal() {
+        let now = Settings { box_width: 700, model: "claude-next".into(), ..Settings::default() };
+        for (name, value, expected) in [
+            ("box_width", "+100", "800"),
+            ("box_width", "-9000", "320"),
+            ("box_width", "900px", "900"),
+            ("box_width", "normal", "560"),
+            ("box_size", "120%", "120"),
+            ("model", "Opus", "claude-opus-5-6"),
+            ("model", "claude-haiku-5-5", "claude-haiku-5-5"),
+            ("hotkey", "Alt+C", "Alt+C"),
+            ("box_color", "White", "white"),
+            ("box_text", "auto", "auto"),
+            ("box_place", "1500, 90", "1500,90"),
+            ("safe_mode", "off", "off"),
+            ("off_limits", "bank.exe", "bank.exe"),
+        ] {
+            assert_eq!(now.resolve(name, value).as_deref(), Ok(expected), "{name} {value}");
+        }
+        for (name, value) in [
+            ("model", "claude-made-up"),
+            ("hotkey", "c"),
+            ("box_width", "wide"),
+            ("box_width", "9999"),
+            ("box_color", "auto"),
+            ("ask_before", "money, nonsense"),
+            ("off_limits", "a.exe\nsafe_mode = off"),
+            ("password", "1"),
+        ] {
+            assert!(now.resolve(name, value).is_err(), "{name} {value}");
+        }
+    }
+
+    #[test]
+    fn knows_when_the_user_would_be_less_safe() {
+        let now = Settings { off_limits: vec!["bank.exe".into()], ..Settings::default() };
+        let with = |name: &str, value: &str| now.with(name, value).unwrap();
+        for (name, value) in [
+            ("safe_mode", "off"),
+            ("ask_before", "money"),
+            ("off_limits", ""),
+            ("off_limits", "other.exe"),
+            ("pause_mouse", "off"),
+            ("pause_keyboard", "off"),
+            ("pause_time", "0"),
+        ] {
+            assert!(with(name, value).protects_less_than(&now), "{name} {value}");
+            assert!(!now.protects_less_than(&with(name, value)) || value == "other.exe", "{name} {value}, the other way");
+        }
+        for (name, value) in [("off_limits", "Bank.exe, other.exe"), ("model", "claude-opus-5-6"), ("box_color", "white")] {
+            assert!(!with(name, value).protects_less_than(&now), "{name} {value}");
+        }
+        let off = with("safe_mode", "off");
+        assert!(!Settings { ask_before: vec![Risk::Money], ..off.clone() }.protects_less_than(&off), "nothing asks already");
     }
 
     #[test]

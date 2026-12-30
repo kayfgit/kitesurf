@@ -1,20 +1,21 @@
 // Blackout: pure black, greys for structure, white as the only accent. Colour is kept for meaning.
+// ui.rs replaces these for a box in the user's own colors.
 export global Theme {
     // One pixel at the normal size; the box_size setting changes it.
     in property <length> unit: 1px;
     out property <string> font: "Segoe UI Variable Text";
-    out property <brush> back: #000000;
-    out property <brush> raised: #0e0e0e;
-    out property <brush> raised-hover: #1a1a1a;
-    out property <brush> line: #262626;
-    out property <brush> edge: #4a4a4a;
-    out property <brush> chosen: #1c1c1c;
-    out property <brush> text: #f5f5f5;
-    out property <brush> dim: #8a8a8a;
-    out property <brush> faint: #5c5c5c;
-    out property <brush> accent: #ffffff;
-    out property <brush> accent-hover: #d6d6d6;
-    out property <brush> on-accent: #000000;
-    out property <brush> amber: #ffb340;
-    out property <brush> red: #ff453a;
+    in property <color> back: #000000;
+    in property <color> raised: #0e0e0e;
+    in property <color> raised-hover: #1a1a1a;
+    in property <color> line: #262626;
+    out property <color> edge: #4a4a4a;
+    out property <color> chosen: #1c1c1c;
+    in property <color> text: #f5f5f5;
+    in property <color> dim: #8a8a8a;
+    out property <color> faint: #5c5c5c;
+    in property <color> accent: #ffffff;
+    in property <color> accent-hover: #d6d6d6;
+    in property <color> on-accent: #000000;
+    in property <color> amber: #ffb340;
+    in property <color> red: #ff453a;
 }

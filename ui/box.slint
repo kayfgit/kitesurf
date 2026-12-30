@@ -2,13 +2,15 @@ import { Theme } from "theme.slint";
 
 export enum Mode { ready, working, asking, finished, failed }
 
+export enum Drag { start, move, end }
+
 component Action inherits Rectangle {
     in property <string> text;
     in property <string> shortcut;
     in property <bool> main;
     callback clicked;
     height: 32 * Theme.unit;
-    border-radius: 8 * Theme.unit;
+    border-radius: self.height / 2;
     border-width: main ? 0px : 1px;
     border-color: Theme.line;
     background: main ? (touch.has-hover ? Theme.accent-hover : Theme.accent) : (touch.has-hover ? Theme.raised-hover : Theme.raised);
@@ -20,21 +22,64 @@ component Action inherits Rectangle {
         padding-right: 14 * Theme.unit;
         spacing: 8 * Theme.unit;
         Text { text: root.text; color: root.main ? Theme.on-accent : Theme.text; font-size: 13 * Theme.unit; font-weight: 600; vertical-alignment: center; accessible-role: none; }
-        Text { text: root.shortcut; color: root.main ? #555555 : Theme.dim; font-size: 12 * Theme.unit; vertical-alignment: center; accessible-role: none; }
+        Text { text: root.shortcut; color: root.main ? Theme.on-accent : Theme.dim; opacity: root.main ? 0.6 : 1; font-size: 12 * Theme.unit; vertical-alignment: center; accessible-role: none; }
     }
     touch := TouchArea { clicked => { root.clicked(); } }
 }
 
+// A round button with a picture on it.
+component Round inherits Rectangle {
+    in property <string> label;
+    in property <bool> quiet;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked;
+    width: 28 * Theme.unit;
+    height: 28 * Theme.unit;
+    border-radius: self.height / 2;
+    border-width: quiet ? 0px : 1px;
+    border-color: Theme.line;
+    background: touch.has-hover ? Theme.raised-hover : quiet ? transparent : Theme.raised;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    @children
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+// What the box can be dragged by.
+component Handle inherits TouchArea {
+    callback drag(Drag);
+    property <bool> held;
+    pointer-event(event) => {
+        if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+            self.held = true;
+            root.drag(Drag.start);
+        } else if (self.held && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)) {
+            self.held = false;
+            root.drag(Drag.end);
+        }
+    }
+    moved => { if (self.held) { root.drag(Drag.move); } }
+}
+
 export component KitesurfBox inherits Window {
     in property <Mode> mode;
-    // What was asked for, above the status while working.
-    in property <string> request;
     in property <string> status;
     in property <string> reason;
-    in property <string> hotkey;
+    // Claude asked something, and waits for what's typed.
+    in property <bool> has-question;
     in property <length> box-width: 560px;
+    in property <length> least-height;
+    // How it looks, apart from the colors in the theme.
+    in property <color> card: Theme.back;
+    in property <length> corners: 20px;
+    in property <length> border: 1px;
+    in property <color> border-shade: #333333;
+    in property <bool> has-icon: true;
+    in property <bool> moves: true;
+    in property <bool> can-drag: true;
     in-out property <string> typed <=> input.text;
-    out property <length> content-height: content.preferred-height;
+    out property <length> content-height: max(content.preferred-height, least-height);
     changed content-height => { root.resized(); }
 
     callback submit(string);
@@ -43,6 +88,7 @@ export component KitesurfBox inherits Window {
     callback answer(bool);
     callback resized;
     callback open-settings;
+    callback drag(Drag);
 
     public function focus-input() { input.focus(); }
 
@@ -51,7 +97,8 @@ export component KitesurfBox inherits Window {
     icon: @image-url("../docs/icon.svg");
     no-frame: true;
     always-on-top: true;
-    background: Theme.back;
+    // The corners are see-through, so the card is what's visible.
+    background: transparent;
     default-font-family: Theme.font;
     default-font-size: 15 * Theme.unit;
     width: box-width;
@@ -59,94 +106,139 @@ export component KitesurfBox inherits Window {
     forward-focus: input;
 
     property <bool> can-type: mode != Mode.working && mode != Mode.asking;
+    // Everything in the first line is this tall, so that it lines up with the icon.
+    property <length> line-height: 28 * Theme.unit;
+
+    Rectangle {
+        background: root.card;
+        border-radius: min(root.corners, self.height / 2, self.width / 2);
+        border-width: root.border;
+        border-color: root.border-shade;
+    }
+    Handle { enabled: root.can-drag; drag(what) => { root.drag(what); } }
 
     content := VerticalLayout {
         width: root.width;
-        height: self.preferred-height;
-        padding: 16 * Theme.unit;
-        spacing: 10 * Theme.unit;
+        height: max(self.preferred-height, root.height);
+        alignment: center;
+        padding: 14 * Theme.unit + max(0px, root.border - 1px);
+        padding-left: self.padding + 4 * Theme.unit;
+        padding-right: self.padding;
 
-        if root.request != "" && root.mode != Mode.ready: Text {
-            text: root.request;
-            color: Theme.dim;
-            font-size: 13 * Theme.unit;
-            overflow: elide;
-        }
-        if root.mode != Mode.ready: HorizontalLayout {
-            spacing: 12 * Theme.unit;
+        HorizontalLayout {
+            spacing: 14 * Theme.unit;
+            if root.has-icon: VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    width: root.line-height;
+                    height: root.line-height;
+                    property <int> beat;
+                    kite := Image {
+                        width: 100%;
+                        height: 100%;
+                        source: @image-url("kite.svg");
+                        colorize: Theme.text;
+                        opacity: root.mode == Mode.working && root.moves ? 0.65 + 0.35 * Math.cos(parent.beat * 22.5deg) : 1;
+                        accessible-role: none;
+                    }
+                    Timer {
+                        interval: 80ms;
+                        running: root.mode == Mode.working && root.moves;
+                        triggered => { parent.beat = Math.mod(parent.beat + 1, 16); }
+                    }
+                }
+            }
             VerticalLayout {
                 horizontal-stretch: 1;
-                alignment: center;
-                spacing: 2 * Theme.unit;
-                Text {
-                    text: root.status;
-                    color: root.mode == Mode.failed ? Theme.red : root.mode == Mode.asking ? Theme.amber : Theme.text;
-                    wrap: word-wrap;
-                    accessible-role: text;
-                    accessible-label: self.text;
+                if root.mode != Mode.ready: HorizontalLayout {
+                    spacing: 12 * Theme.unit;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        padding-top: 4 * Theme.unit;
+                        padding-bottom: 4 * Theme.unit;
+                        spacing: 2 * Theme.unit;
+                        Text {
+                            text: root.status;
+                            color: root.mode == Mode.failed ? Theme.red : root.mode == Mode.asking ? Theme.amber : Theme.text;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                        }
+                        if root.mode == Mode.asking: Text { text: root.reason; color: Theme.dim; font-size: 13 * Theme.unit; wrap: word-wrap; }
+                    }
+                    if root.mode == Mode.working: VerticalLayout {
+                        alignment: start;
+                        Round {
+                            label: "Stop";
+                            clicked => { root.stop(); }
+                            Rectangle { width: 10 * Theme.unit; height: 10 * Theme.unit; border-radius: 2 * Theme.unit; background: Theme.text; }
+                        }
+                    }
                 }
-                if root.mode == Mode.asking: Text { text: root.reason; color: Theme.dim; font-size: 13 * Theme.unit; wrap: word-wrap; }
-            }
-            if root.mode == Mode.working: VerticalLayout {
-                alignment: center;
-                Action { text: "Stop"; shortcut: "Esc"; clicked => { root.stop(); } }
-            }
-        }
-        if root.mode == Mode.asking: HorizontalLayout {
-            alignment: end;
-            spacing: 8 * Theme.unit;
-            Action { text: "No"; shortcut: "Esc"; clicked => { root.answer(false); } }
-            Action { text: "Yes"; shortcut: "Ctrl+Enter"; main: true; clicked => { root.answer(true); } }
-        }
-        if root.can-type && root.mode != Mode.ready: Rectangle { height: 1px; background: Theme.line; }
+                if root.mode == Mode.asking: HorizontalLayout {
+                    padding-top: 8 * Theme.unit;
+                    alignment: end;
+                    spacing: 8 * Theme.unit;
+                    Action { text: "No"; shortcut: "Esc"; clicked => { root.answer(false); } }
+                    Action { text: "Yes"; shortcut: "Ctrl+Enter"; main: true; clicked => { root.answer(true); } }
+                }
+                if root.can-type && root.mode != Mode.ready: Rectangle { height: 8 * Theme.unit; }
 
-        // Always there, so that it keeps the keyboard and what was typed.
-        Rectangle {
-            visible: root.can-type;
-            height: root.can-type ? max(24 * Theme.unit, input.preferred-height) : 0px;
-            input := TextInput {
-                width: 100%;
-                height: 100%;
-                single-line: false;
-                wrap: word-wrap;
-                color: Theme.text;
-                selection-background-color: #ffffff;
-                selection-foreground-color: #000000;
-                font-size: 17 * Theme.unit;
-                enabled: root.can-type;
-                accessible-role: text-input;
-                accessible-label: "What should Claude do?";
-                key-pressed(event) => {
-                    if (event.text == Key.Escape) { root.dismiss(); return accept; }
-                    if (event.text == Key.Return && !event.modifiers.shift) { root.submit(self.text); return accept; }
-                    reject
+                HorizontalLayout {
+                    spacing: 12 * Theme.unit;
+                    // Always there, so that it keeps the keyboard and what was typed.
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        visible: root.can-type;
+                        height: root.can-type ? max(root.line-height, input.preferred-height) : 0px;
+                        input := TextInput {
+                            width: 100%;
+                            height: 100%;
+                            single-line: false;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                            color: Theme.text;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.on-accent;
+                            font-size: 16 * Theme.unit;
+                            enabled: root.can-type;
+                            accessible-role: text-input;
+                            accessible-label: "What should Claude do?";
+                            key-pressed(event) => {
+                                if (event.text == Key.Escape) { root.dismiss(); return accept; }
+                                if (event.text == Key.Return && !event.modifiers.shift) { root.submit(self.text); return accept; }
+                                reject
+                            }
+                        }
+                        if input.text == "" && input.preedit-text == "": Text {
+                            x: 0;
+                            width: 100%;
+                            height: 100%;
+                            vertical-alignment: center;
+                            text: root.mode == Mode.ready ? "What should Claude do?" : root.has-question ? "Your answer" : "Ask for something else";
+                            overflow: elide;
+                            color: Theme.dim;
+                            font-size: 16 * Theme.unit;
+                            accessible-role: none;
+                        }
+                        // With nothing in it to select, the box can be dragged by it too.
+                        if input.text == "" && root.can-drag: Handle {
+                            mouse-cursor: text;
+                            drag(what) => { root.drag(what); }
+                            clicked => { input.focus(); }
+                        }
+                    }
+                    if root.can-type: VerticalLayout {
+                        alignment: end;
+                        settings := Round {
+                            label: "Settings";
+                            quiet: true;
+                            clicked => { root.open-settings(); }
+                            Image { width: 18 * Theme.unit; height: 18 * Theme.unit; source: @image-url("sliders.svg"); colorize: settings.hovered ? Theme.text : Theme.dim; accessible-role: none; }
+                        }
+                    }
                 }
-            }
-            if input.text == "" && input.preedit-text == "": Text {
-                x: 0;
-                height: 100%;
-                vertical-alignment: center;
-                text: root.mode == Mode.ready ? "What should Claude do?" : "Answer, or ask for something else";
-                color: Theme.dim;
-                font-size: 17 * Theme.unit;
-                accessible-role: none;
-            }
-        }
-        if root.can-type: HorizontalLayout {
-            Text {
-                horizontal-stretch: 1;
-                text: "Enter to start   ·   Esc to close   ·   " + root.hotkey + " to open or stop";
-                color: Theme.dim;
-                font-size: 12 * Theme.unit;
-                overflow: elide;
-            }
-            Text {
-                text: "Settings";
-                color: settings.has-hover ? Theme.text : Theme.dim;
-                font-size: 12 * Theme.unit;
-                accessible-role: button;
-                accessible-action-default => { root.open-settings(); }
-                settings := TouchArea { mouse-cursor: pointer; clicked => { root.open-settings(); } }
             }
         }
     }

@@ -34,7 +34,16 @@ jobs:
 
       # On a real window, which nobody minds here.
       - name: Test on the screen
-        run: cargo test --locked --test desktop --test drawing -- --ignored
+        run: cargo test --locked --test desktop --test drawing --test box -- --ignored --test-threads 1
+
+      # How the box really looked, for whoever wants to see it.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen
+          path: target/screen/*.bmp
+          if-no-files-found: ignore
+          retention-days: 7
 
   dependencies:
     # Known security problems, licenses and where the code comes from; the rules are in deny.toml.

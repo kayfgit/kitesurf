@@ -39,8 +39,14 @@ pub enum Action {
     Wait(u32),
     /// On the screen itself, over everything.
     Draw(Change),
+    /// Change one of Kitesurf's own settings: its name and its new value.
+    Set(String, String),
+    /// Ask what Kitesurf's settings are.
+    Settings,
     /// Ask for a picture, when the list of controls isn't enough.
     Look,
+    /// Tell the user what's being done and why, while going on.
+    Say(String),
     /// Finished, with what to tell the user.
     Done(String),
     /// Stop and ask the user something.
@@ -179,8 +185,14 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
             argument.split(' ').next().and_then(|s| s.parse().ok()).unwrap_or(USUAL_WAIT).clamp(1, LONGEST_WAIT),
         )),
         "look" => Some(Action::Look),
+        "set" => argument.split_once([' ', '=']).and_then(|(name, value)| {
+            let value = value.trim().trim_start_matches('=').trim();
+            (!value.is_empty()).then(|| Action::Set(name.to_lowercase().replace('-', "_"), value.into()))
+        }),
+        "settings" => Some(Action::Settings),
         verb if ink::is_verb(verb) => ink::parse(verb, argument).map(Action::Draw),
         "done" => Some(Action::Done(unescape(argument))),
+        "say" => text(argument).map(Action::Say),
         "ask" => text(argument).map(Action::Ask),
         _ => None,
     };
@@ -316,6 +328,12 @@ mod tests {
         assert_eq!(action("scroll up 99"), Action::Scroll(Direction::Up, 30));
         assert_eq!(action("wait"), Action::Wait(USUAL_WAIT));
         assert_eq!(action("look"), Action::Look);
+        for line in ["set box_width 700", "set box-width = 700", "set Box_Width=700"] {
+            assert_eq!(action(line), Action::Set("box_width".into(), "700".into()), "{line}");
+        }
+        assert_eq!(action("set box_place by -60,-40"), Action::Set("box_place".into(), "by -60,-40".into()));
+        assert_eq!(action("settings"), Action::Settings);
+        assert_eq!(action("say Opening OBS, it can record"), Action::Say("Opening OBS, it can record".into()));
         assert_eq!(action("done"), Action::Done(String::new()));
         assert_eq!(action("ask Which Maria?"), Action::Ask("Which Maria?".into()));
     }
@@ -356,7 +374,9 @@ mod tests {
 
     #[test]
     fn nonsense_is_reported_and_blank_lines_are_not() {
-        for line in ["Sure, I'll click that", "click", "click save", "type", "scroll sideways", "key", "open"] {
+        for line in
+            ["Sure, I'll click that", "click", "click save", "type", "scroll sideways", "key", "open", "set", "set box_width"]
+        {
             assert!(matches!(parse_line(line), Some(Err(_))), "{line}");
         }
         for line in ["", "   ", "```", "```text"] {

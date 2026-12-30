@@ -11,6 +11,7 @@ fn main() {
     use kitesurf::risk::Target;
     use kitesurf::runner::{Desk, Person, Runner};
     use kitesurf::screen::{Control, Observation, Picture, Rect, Role};
+    use kitesurf::settings::Settings;
     use kitesurf::win::paint::paint;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
@@ -90,9 +91,17 @@ fn main() {
         }
     }
 
-    struct Quiet;
+    /// Has settings of its own, away from the real ones.
+    struct Quiet(Settings);
     impl Person for Quiet {
-        fn show(&mut self, _: &str) {}
+        fn settings(&self) -> Settings {
+            self.0.clone()
+        }
+        fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+            self.0 = self.0.with(name, value).unwrap_or(self.0.clone());
+            Ok(())
+        }
+        fn show(&mut self, _: &str, _: &str) {}
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
@@ -126,9 +135,10 @@ fn main() {
         }
     }
 
-    let model = std::env::var("KITESURF_MODEL").unwrap_or_else(|_| kitesurf::settings::Settings::default().model);
+    let mut quiet = Quiet(Settings::default());
+    let model = std::env::var("KITESURF_MODEL").unwrap_or_else(|_| Settings::default().model);
     let start =
-        || ClaudeCode::start(&Launch { program: find_claude(), model: model.clone(), system: kitesurf::prompt::SYSTEM.into() });
+        || ClaudeCode::start(&Launch { program: find_claude(), model: model.clone(), system: kitesurf::prompt::system() });
     let mut brain =
         Traced(start().expect("Claude Code starts"), std::env::var_os("KITESURF_TRACE").is_some(), Instant::now(), String::new());
     std::thread::sleep(Duration::from_secs(3));
@@ -149,7 +159,7 @@ fn main() {
         let asked = desk.began.elapsed().as_secs_f64();
         let stop = AtomicBool::new(false);
         let outcome =
-            Runner { brain: &mut brain, desk: &mut desk, person: &mut Quiet, stop: &stop, ask_before: &kitesurf::risk::ALL }
+            Runner { brain: &mut brain, desk: &mut desk, person: &mut quiet, stop: &stop, ask_before: &kitesurf::risk::ALL }
                 .run(&request);
         let done = desk.began.elapsed().as_secs_f64();
         let first = desk.first.map_or(0.0, |first| first - asked);

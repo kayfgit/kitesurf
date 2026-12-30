@@ -172,7 +172,7 @@ export component Swatch inherits Press {
     height: 26px;
     ring-radius: 16px;
     Rectangle { border-radius: self.height / 2; border-width: root.on ? 2px : root.hovered ? 1px : 0px; border-color: Theme.accent; }
-    Rectangle { width: 16px; height: 16px; border-radius: 8px; background: root.shade; }
+    Rectangle { width: 16px; height: 16px; border-radius: 8px; background: root.shade; border-width: root.shade == #000000 ? 1px : 0px; border-color: Theme.edge; }
 }
 
 export component Field inherits Rectangle {

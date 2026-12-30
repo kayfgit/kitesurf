@@ -60,7 +60,7 @@ fn main() {
             scope.spawn(|| {
                 while let Some((round, name)) = jobs.get(next.fetch_add(1, SeqCst)) {
                     let app = apps::all(*round).into_iter().find(|(other, _)| other == name).expect("the app").1;
-                    let launch = Launch { program: find_claude(), model: model.clone(), system: kitesurf::prompt::SYSTEM.into() };
+                    let launch = Launch { program: find_claude(), model: model.clone(), system: kitesurf::prompt::system() };
                     let mut brain = Traced(ClaudeCode::start(&launch).expect("Claude Code starts"), String::new());
                     // As in the real app, where it starts while the request is being typed.
                     std::thread::sleep(Duration::from_secs(3));
