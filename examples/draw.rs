@@ -138,7 +138,9 @@ fn main() {
         desk.first = None;
         let asked = desk.began.elapsed().as_secs_f64();
         let stop = AtomicBool::new(false);
-        let outcome = Runner { brain: &mut brain, desk: &mut desk, person: &mut Quiet, stop: &stop }.run(&request);
+        let outcome =
+            Runner { brain: &mut brain, desk: &mut desk, person: &mut Quiet, stop: &stop, ask_before: &kitesurf::risk::ALL }
+                .run(&request);
         let done = desk.began.elapsed().as_secs_f64();
         let first = desk.first.map_or(0.0, |first| first - asked);
         println!("{index} \"{request}\": first line after {first:.2} s, done after {:.2} s, {outcome:?}", done - asked);

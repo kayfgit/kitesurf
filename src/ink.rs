@@ -292,7 +292,7 @@ fn fill(word: &str) -> Option<Option<Color>> {
     if matches!(word, "none" | "transparent") { Some(None) } else { color(word).map(Some) }
 }
 
-fn color(word: &str) -> Option<Color> {
+pub fn color(word: &str) -> Option<Color> {
     let word = word.trim_end_matches(',').to_lowercase();
     let known = COLORS.iter().find(|(name, _)| *name == word).map(|(_, rgb)| *rgb);
     let rgb = known.or_else(|| {

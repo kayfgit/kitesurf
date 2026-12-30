@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use kitesurf::action::Chord;
 use kitesurf::runner::Outcome;
-use kitesurf::settings::Settings;
+use kitesurf::settings::{Place, Settings};
 use kitesurf::win::guard::{self, STOP};
 use kitesurf::win::windows_list;
 
@@ -32,8 +32,6 @@ use crate::worker;
 
 slint::include_modules!();
 
-/// How long a good result stays on the screen if nobody touches the box.
-const SHOW_RESULT: Duration = Duration::from_secs(8);
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
 struct Open {
@@ -41,6 +39,7 @@ struct Open {
     /// The window the user was in, which gets the keyboard back.
     before: Option<HWND>,
     closing: Timer,
+    place: Place,
 }
 
 thread_local! {
@@ -90,6 +89,7 @@ pub fn ask(what: String, why: String) {
 
 pub fn finish(outcome: Outcome) {
     with(move |open| {
+        let asks = matches!(outcome, Outcome::Question(_));
         let (text, mode, leave) = match outcome {
             Outcome::Done(text) if text.is_empty() => ("Done".into(), Mode::Finished, true),
             Outcome::Done(text) => (text, Mode::Finished, true),
@@ -101,12 +101,19 @@ pub fn finish(outcome: Outcome) {
         open.view.set_mode(mode);
         // Clicking the box may give it the keyboard again.
         open.take_keyboard(true);
-        if leave {
+        let settings = Settings::load();
+        if asks && settings.box_focus && !guard::in_use() {
+            // So that the answer can be typed right away. Someone typing elsewhere isn't interrupted.
+            bring_to_front(open.clone(), 0);
+        }
+        // How long a good result stays on the screen if nobody touches the box.
+        let show_result = Duration::from_secs(settings.box_seconds.into());
+        if leave && !show_result.is_zero() {
             let mut unused = Duration::ZERO;
             open.closing.start(slint::TimerMode::Repeated, LOOK_AGAIN, move || {
                 let in_use = worker::is_busy() || current().is_some_and(|open| open.is_in_use());
                 unused = if in_use { Duration::ZERO } else { unused + LOOK_AGAIN };
-                if unused >= SHOW_RESULT {
+                if unused >= show_result {
                     close();
                 }
             });
@@ -114,7 +121,7 @@ pub fn finish(outcome: Outcome) {
     });
 }
 
-fn with(action: impl FnOnce(&Open) + Send + 'static) {
+fn with(action: impl FnOnce(&Rc<Open>) + Send + 'static) {
     in_ui(move || {
         if let Some(open) = current() {
             action(&open);
@@ -184,8 +191,9 @@ fn bring_to_front(open: Rc<Open>, tries: u32) {
 }
 
 fn create(before: Option<HWND>) -> Result<Rc<Open>, slint::PlatformError> {
-    let open = Rc::new(Open { view: KitesurfBox::new()?, before, closing: Timer::default() });
-    let hotkey = Chord::parse(&Settings::load().hotkey).map_or(String::new(), Chord::name);
+    let settings = Settings::load();
+    let open = Rc::new(Open { view: KitesurfBox::new()?, before, closing: Timer::default(), place: settings.box_place });
+    let hotkey = Chord::parse(&settings.hotkey).map_or(String::new(), Chord::name);
     open.view.set_hotkey(hotkey.into());
     open.view.on_dismiss(close);
     open.view.on_stop(|| STOP.store(true, SeqCst));
@@ -259,7 +267,7 @@ impl Open {
         }
     }
 
-    /// In the middle, just above the taskbar, on the monitor the mouse was on when it opened.
+    /// Where the settings say, usually just above the taskbar, on the monitor the mouse was on when it opened.
     fn place(&self) {
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let (mut dpi, mut dpi_y, mut at) = (96, 96, POINT::default());
@@ -274,7 +282,12 @@ impl Open {
         let scale = dpi as f32 / 96.0;
         let area = info.rcWork;
         let left = area.left + ((area.right - area.left) - (WIDTH * scale) as i32) / 2;
-        let top = area.bottom - ((self.view.get_content_height() + GAP) * scale) as i32;
+        let (height, gap) = ((self.view.get_content_height() * scale) as i32, (GAP * scale) as i32);
+        let top = match self.place {
+            Place::Top => area.top + gap,
+            Place::Middle => area.top + (area.bottom - area.top - height) / 2,
+            Place::Bottom => area.bottom - height - gap,
+        };
         self.view.window().set_position(PhysicalPosition::new(left, top));
     }
 

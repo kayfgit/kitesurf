@@ -7,7 +7,7 @@ use crate::action::{Action, Lines, Press, Spot, Step, parse_line};
 use crate::brain::{Brain, Event};
 use crate::ink::{self, Change};
 use crate::prompt;
-use crate::risk::{Target, Verdict, judge};
+use crate::risk::{Risk, Target, Verdict, judge};
 use crate::screen::{Observation, Picture};
 use crate::watch;
 
@@ -61,6 +61,8 @@ pub struct Runner<'a, B, D, P> {
     pub desk: &'a mut D,
     pub person: &'a mut P,
     pub stop: &'a AtomicBool,
+    /// What needs the person's yes.
+    pub ask_before: &'a [Risk],
 }
 
 /// For an answer in plain words, which the user would never see.
@@ -102,7 +104,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         if seen.picture.is_some() && !self.desk.settle() {
             seen = self.watch(seen)?;
         }
-        let mut message = prompt::request(task, &seen);
+        let mut message = prompt::request(task, &seen, self.ask_before);
         let (mut useless, mut held_back, mut drawn) = (0, 0, Some(Vec::new()));
         for _ in 0..MOST_TURNS {
             if self.stopped() {
@@ -269,7 +271,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         if let (Action::Press(_, Spot::Point(..)), Some(name)) = (&step.action, &step.name) {
             summary = summary.replace("on the window", &short(name));
         }
-        match judge(&step, &target) {
+        match judge(&step, &target, self.ask_before) {
             Verdict::Go => {}
             Verdict::Refuse(reason) => {
                 turn.broken = true;
@@ -357,6 +359,7 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::risk;
     use crate::screen::{Control, Picture, Rect, Role};
     use std::collections::VecDeque;
 
@@ -487,7 +490,7 @@ mod tests {
     }
 
     fn run(brain: &mut Script, desk: &mut FakeDesk, person: &mut FakePerson) -> Outcome {
-        Runner { brain, desk, person, stop: &AtomicBool::new(false) }.run("test")
+        Runner { brain, desk, person, stop: &AtomicBool::new(false), ask_before: &risk::ALL }.run("test")
     }
 
     fn click(number: usize) -> Action {
@@ -536,6 +539,17 @@ mod tests {
             assert_eq!(desk.done.len(), usize::from(says_yes));
             assert_eq!(outcome, Outcome::Done(if says_yes { "Sent" } else { "Left out: Click Send" }.into()));
         }
+    }
+
+    #[test]
+    fn without_safe_mode_nobody_is_asked() {
+        let (mut desk, mut person) = (FakeDesk::default(), FakePerson::default());
+        let mut brain = Script::new(&["! click 2\ndone Sent"]);
+        let stop = AtomicBool::new(false);
+        let runner = Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &stop, ask_before: &[] };
+        assert_eq!({ runner }.run("test"), Outcome::Done("Sent".into()));
+        assert_eq!((desk.done.len(), person.asked.len()), (1, 0));
+        assert!(brain.sent[0].0.contains("without being asked first"), "Claude knows: {}", brain.sent[0].0);
     }
 
     #[test]
@@ -699,7 +713,9 @@ mod tests {
         }
         let stop = AtomicBool::new(false);
         let (mut brain, mut desk) = (Script::new(&["click 1\nclick 1\nclick 1"]), FakeDesk::default());
-        let outcome = Runner { brain: &mut brain, desk: &mut desk, person: &mut StopsAfterOne(&stop), stop: &stop }.run("test");
+        let outcome =
+            Runner { brain: &mut brain, desk: &mut desk, person: &mut StopsAfterOne(&stop), stop: &stop, ask_before: &risk::ALL }
+                .run("test");
         assert_eq!(outcome, Outcome::Stopped);
         assert_eq!(desk.done.len(), 1);
     }

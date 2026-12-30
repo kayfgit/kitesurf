@@ -91,6 +91,11 @@ impl Drop for Guard {
     }
 }
 
+/// Whether the user is using the mouse or keyboard right now.
+pub fn in_use() -> bool {
+    now().saturating_sub(LAST_TOUCH.load(SeqCst)) < QUIET
+}
+
 /// What the user did until now is on the screen that's about to be read.
 pub fn forget() {
     PRESSES.store(0, SeqCst);
@@ -99,7 +104,7 @@ pub fn forget() {
 /// Waits until the user has finished with the mouse and keyboard. True if they clicked or typed since
 /// `forget`, so the screen may have changed. `paused` runs once, if there's a wait.
 pub fn step_aside(paused: impl FnOnce()) -> bool {
-    let busy = || now().saturating_sub(LAST_TOUCH.load(SeqCst)) < QUIET && !STOP.load(SeqCst);
+    let busy = || in_use() && !STOP.load(SeqCst);
     if busy() {
         paused();
         while busy() {

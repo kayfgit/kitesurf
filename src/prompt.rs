@@ -1,5 +1,7 @@
 //! What Claude is told: how to answer, and what each turn looks like.
 
+use crate::risk::{self, Risk};
+use crate::runner::Outcome;
 use crate::screen::Observation;
 
 pub const SYSTEM: &str = r#"You control a Windows PC for its user. Each message lists the controls of the window in front. Answer only with actions, one per line, nothing else:
@@ -43,9 +45,50 @@ Rules:
 - Write to the user in the language of their request, even when the screen or their windows are in another.
 - Do only what was asked. When it's done, or was already the case, say done. If something fails twice, try another way or ask."#;
 
-/// The first message of a task.
-pub fn request(task: &str, seen: &Observation) -> String {
-    format!("The user's request: {}\n\n{}{}", task.trim(), about_pictures(seen), seen.describe())
+/// The first message of a task. `asked` is what the user wants to be asked about.
+pub fn request(task: &str, seen: &Observation, asked: &[Risk]) -> String {
+    let safe_mode = if asked.len() == risk::ALL.len() {
+        String::new()
+    } else {
+        let left = asked.iter().map(|risk| risk.name()).collect::<Vec<_>>().join(", ");
+        let left = if left.is_empty() { String::new() } else { format!(" The user is still asked about: {left}.") };
+        format!(
+            "The user chose to have things done without being asked first, also after !.{left} So do what they asked for, and use ask only if it isn't clear what or whom they mean.\n"
+        )
+    };
+    format!("The user's request: {}\n\n{safe_mode}{}{}", task.trim(), about_pictures(seen), seen.describe())
+}
+
+/// What was said since a request that Claude answered with a question. Claude Code may be closed before the
+/// answer comes, and wouldn't know what "Kite" is about.
+#[derive(Default)]
+pub struct Talk {
+    request: String,
+    /// Each question, with its answer once there is one.
+    asked: Vec<(String, Option<String>)>,
+}
+
+impl Talk {
+    /// What to give Claude for something the user typed.
+    pub fn say(&mut self, text: &str) -> String {
+        let Some((_, answer @ None)) = self.asked.last_mut() else {
+            *self = Self { request: text.into(), asked: Vec::new() };
+            return text.into();
+        };
+        *answer = Some(text.into());
+        let mut out = format!("{text}\n\nThis is their answer to your last question:\nUser: {}\n", self.request);
+        for (question, answer) in &self.asked {
+            out += &format!("You: {question}\nUser: {}\n", answer.as_deref().unwrap_or_default());
+        }
+        out + "Go on with that request. Only if what they said last can't be an answer, take it as a new request."
+    }
+
+    pub fn heard(&mut self, outcome: &Outcome) {
+        match outcome {
+            Outcome::Question(question) => self.asked.push((question.clone(), None)),
+            _ => self.asked.clear(),
+        }
+    }
 }
 
 fn about_pictures(seen: &Observation) -> String {
@@ -101,6 +144,32 @@ mod tests {
         let is_point =
             |word: &str| word.split_once(',').is_some_and(|(x, y)| x.parse::<u32>().is_ok() && y.parse::<u32>().is_ok());
         assert_eq!(SYSTEM.split_whitespace().find(|word| is_point(word)), None);
+    }
+
+    #[test]
+    fn an_answer_comes_with_its_question() {
+        let mut talk = Talk::default();
+        assert_eq!(talk.say("change my nickname"), "change my nickname");
+        talk.heard(&Outcome::Question("Where?".into()));
+        assert!(talk.say("discord").contains("User: change my nickname\nYou: Where?\nUser: discord\n"));
+        talk.heard(&Outcome::Question("To what?".into()));
+        let text = talk.say("Kite");
+        assert!(text.starts_with("Kite\n"), "{text}");
+        assert!(text.contains("nickname\nYou: Where?\nUser: discord\nYou: To what?\nUser: Kite\n"), "{text}");
+        talk.heard(&Outcome::Done("Done".into()));
+        assert_eq!(talk.say("draw a kite"), "draw a kite");
+        talk.heard(&Outcome::Question("Which?".into()));
+        talk.say("red");
+        talk.heard(&Outcome::Stopped);
+        assert_eq!(talk.say("open notepad"), "open notepad", "nothing is left of a request that was stopped");
+    }
+
+    #[test]
+    fn claude_knows_what_the_user_is_asked_about() {
+        let first = |asked: &[Risk]| request("test", &Observation::default(), asked);
+        assert!(!first(&risk::ALL).contains("asked"));
+        assert!(!first(&[]).contains("still asked"));
+        assert!(first(&[Risk::Money]).contains("still asked about: money."));
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub mod risk;
 pub mod runner;
 pub mod screen;
 pub mod settings;
+pub mod trail;
 pub mod watch;
 #[cfg(windows)]
 pub mod win;

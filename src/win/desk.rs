@@ -19,6 +19,8 @@ use crate::ink::Change;
 use crate::risk::{Target, off_limits, pressed};
 use crate::runner::Desk;
 use crate::screen::{Observation, Picture, Rect, tidy};
+use crate::settings::Settings;
+use crate::trail::{Path, Style};
 use crate::watch::{self, SMALL};
 
 pub struct WinDesk {
@@ -38,15 +40,19 @@ pub struct WinDesk {
     pageless: Vec<HWND>,
     /// Where the mouse was before Claude used it, and where Claude left it.
     mouse: Option<((i32, i32), (i32, i32))>,
+    trail: Option<Style>,
+    /// How long the mouse takes to cross the screen.
+    glide: Duration,
+    puts_mouse_back: bool,
 }
 
 impl WinDesk {
-    pub fn new(off_limits: Vec<String>, ours: Option<HWND>) -> Result<Self, String> {
+    pub fn new(settings: &Settings, ours: Option<HWND>) -> Result<Self, String> {
         let reader = Reader::new().map_err(|error| format!("Windows doesn't let Kitesurf read the screen: {error}"))?;
         let (elements, windows) = (Vec::new(), Vec::new());
         Ok(Self {
             reader,
-            off_limits,
+            off_limits: settings.off_limits.clone(),
             ours,
             installed: None,
             elements,
@@ -55,6 +61,9 @@ impl WinDesk {
             known: Vec::new(),
             pageless: Vec::new(),
             mouse: None,
+            trail: settings.trail(),
+            glide: Duration::from_millis(settings.mouse_glide.into()),
+            puts_mouse_back: settings.mouse_return,
         })
     }
 
@@ -113,12 +122,15 @@ impl WinDesk {
             }
         };
         let main = self.expected.or_else(open_windows::front).ok_or("no window is open")?;
+        let before = hands::cursor();
+        // Passing over an open menu could open another part of it.
+        let glide = if open_windows::popups(main).is_empty() { self.glide } else { Duration::ZERO };
+        self.travel((x, y), glide)?;
         let under = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
         let covered_by_us = open_windows::is_ours(under);
         if !covered_by_us && open_windows::process(under) != open_windows::process(main) {
             return Err(format!("the window \"{}\" is in the way", open_windows::title(under)));
         }
-        let before = hands::cursor();
         let step_out = covered_by_us.then_some(under);
         show(step_out, false);
         let pressed = hands::press(press, x, y);
@@ -136,10 +148,35 @@ impl WinDesk {
         let (x, y) = area.center();
         let inside = (area.left..area.right).contains(&before.0) && (area.top..area.bottom).contains(&before.1);
         if !inside {
-            hands::move_to(x, y)?;
+            self.travel((x, y), self.glide)?;
         }
         self.moved_mouse(before);
         hands::scroll(direction, steps)
+    }
+
+    /// Moves the mouse so that the user can follow it.
+    fn travel(&self, to: (i32, i32), glide: Duration) -> Result<(), String> {
+        const STEP: Duration = Duration::from_millis(7);
+        let from = hands::cursor();
+        if from == to {
+            return Ok(());
+        }
+        let path = Path::new(from, to, glide);
+        if let Some(style) = self.trail {
+            overlay::trail(path, style);
+        }
+        loop {
+            let done = path.done(Instant::now());
+            let (x, y) = path.at(done);
+            hands::move_to(x, y)?;
+            if done >= 1.0 {
+                return Ok(());
+            }
+            sleep(STEP);
+            if STOP.load(SeqCst) {
+                return Err("it was interrupted partway".into());
+            }
+        }
     }
 
     fn moved_mouse(&mut self, before: (i32, i32)) {
@@ -152,9 +189,10 @@ impl Drop for WinDesk {
     /// Puts the mouse back where the user had it, unless they've moved it since.
     fn drop(&mut self) {
         if let Some((first, left)) = self.mouse
+            && self.puts_mouse_back
             && hands::cursor() == left
         {
-            _ = hands::move_to(first.0, first.1);
+            _ = self.travel(first, Duration::ZERO);
         }
     }
 }

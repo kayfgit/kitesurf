@@ -73,7 +73,7 @@ fn main() {
                     let task = app.task();
                     let (began, mut desk) = (Instant::now(), desk::FakeDesk::new(app));
                     let mut person = desk::Agrees;
-                    let outcome = Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &stop }.run(&task);
+                    let outcome = Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &stop, ask_before: &kitesurf::risk::ALL }.run(&task);
                     let seconds = began.elapsed().as_secs_f64();
                     let answer = match &outcome {
                         Outcome::Done(text) => text.as_str(),

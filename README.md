@@ -9,7 +9,7 @@ Type what you want done, and Claude does it on your Windows PC.
 - Press **Alt+W**, type something like "open Notepad and write a shopping list", and press Enter.
 - It works in the apps you already have, by clicking and typing like you would.
 - It can draw and write on the screen itself: ask for "a little house", then "make it a little bigger".
-- **Escape stops it** at once, and it pauses whenever you touch the mouse or keyboard. It asks before it sends, buys or deletes something.
+- **Escape stops it** at once, and it pauses whenever you touch the mouse or keyboard. It asks before it sends, buys or deletes something, and you can choose what it asks about.
 - It uses your own Claude plan through Claude Code, so there's no API key. It's built to be light on slow PCs.
 
 ## What you need
@@ -26,7 +26,32 @@ Type what you want done, and Claude does it on your Windows PC.
 | Escape | Stops, says no, or closes the box |
 | Ctrl+Enter | Says yes when Kitesurf asks |
 
-Right-click the icon by the clock for the settings file, starting with Windows, and closing Kitesurf. In the settings file you can change the shortcut, choose a smarter model, and list programs Claude may never see.
+Right-click the icon by the clock for the settings file, starting with Windows, and closing Kitesurf.
+
+If something about a request isn't clear, such as which app you mean, Kitesurf asks and you type the answer into the box. That also works if you take your time.
+
+## Settings
+
+The settings file explains each setting, and changes count from the next request on (the shortcut needs Kitesurf closed and opened again). After an update, new settings are added at its end and yours stay as they are.
+
+| Setting | At first | What it does |
+| --- | --- | --- |
+| `hotkey` | `alt+w` | The shortcut |
+| `model` | `claude-sonnet-5-6` | Which Claude; see [Measuring](#measuring) |
+| `safe_mode` | `on` | Asks before risky actions. `off` never asks |
+| `ask_before` | everything | What safe mode asks about: `sending`, `deleting`, `money`, `posting`, `account`, `commands`, and `unsure` for what Claude itself wants to check |
+| `off_limits` | | Programs Claude may never see or use |
+| `mouse_trail` | `on` | The soft streak that shows where the mouse went |
+| `mouse_trail_color`, `mouse_trail_size`, `mouse_trail_fade` | `white`, `16`, `600` | How it looks, and how long it takes to disappear in thousandths of a second |
+| `mouse_trail_recorded` | `off` | Whether screenshots and recordings show it |
+| `mouse_glide` | `200` | How long the mouse takes to cross the screen, in thousandths of a second. `0` makes it jump |
+| `mouse_return` | `on` | Puts the mouse back where you had it |
+| `box_place` | `bottom` | Where the box opens: `top`, `middle` or `bottom` |
+| `box_seconds` | `8` | How long the box stays after it's done. `0` keeps it open |
+| `box_focus` | `on` | Lets you answer a question without clicking the box first |
+| `keep_ready` | `150` | How long Claude Code stays open after a request, in seconds |
+
+With `safe_mode = off`, whatever Claude misunderstands is sent or deleted right away. Taking only `sending` out of `ask_before` is the gentler way to stop being asked about messages. Passwords and the programs you listed stay out of reach in any case.
 
 ## Drawing on the screen
 
@@ -42,7 +67,7 @@ Password boxes are never read or typed in. Password managers, and the programs y
 
 ## What it can't promise
 
-The checks before risky actions go by the names of buttons, in English and Portuguese, and by Claude itself pointing them out. A button with an unusual name, or one with only a picture on it, can slip through. Keep an eye on it for things that matter.
+The checks before risky actions, while safe mode is on, go by the names of buttons, in English and Portuguese, and by Claude itself pointing them out. A button with an unusual name, or one with only a picture on it, can slip through. Keep an eye on it for things that matter.
 
 ## How it works
 
@@ -51,9 +76,10 @@ The checks before risky actions go by the names of buttons, in English and Portu
 3. Claude answers in short lines such as `click 12 "Save"` (`src/action.rs`). Each runs as soon as its line is complete, after the name has been checked against the list and `src/risk.rs` has checked that it's safe.
 4. `src/watch.rs` keeps an eye on the screen in between, on your PC and without Claude. It compares small pictures to know when a window has finished changing, and looks at the place of a click right before clicking there. If that looks different from the picture Claude saw, Kitesurf doesn't click and shows Claude the new screen.
 5. `src/ink.rs` keeps the drawing as named parts, such as `house.door`. To change it, Claude only writes something like `scale house 1.25`, and your PC works out the rest, so nothing else about the drawing changes. If a solid part Claude just drew touches nothing else of its drawing, such as a door below its house, Kitesurf asks Claude about it once before calling it done. `src/win/paint.rs` paints it with what comes with Windows, and `src/win/overlay.rs` shows it in a see-through window only as large as the drawing.
-6. `src/runner.rs` repeats that until Claude says it's done.
+6. `src/trail.rs` moves the mouse and paints the streak behind it, each part once when the mouse gets there, and Windows does the fading. Crossing the whole screen takes about 50 ms of processor time.
+7. `src/runner.rs` repeats that until Claude says it's done.
 
-Claude Code starts when the box opens and closes after two and a half minutes without use, because it takes much more memory: around 200 MB. Kitesurf itself takes about 2 MB of its own before the box is first opened, and 6 MB after some use (12 and 35 MB with what it shares with Windows), and no processor time while idle.
+Claude Code starts when the box opens and closes after two and a half minutes without use (`keep_ready`), because it takes much more memory: around 200 MB. Kitesurf itself takes about 2 MB of its own before the box is first opened, and 6 MB after some use (12 and 35 MB with what it shares with Windows), and no processor time while idle.
 
 ## Building
 
@@ -63,7 +89,7 @@ cargo test
 cargo test --test desktop --test drawing -- --ignored
 ```
 
-The last one uses the screen, mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal.
+The last one uses the screen, mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal. `cargo run --release --example talk -- "go on my profile and change my nickname" "Kite"` tries requests that leave something open in a made-up chat app, without using your screen; what comes after a question is the answer to it.
 
 ## Measuring
 
