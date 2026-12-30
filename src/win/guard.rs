@@ -1,5 +1,5 @@
 //! Watches the real mouse and keyboard while Claude is working, so that the user always comes first:
-//! Escape stops everything, and touching anything else pauses it. Runs only during a task.
+//! Escape stops everything, and touching anything else pauses it, if the settings say so. Runs only during a task.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::SeqCst};
@@ -19,9 +19,8 @@ use super::windows_list::is_ours;
 /// Set to stop the task; nothing more is clicked or typed after that.
 pub static STOP: AtomicBool = AtomicBool::new(false);
 
-static LAST_TOUCH: AtomicU64 = AtomicU64::new(0);
-/// Clicks, keys and scrolling since `forget`. Moving the mouse changes nothing on the screen.
-static PRESSES: AtomicU32 = AtomicU32::new(0);
+static MOUSE: Touches = Touches::new();
+static KEYBOARD: Touches = Touches::new();
 static ASKING: AtomicBool = AtomicBool::new(false);
 static ANSWER: AtomicU8 = AtomicU8::new(NONE);
 
@@ -42,10 +41,53 @@ fn now() -> u64 {
     unsafe { GetTickCount64() }
 }
 
-fn touched(pressed: bool) {
-    LAST_TOUCH.store(now(), SeqCst);
-    if pressed {
-        PRESSES.fetch_add(1, SeqCst);
+/// What the user did with the mouse or with the keyboard.
+struct Touches {
+    last: AtomicU64,
+    /// Clicks, keys and scrolling since `forget`. Moving the mouse changes nothing on the screen.
+    presses: AtomicU32,
+}
+
+impl Touches {
+    const fn new() -> Self {
+        Self { last: AtomicU64::new(0), presses: AtomicU32::new(0) }
+    }
+
+    fn touched(&self, pressed: bool, now: u64) {
+        self.last.store(now, SeqCst);
+        if pressed {
+            self.presses.fetch_add(1, SeqCst);
+        }
+    }
+
+    /// Whether the last touch was less than `quiet` milliseconds ago.
+    fn is_recent(&self, now: u64, quiet: u64) -> bool {
+        now.saturating_sub(self.last.load(SeqCst)) < quiet
+    }
+}
+
+/// What Claude waits for, from the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pause {
+    pub mouse: bool,
+    pub keyboard: bool,
+    /// How long after the last touch it goes on.
+    pub quiet: Duration,
+}
+
+impl Pause {
+    /// Only what the user wants it to pause for. The rest counts as if nothing happened.
+    fn counts<'a>(self, mouse: &'a Touches, keyboard: &'a Touches) -> impl Iterator<Item = &'a Touches> {
+        [(self.mouse, mouse), (self.keyboard, keyboard)].into_iter().filter_map(|(counts, touches)| counts.then_some(touches))
+    }
+
+    fn must_wait(self, mouse: &Touches, keyboard: &Touches, now: u64) -> bool {
+        let quiet = self.quiet.as_millis() as u64;
+        self.counts(mouse, keyboard).any(|touches| touches.is_recent(now, quiet))
+    }
+
+    fn may_have_changed(self, mouse: &Touches, keyboard: &Touches) -> bool {
+        self.counts(mouse, keyboard).any(|touches| touches.presses.load(SeqCst) != 0)
     }
 }
 
@@ -60,8 +102,7 @@ impl Guard {
         STOP.store(false, SeqCst);
         ANSWER.store(NONE, SeqCst);
         ASKING.store(false, SeqCst);
-        LAST_TOUCH.store(0, SeqCst);
-        forget();
+        nobody_touched();
         let (ready, is_ready) = channel();
         let thread = thread::Builder::new().name("guard".into()).stack_size(256 * 1024).spawn(move || unsafe {
             let module = GetModuleHandleW(None).ok().map(Into::into);
@@ -93,25 +134,33 @@ impl Drop for Guard {
 
 /// Whether the user is using the mouse or keyboard right now.
 pub fn in_use() -> bool {
-    now().saturating_sub(LAST_TOUCH.load(SeqCst)) < QUIET
+    let now = now();
+    MOUSE.is_recent(now, QUIET) || KEYBOARD.is_recent(now, QUIET)
 }
 
 /// What the user did until now is on the screen that's about to be read.
 pub fn forget() {
-    PRESSES.store(0, SeqCst);
+    MOUSE.presses.store(0, SeqCst);
+    KEYBOARD.presses.store(0, SeqCst);
 }
 
-/// Waits until the user has finished with the mouse and keyboard. True if they clicked or typed since
-/// `forget`, so the screen may have changed. `paused` runs once, if there's a wait.
-pub fn step_aside(paused: impl FnOnce()) -> bool {
-    let busy = || in_use() && !STOP.load(SeqCst);
+fn nobody_touched() {
+    MOUSE.last.store(0, SeqCst);
+    KEYBOARD.last.store(0, SeqCst);
+    forget();
+}
+
+/// Waits until the user has finished with the mouse and keyboard, as far as it should pause for them. True if
+/// they clicked or typed since `forget`, so the screen may have changed. `paused` runs once, if there's a wait.
+pub fn step_aside(pause: Pause, paused: impl FnOnce()) -> bool {
+    let busy = || pause.must_wait(&MOUSE, &KEYBOARD, now()) && !STOP.load(SeqCst);
     if busy() {
         paused();
         while busy() {
             sleep(Duration::from_millis(40));
         }
     }
-    PRESSES.load(SeqCst) != 0
+    pause.may_have_changed(&MOUSE, &KEYBOARD)
 }
 
 /// Waits for `answer`, or for Ctrl+Enter or Escape.
@@ -129,8 +178,7 @@ pub fn ask() -> bool {
     };
     ASKING.store(false, SeqCst);
     // Answering isn't using the PC for something else.
-    LAST_TOUCH.store(0, SeqCst);
-    forget();
+    nobody_touched();
     answer == YES
 }
 
@@ -175,11 +223,11 @@ fn take_key(key: u32, up: bool) -> bool {
         }
         // Shift, Ctrl, Alt and Windows do nothing by themselves.
         0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5 => {
-            touched(false);
+            KEYBOARD.touched(false, now());
             false
         }
         _ => {
-            touched(true);
+            KEYBOARD.touched(true, now());
             false
         }
     };
@@ -200,15 +248,55 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
                     if now().saturating_sub(since) > 400 {
                         RESTING.set((event.pt, now()));
                     } else if far {
-                        touched(false);
+                        MOUSE.touched(false, now());
                     }
                 }
                 WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {}
                 // The buttons on Kitesurf's own box.
                 _ if is_ours(unsafe { WindowFromPoint(event.pt) }) => {}
-                _ => touched(true),
+                _ => MOUSE.touched(true, now()),
             }
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BOTH: Pause = Pause { mouse: true, keyboard: true, quiet: Duration::from_millis(1000) };
+
+    #[test]
+    fn waits_until_both_are_quiet() {
+        let (mouse, keyboard) = (Touches::new(), Touches::new());
+        assert!(!BOTH.must_wait(&mouse, &keyboard, 50_000) && !BOTH.may_have_changed(&mouse, &keyboard));
+        mouse.touched(false, 50_000);
+        keyboard.touched(true, 50_400);
+        assert!(BOTH.must_wait(&mouse, &keyboard, 51_300));
+        assert!(!BOTH.must_wait(&mouse, &keyboard, 51_400));
+        assert!(BOTH.may_have_changed(&mouse, &keyboard), "a key was pressed");
+    }
+
+    #[test]
+    fn only_waits_for_what_it_should() {
+        let (mouse, keyboard) = (Touches::new(), Touches::new());
+        mouse.touched(true, 50_000);
+        let only_keyboard = Pause { mouse: false, ..BOTH };
+        assert!(!only_keyboard.must_wait(&mouse, &keyboard, 50_001) && !only_keyboard.may_have_changed(&mouse, &keyboard));
+        keyboard.touched(false, 50_000);
+        assert!(only_keyboard.must_wait(&mouse, &keyboard, 50_001));
+        let never = Pause { mouse: false, keyboard: false, ..BOTH };
+        assert!(!never.must_wait(&mouse, &keyboard, 50_001) && !never.may_have_changed(&mouse, &keyboard));
+    }
+
+    /// Without any wait, the screen is still read again after a click.
+    #[test]
+    fn the_wait_can_have_any_length() {
+        let (mouse, keyboard) = (Touches::new(), Touches::new());
+        mouse.touched(true, 50_000);
+        let (none, long) = (Pause { quiet: Duration::ZERO, ..BOTH }, Pause { quiet: Duration::from_secs(5), ..BOTH });
+        assert!(!none.must_wait(&mouse, &keyboard, 50_000) && none.may_have_changed(&mouse, &keyboard));
+        assert!(long.must_wait(&mouse, &keyboard, 54_999) && !long.must_wait(&mouse, &keyboard, 55_000));
+    }
 }

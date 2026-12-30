@@ -9,7 +9,7 @@ Type what you want done, and Claude does it on your Windows PC.
 - Press **Alt+W**, type something like "open Notepad and write a shopping list", and press Enter.
 - It works in the apps you already have, by clicking and typing like you would.
 - It can draw and write on the screen itself: ask for "a little house", then "make it a little bigger".
-- **Escape stops it** at once, and it pauses whenever you touch the mouse or keyboard. It asks before it sends, buys or deletes something, and you can choose what it asks about.
+- **Escape stops it** at once, and it pauses whenever you touch the mouse or keyboard, unless you turn that off. It asks before it sends, buys or deletes something, and you can choose what it asks about.
 - It uses your own Claude plan through Claude Code, so there's no API key. It's built to be light on slow PCs.
 
 ## What you need
@@ -46,12 +46,19 @@ The settings file explains each setting, and changes count from the next request
 | `mouse_trail_recorded` | `off` | Whether screenshots and recordings show it |
 | `mouse_glide` | `200` | How long the mouse takes to cross the screen, in thousandths of a second. `0` makes it jump |
 | `mouse_return` | `on` | Puts the mouse back where you had it |
+| `pause_mouse`, `pause_keyboard` | `on` | Waits while you use the mouse or the keyboard |
+| `pause_time` | `1000` | How long after your last touch it goes on, in thousandths of a second |
+| `drawing_speed` | `100` | How fast it draws, in percent, from `10` to `1000`. `0` shows everything at once |
 | `box_place` | `bottom` | Where the box opens: `top`, `middle` or `bottom` |
+| `box_width` | `560` | How wide the box is, from `320` to `2000`, but never wider than the screen |
+| `box_size` | `100` | How large the box is with its text, in percent, from `50` to `300` |
 | `box_seconds` | `8` | How long the box stays after it's done. `0` keeps it open |
 | `box_focus` | `on` | Lets you answer a question without clicking the box first |
 | `keep_ready` | `150` | How long Claude Code stays open after a request, in seconds |
 
 With `safe_mode = off`, whatever Claude misunderstands is sent or deleted right away. Taking only `sending` out of `ask_before` is the gentler way to stop being asked about messages. Passwords and the programs you listed stay out of reach in any case.
+
+With `pause_mouse = off` or `pause_keyboard = off`, Claude goes on while you use the PC, so your click or typing can get mixed up with its own. Escape still stops it.
 
 ## Drawing on the screen
 

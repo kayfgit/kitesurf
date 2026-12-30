@@ -8,6 +8,8 @@ use crate::action::Chord;
 use crate::ink::{self, Color};
 use crate::risk::{self, Risk};
 use crate::trail::Style;
+#[cfg(windows)]
+use crate::win::guard::Pause;
 
 /// Where on the screen the box opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +37,13 @@ pub struct Settings {
     pub mouse_trail_recorded: bool,
     pub mouse_glide: u32,
     pub mouse_return: bool,
+    pub pause_mouse: bool,
+    pub pause_keyboard: bool,
+    pub pause_time: u32,
+    pub drawing_speed: u32,
     pub box_place: Place,
+    pub box_width: u32,
+    pub box_size: u32,
     pub box_seconds: u32,
     pub box_focus: bool,
     pub keep_ready: u32,
@@ -56,7 +64,13 @@ impl Default for Settings {
             mouse_trail_recorded: false,
             mouse_glide: 200,
             mouse_return: true,
+            pause_mouse: true,
+            pause_keyboard: true,
+            pause_time: 1000,
+            drawing_speed: 100,
             box_place: Place::Bottom,
+            box_width: 560,
+            box_size: 100,
             box_seconds: 8,
             box_focus: true,
             keep_ready: 150,
@@ -92,7 +106,19 @@ const ALL: &[(&str, &str)] = &[
         "how long the mouse takes to cross the screen, in thousandths of a second. 0: it jumps, which is the fastest",
     ),
     ("mouse_return", "on or off: puts the mouse back where you had it when Claude is done"),
+    (
+        "pause_mouse",
+        "on: Claude waits while you use the mouse, and looks at the screen again if you clicked. off: it goes on, so you can get in each other's way",
+    ),
+    ("pause_keyboard", "the same for the keyboard. Escape stops everything either way"),
+    ("pause_time", "how long after your last touch it goes on, in thousandths of a second"),
+    ("drawing_speed", "how fast it draws, in percent, from 10 to 1000. 200: twice as fast. 0: at once, without the animation"),
     ("box_place", "where the box opens: top, middle or bottom"),
+    ("box_width", "how wide the box is, from 320 to 2000. It counts from the next time the box opens"),
+    (
+        "box_size",
+        "how large the whole box is with its text, in percent, from 50 to 300. It counts from the next time the box opens",
+    ),
     ("box_seconds", "how long the box stays after it's done, in seconds. 0: until you close it"),
     ("box_focus", "on or off: when Claude asks you something, you can type the answer without clicking the box first"),
     (
@@ -158,6 +184,15 @@ impl Settings {
             "mouse_glide" => self.mouse_glide = number(5_000)?,
             "mouse_return" => self.mouse_return = is_on(value)?,
             "box_place" => self.box_place = PLACES.iter().find(|(name, _)| *name == value.to_lowercase())?.1,
+            "pause_mouse" => self.pause_mouse = is_on(value)?,
+            "pause_keyboard" => self.pause_keyboard = is_on(value)?,
+            "pause_time" => self.pause_time = number(60_000)?,
+            "drawing_speed" => {
+                let speed = number(1000)?;
+                self.drawing_speed = if speed == 0 { 0 } else { speed.max(10) };
+            }
+            "box_width" => self.box_width = number(2000)?.max(320),
+            "box_size" => self.box_size = number(300)?.max(50),
             "box_seconds" => self.box_seconds = number(86_400)?,
             "box_focus" => self.box_focus = is_on(value)?,
             "keep_ready" => self.keep_ready = number(86_400)?,
@@ -181,6 +216,12 @@ impl Settings {
             "mouse_glide" => self.mouse_glide.to_string(),
             "mouse_return" => on_off(self.mouse_return),
             "box_place" => PLACES.iter().find(|(_, place)| *place == self.box_place).map_or("", |(name, _)| name).into(),
+            "pause_mouse" => on_off(self.pause_mouse),
+            "pause_keyboard" => on_off(self.pause_keyboard),
+            "pause_time" => self.pause_time.to_string(),
+            "drawing_speed" => self.drawing_speed.to_string(),
+            "box_width" => self.box_width.to_string(),
+            "box_size" => self.box_size.to_string(),
             "box_seconds" => self.box_seconds.to_string(),
             "box_focus" => on_off(self.box_focus),
             "keep_ready" => self.keep_ready.to_string(),
@@ -217,6 +258,13 @@ impl Settings {
             fade: Duration::from_millis(self.mouse_trail_fade.into()),
             recorded: self.mouse_trail_recorded,
         })
+    }
+
+    /// What Claude waits for when the user is using the PC too.
+    #[cfg(windows)]
+    pub fn pause(&self) -> Pause {
+        let quiet = Duration::from_millis(self.pause_time.into());
+        Pause { mouse: self.pause_mouse, keyboard: self.pause_keyboard, quiet }
     }
 }
 
@@ -274,7 +322,13 @@ mod tests {
             mouse_trail_recorded: true,
             mouse_glide: 0,
             mouse_return: false,
+            pause_mouse: false,
+            pause_keyboard: false,
+            pause_time: 0,
+            drawing_speed: 250,
             box_place: Place::Top,
+            box_width: 800,
+            box_size: 150,
             box_seconds: 0,
             box_focus: false,
             keep_ready: 20,
@@ -299,9 +353,17 @@ mod tests {
     fn bad_values_fall_back() {
         let text = "\u{FEFF}hotkey = w\nmodel = x --dangerously\nnonsense\noff_limits = , ,\nother = 1\nsafe_mode = maybe
             ask_before = sending, deletin\nmouse_trail_color = blurple-ish\nmouse_trail_size = big\nmouse_glide = -5
-            box_place = left\nbox_seconds = 99999999999\n; mouse_trail = off";
+            box_place = left\nbox_width = wide\nbox_size = 301\nbox_seconds = 99999999999\npause_mouse = sometimes
+            pause_time = 60001\ndrawing_speed = fast\n; mouse_trail = off";
         assert_eq!(Settings::parse(text), Settings::default());
         assert_eq!(Settings::parse("ask_before =").ask_before, risk::ALL, "that's what safe_mode is for");
+    }
+
+    #[test]
+    fn too_little_becomes_the_least_that_works() {
+        let settings = Settings::parse("drawing_speed = 1\nbox_width = 5\nbox_size = 0");
+        assert_eq!((settings.drawing_speed, settings.box_width, settings.box_size), (10, 320, 50));
+        assert_eq!(Settings::parse("drawing_speed = 0").drawing_speed, 0, "without the animation");
     }
 
     #[test]

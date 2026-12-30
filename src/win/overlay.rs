@@ -18,12 +18,17 @@ use windows::core::w;
 
 use super::paint::{paint, prepare};
 use super::windows_list::whole_screen;
-use crate::ink::{Bounds, Change, Draft, Kind, Mark, Point, Shape, Stage};
+use crate::ink::{Bounds, Change, Clock, Draft, Kind, Mark, Point, Shape, Stage};
 use crate::screen::{Picture, Rect};
 use crate::trail::{self, Path, Style};
 
 static STAGE: LazyLock<Mutex<Stage>> = LazyLock::new(Mutex::default);
 static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+static CLOCK: LazyLock<Mutex<Clock>> = LazyLock::new(|| {
+    let mut clock = Clock::default();
+    clock.set_speed(100, real_now());
+    Mutex::new(clock)
+});
 /// The drawing, the little cross that erases it, and the streaks behind the mouse.
 static WINDOWS: [AtomicIsize; 2 + TRAILS] = [const { AtomicIsize::new(0) }; 2 + TRAILS];
 /// The next click may come before a streak has faded.
@@ -45,8 +50,22 @@ fn stage() -> MutexGuard<'static, Stage> {
     STAGE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn now() -> f64 {
+fn real_now() -> f64 {
     BEGAN.elapsed().as_secs_f64()
+}
+
+fn clock() -> MutexGuard<'static, Clock> {
+    CLOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// By the clock of the drawings.
+fn now() -> f64 {
+    clock().now(real_now())
+}
+
+/// How fast drawings are drawn, change and disappear, in percent. 0 is without any animation.
+pub fn set_speed(percent: u32) {
+    clock().set_speed(percent, real_now());
 }
 
 /// What Claude is told about drawing. An empty stage goes to the monitor the window in front is on.
