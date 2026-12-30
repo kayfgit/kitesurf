@@ -28,7 +28,7 @@ use kitesurf::settings::{Place, Settings};
 use kitesurf::win::guard::{self, STOP};
 use kitesurf::win::windows_list;
 
-use crate::worker;
+use crate::{settings_window, worker};
 
 slint::include_modules!();
 
@@ -134,7 +134,7 @@ fn with(action: impl FnOnce(&Rc<Open>) + Send + 'static) {
 }
 
 /// Runs something on the box's thread, starting that first if needed.
-fn in_ui(action: impl FnOnce() + Send + 'static) {
+pub fn in_ui(action: impl FnOnce() + Send + 'static) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         let (ready, is_ready) = std::sync::mpsc::channel();
@@ -209,6 +209,10 @@ fn create(before: Option<HWND>) -> Result<Rc<Open>, slint::PlatformError> {
     let hotkey = Chord::parse(&settings.hotkey).map_or(String::new(), Chord::name);
     open.view.set_hotkey(hotkey.into());
     open.view.on_dismiss(close);
+    open.view.on_open_settings(|| {
+        settings_window::open();
+        close();
+    });
     open.view.on_stop(|| STOP.store(true, SeqCst));
     open.view.on_answer(guard::answer);
     // After the layout is done, or it would still have the old size.
@@ -233,6 +237,27 @@ fn close() {
     });
 }
 
+/// The window itself, once there is one.
+pub fn native(window: &slint::Window) -> Option<HWND> {
+    match window.window_handle().window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut c_void)),
+        _ => None,
+    }
+}
+
+/// The room on the monitor the mouse is on, and how much larger than usual things are there.
+pub fn monitor() -> (RECT, f32) {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let (mut dpi, mut dpi_y, mut at) = (96, 96, POINT::default());
+    unsafe {
+        _ = GetCursorPos(&mut at);
+        let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
+        _ = GetMonitorInfoW(monitor, &mut info);
+        _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+    }
+    (info.rcWork, dpi as f32 / 96.0)
+}
+
 /// Between the box and the edge of the screen.
 const GAP: f32 = 24.0;
 
@@ -242,7 +267,7 @@ fn fitting(width: f32, room: i32, scale: f32) -> f32 {
 }
 
 /// Where the box goes. One that's too tall keeps its top on the screen.
-fn corner(place: Place, area: RECT, (width, height): (i32, i32), gap: i32) -> (i32, i32) {
+pub fn corner(place: Place, area: RECT, (width, height): (i32, i32), gap: i32) -> (i32, i32) {
     let top = match place {
         Place::Top => area.top + gap,
         Place::Middle => area.top + (area.bottom - area.top - height) / 2,
@@ -283,10 +308,7 @@ impl Open {
     }
 
     fn native(&self) -> Option<HWND> {
-        match self.view.window().window_handle().window_handle().ok()?.as_raw() {
-            RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut c_void)),
-            _ => None,
-        }
+        native(self.view.window())
     }
 
     fn take_keyboard(&self, may: bool) {
@@ -300,15 +322,7 @@ impl Open {
 
     /// Where the settings say, usually just above the taskbar, on the monitor the mouse was on when it opened.
     fn place(&self) {
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let (mut dpi, mut dpi_y, mut at) = (96, 96, POINT::default());
-        unsafe {
-            _ = GetCursorPos(&mut at);
-            let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
-            _ = GetMonitorInfoW(monitor, &mut info);
-            _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-        }
-        let (area, scale) = (info.rcWork, dpi as f32 / 96.0);
+        let (area, scale) = monitor();
         // Before the height, which depends on it.
         let width = fitting(self.width, area.right - area.left, scale);
         self.view.set_box_width(width);
@@ -328,37 +342,75 @@ impl Open {
     }
 }
 
+/// Draws windows into memory, for tests and for the pictures in the README.
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub mod drawn {
+    use std::rc::Rc;
+
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-    use slint::platform::{Platform, WindowAdapter};
+    use slint::platform::{Platform, WindowAdapter, WindowEvent};
     use slint::{PhysicalSize, PlatformError, Rgb8Pixel, SharedPixelBuffer};
 
-    /// Draws the box into memory, without a window.
-    struct NoScreen(Rc<MinimalSoftwareWindow>);
+    pub type Picture = SharedPixelBuffer<Rgb8Pixel>;
+
+    pub struct NoScreen(pub Rc<MinimalSoftwareWindow>);
+
     impl Platform for NoScreen {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             Ok(self.0.clone())
         }
     }
 
-    /// The box as a picture, while it asks for something.
-    fn picture(window: &MinimalSoftwareWindow, view: &KitesurfBox, size: f32, width: f32) -> SharedPixelBuffer<Rgb8Pixel> {
+    impl NoScreen {
+        /// Each test has a thread of its own, and so a screen of its own.
+        pub fn start() -> Self {
+            let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            slint::platform::set_platform(Box::new(Self(window.clone()))).unwrap();
+            Self(window)
+        }
+
+        pub fn picture(&self, width: u32, height: u32) -> Picture {
+            let scale_factor = if sharp() { 2.0 } else { 1.0 };
+            self.0.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+            let area = PhysicalSize::new((width as f32 * scale_factor) as u32, (height as f32 * scale_factor) as u32);
+            self.0.set_size(area);
+            slint::platform::update_timers_and_animations();
+            let mut pixels = SharedPixelBuffer::new(area.width, area.height);
+            self.0.request_redraw();
+            self.0.draw_if_needed(|renderer| _ = renderer.render(pixels.make_mut_slice(), area.width as usize));
+            pixels
+        }
+    }
+
+    /// With `KITESURF_PICTURES` set to a folder, pictures are twice as sharp and kept there.
+    fn sharp() -> bool {
+        std::env::var_os("KITESURF_PICTURES").is_some()
+    }
+
+    pub fn save(picture: &Picture, name: &str) {
+        if let Some(folder) = std::env::var_os("KITESURF_PICTURES") {
+            let mut file = format!("P6 {} {} 255\n", picture.width(), picture.height()).into_bytes();
+            file.extend(picture.as_slice().iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]));
+            std::fs::write(std::path::Path::new(&folder).join(format!("{name}.ppm")), file).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drawn::{NoScreen, Picture, save};
+    use super::*;
+
+    /// The box as a picture.
+    fn picture(screen: &NoScreen, view: &KitesurfBox, size: f32, width: f32) -> Picture {
         view.global::<Theme>().set_unit(size);
         view.set_box_width(width * size);
-        window.set_size(PhysicalSize::new((width * size) as u32, view.get_content_height().ceil() as u32));
-        let area = window.size();
-        let mut pixels = SharedPixelBuffer::new(area.width, area.height);
-        window.request_redraw();
-        window.draw_if_needed(|renderer| _ = renderer.render(pixels.make_mut_slice(), area.width as usize));
-        pixels
+        screen.picture((width * size) as u32, view.get_content_height().ceil() as u32)
     }
 
     #[test]
     fn the_whole_box_grows_with_its_text() {
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(std::boxed::Box::new(NoScreen(window.clone()))).unwrap();
+        let screen = NoScreen::start();
         let view = KitesurfBox::new().unwrap();
         view.set_request("send tuts a message".into());
         view.set_status("Click \"Send\"?".into());
@@ -367,27 +419,22 @@ mod tests {
         view.set_mode(Mode::Asking);
         view.show().unwrap();
         // Where the first and last bright pixels are, from the left and from the top.
-        let bright = |picture: &SharedPixelBuffer<Rgb8Pixel>| {
+        let bright = |picture: &Picture| {
             let wide = picture.width() as usize;
             let lit = picture.as_slice().iter().enumerate().filter(|(_, pixel)| pixel.r > 200 && pixel.b > 200);
             let places: Vec<_> = lit.map(|(at, _)| (at % wide, at / wide)).collect();
             (places.iter().map(|at| at.0).max().unwrap() as f32, places.iter().map(|at| at.1).max().unwrap() as f32)
         };
         let [normal, large, wide] =
-            [(1.0, 560.0), (2.0, 560.0), (1.0, 900.0)].map(|(size, width)| picture(&window, &view, size, width));
-        if let Some(folder) = std::env::var_os("KITESURF_PICTURES") {
-            for (name, picture) in [("normal", &normal), ("large", &large), ("wide", &wide)] {
-                let bytes: Vec<u8> = picture.as_slice().iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]).collect();
-                let path = std::path::Path::new(&folder).join(format!("box-{name}.jpg"));
-                let encoder = jpeg_encoder::Encoder::new_file(path, 95).unwrap();
-                encoder.encode(&bytes, picture.width() as u16, picture.height() as u16, jpeg_encoder::ColorType::Rgb).unwrap();
-            }
+            [(1.0, 560.0), (2.0, 560.0), (1.0, 900.0)].map(|(size, width)| picture(&screen, &view, size, width));
+        for (name, picture) in [("box-normal", &normal), ("box-large", &large), ("box-wide", &wide)] {
+            save(picture, name);
         }
         // Letters don't grow by exactly the same as everything else.
         assert!((large.height() as f32 / normal.height() as f32 - 2.0).abs() < 0.1);
         let (small, big) = (bright(&normal), bright(&large));
         assert!((big.0 / small.0 - 2.0).abs() < 0.1 && (big.1 / small.1 - 2.0).abs() < 0.1, "{small:?} {big:?}");
-        assert_eq!((wide.width(), wide.height()), (900, normal.height()), "wider, but no larger");
+        assert_eq!((wide.width() * 560, wide.height()), (normal.width() * 900, normal.height()), "wider, but no larger");
     }
 
     #[test]
