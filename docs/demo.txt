@@ -1,0 +1,36 @@
+# What Claude Sonnet 5.6 answered to four requests in a row, and after how many seconds.
+# Recorded with examples/draw.rs and KITESURF_TRACE; make-pictures.py turns it into demo.gif.
+
+> make a little house
+1.43	draw house.wall rect 760,450 1160,750 black fill tan size 4
+1.43	draw house.roof shape 720,450 960,270 1200,450 black fill brown size 4
+1.76	draw house.chimney shape 1060,345 1060,290 1110,290 1110,382 black fill red size 4
+1.77	draw house.door rect 920,600 1000,750 black fill brown size 4
+1.99	draw house.knob circle 982,678 6 black fill yellow size 2
+2.13	draw house.windowl rect 800,520 880,600 black fill lightblue size 4
+2.31	draw house.windowr rect 1040,520 1120,600 black fill lightblue size 4
+2.42	draw house.crossl line 840,520 840,600 black size 3
+2.54	draw house.crossl2 line 800,560 880,560 black size 3
+2.64	draw house.crossr line 1080,520 1080,600 black size 3
+2.75	draw house.crossr2 line 1040,560 1120,560 black size 3
+2.92	done I drew a little house in the middle of your screen.
+
+> make it a little bigger
+1.80	scale house 1.25
+2.06	done I made the house a little bigger.
+
+> give it a blue door
+1.10	fill house.door blue
+1.12	done The door is now blue.
+
+> draw a sun above it
+1.76	draw sun.ray1 line 960,35 960,10 orange size 6
+1.80	draw sun.ray2 line 960,165 960,190 orange size 6
+1.92	draw sun.ray3 line 895,100 870,100 orange size 6
+2.03	draw sun.ray4 line 1025,100 1050,100 orange size 6
+2.14	draw sun.ray5 line 914,54 896,36 orange size 6
+2.28	draw sun.ray6 line 1006,54 1024,36 orange size 6
+2.40	draw sun.ray7 line 914,146 896,164 orange size 6
+2.50	draw sun.ray8 line 1006,146 1024,164 orange size 6
+2.68	draw sun.disc circle 960,100 52 orange fill yellow size 5
+2.74	done I added a sun above the house.

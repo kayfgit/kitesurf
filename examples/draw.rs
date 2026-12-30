@@ -1,7 +1,7 @@
 //! Lets Claude draw on a made-up screen, one request after the other, and saves how it looks after each in
 //! `target/draw`: `cargo run --release --example draw -- "make a little house" "make it a little bigger"`.
 //! It never touches the real screen. With `KITESURF_PICTURE` set, Claude gets a picture of a window as well.
-//! With `KITESURF_TRACE` set it also shows what Claude wrote.
+//! With `KITESURF_TRACE` set it also shows what Claude wrote, and how many seconds after the request.
 
 #[cfg(windows)]
 fn main() {
@@ -101,16 +101,25 @@ fn main() {
         }
     }
 
-    struct Traced(ClaudeCode, bool);
+    struct Traced(ClaudeCode, bool, Instant, String);
     impl Brain for Traced {
         fn send(&mut self, text: &str, pictures: &[&Picture]) -> Result<(), String> {
+            self.2 = Instant::now();
             self.0.send(text, pictures)
         }
         fn next(&mut self, wait: Duration) -> Option<Event> {
             let event = self.0.next(wait);
             match &event {
-                Some(Event::Text(piece)) if self.1 => print!("{piece}"),
-                Some(Event::End) if self.1 => println!(),
+                Some(Event::Text(piece)) if self.1 => {
+                    self.3 += piece;
+                    while let Some((line, rest)) = self.3.split_once('\n') {
+                        println!("{:.2}\t{line}", self.2.elapsed().as_secs_f64());
+                        self.3 = rest.to_owned();
+                    }
+                }
+                Some(Event::End) if self.1 => {
+                    println!("{:.2}\t{}", self.2.elapsed().as_secs_f64(), std::mem::take(&mut self.3));
+                }
                 _ => {}
             }
             event
@@ -120,7 +129,8 @@ fn main() {
     let model = std::env::var("KITESURF_MODEL").unwrap_or_else(|_| kitesurf::settings::Settings::default().model);
     let start =
         || ClaudeCode::start(&Launch { program: find_claude(), model: model.clone(), system: kitesurf::prompt::SYSTEM.into() });
-    let mut brain = Traced(start().expect("Claude Code starts"), std::env::var_os("KITESURF_TRACE").is_some());
+    let mut brain =
+        Traced(start().expect("Claude Code starts"), std::env::var_os("KITESURF_TRACE").is_some(), Instant::now(), String::new());
     std::thread::sleep(Duration::from_secs(3));
     kitesurf::win::paint::prepare();
     let folder = std::env::var("KITESURF_OUT").unwrap_or_else(|_| "target/draw".into());
