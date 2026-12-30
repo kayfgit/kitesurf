@@ -17,7 +17,8 @@ use crate::action::{Action, Direction, Press, Spot};
 use crate::apps::{find, web_address};
 use crate::risk::{Target, off_limits, pressed};
 use crate::runner::Desk;
-use crate::screen::{Observation, tidy};
+use crate::screen::{Observation, Picture, Rect, tidy};
+use crate::watch::{self, SMALL};
 
 pub struct WinDesk {
     reader: Reader,
@@ -30,6 +31,8 @@ pub struct WinDesk {
     windows: Vec<HWND>,
     /// The window that was read, until an action may have changed which one is in front.
     expected: Option<HWND>,
+    /// What the screen looked like, in small, when it was last read.
+    known: Vec<u8>,
     /// Browser windows that turned out to have no page to wait for.
     pageless: Vec<HWND>,
     /// Where the mouse was before Claude used it, and where Claude left it.
@@ -48,6 +51,7 @@ impl WinDesk {
             elements,
             windows,
             expected: None,
+            known: Vec::new(),
             pageless: Vec::new(),
             mouse: None,
         })
@@ -178,7 +182,7 @@ impl Desk for WinDesk {
         let (controls, elements) = self.reader.read(window);
         self.elements = elements;
         seen.controls = tidy(controls, area);
-        if picture {
+        if picture || seen.is_bare() {
             seen.picture = picture::take(area, self.ours);
         }
         Ok(seen)
@@ -238,8 +242,9 @@ impl Desk for WinDesk {
             Action::Type(text) => hands::type_text(text, go_on),
             Action::Key(chord) => hands::chord(*chord),
             Action::Scroll(direction, steps) => self.scroll(*direction, *steps),
-            Action::Wait => {
-                wait_for(Duration::from_secs(1), || !go_on());
+            Action::Wait(seconds) => {
+                let look = || small(self.ours);
+                watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), look, || !go_on());
                 return Ok(());
             }
             Action::Look | Action::Done(_) | Action::Ask(_) => return Ok(()),
@@ -250,25 +255,43 @@ impl Desk for WinDesk {
         result
     }
 
-    fn settle(&mut self) {
-        const SMALL: (i32, i32) = (64, 36);
-        const LONGEST: Duration = Duration::from_millis(1500);
-        let began = Instant::now();
+    fn settle(&mut self) -> bool {
+        let mut last = Vec::new();
         let look = || {
-            let window = open_windows::front()?;
-            Some((window.0 as usize, picture::pixels(open_windows::bounds(window), SMALL.0, SMALL.1)?))
+            last = small(self.ours);
+            last.clone()
         };
-        sleep(Duration::from_millis(60));
-        let mut before = look();
-        while began.elapsed() < LONGEST && !STOP.load(SeqCst) {
-            sleep(Duration::from_millis(80));
-            let now = look();
-            if now == before {
-                return;
+        let still = watch::settle(look, || STOP.load(SeqCst));
+        self.known = last;
+        still
+    }
+
+    fn light(&mut self, picture: &Picture) -> Option<Vec<u8>> {
+        picture::light_now(picture, self.ours)
+    }
+}
+
+/// The window in front in small, to see whether anything changes. Kitesurf's own box is left out, because it
+/// says something new all the time.
+fn small(ours: Option<HWND>) -> Vec<u8> {
+    let Some(window) = open_windows::front() else { return Vec::new() };
+    let (area, (width, height)) = (open_windows::bounds(window), SMALL);
+    let Some(mut pixels) = picture::pixels(area, width, height) else { return Vec::new() };
+    let covered = ours.map(|ours| open_windows::bounds(ours).overlap(area)).unwrap_or_default();
+    if !covered.is_empty() {
+        for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (index as i32 % width, index as i32 / width);
+            let left = area.left + x * area.width() / width;
+            let top = area.top + y * area.height() / height;
+            let cell = Rect { left, top, right: left + area.width() / width + 1, bottom: top + area.height() / height + 1 };
+            if !cell.overlap(covered).is_empty() {
+                *pixel = [0; 4];
             }
-            before = now;
         }
     }
+    // Two windows can look alike.
+    pixels.extend((window.0 as usize).to_le_bytes().iter().flat_map(|byte| [byte & 0xF0, byte << 4]));
+    pixels
 }
 
 fn in_front() -> Option<(usize, String)> {

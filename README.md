@@ -29,7 +29,7 @@ Right-click the icon by the clock for the settings file, starting with Windows, 
 
 ## What Claude sees
 
-When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window only when that list isn't enough. Nothing is sent while no request is running, and Kitesurf keeps no history.
+When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. A picture shows everything you can see in that window. Nothing is sent while no request is running, and Kitesurf keeps no history.
 
 Password boxes are never read or typed in. Password managers, and the programs you list, are never read or used.
 
@@ -42,7 +42,8 @@ The checks before risky actions go by the names of buttons, in English and Portu
 1. `src/win/reader.rs` lists the controls of the window in front, the way screen readers do. That's a few hundred words instead of a picture.
 2. `src/brain.rs` sends the list to Claude Code, which runs unchanged and hidden, with its own tools turned off.
 3. Claude answers in short lines such as `click 12 "Save"` (`src/action.rs`). Each runs as soon as its line is complete, after the name has been checked against the list and `src/risk.rs` has checked that it's safe.
-4. `src/runner.rs` repeats that until Claude says it's done.
+4. `src/watch.rs` keeps an eye on the screen in between, on your PC and without Claude. It compares small pictures to know when a window has finished changing, and looks at the place of a click right before clicking there. If that looks different from the picture Claude saw, Kitesurf doesn't click and shows Claude the new screen.
+5. `src/runner.rs` repeats that until Claude says it's done.
 
 Claude Code starts when the box opens and closes after two and a half minutes without use, because it takes much more memory: around 200 MB. Kitesurf itself takes about 2 MB of its own before the box is first opened, and 6 MB after some use (12 and 35 MB with what it shares with Windows), and no processor time while idle.
 
@@ -55,6 +56,20 @@ cargo test --test desktop -- --ignored
 ```
 
 The last one uses the mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal.
+
+## Measuring
+
+`cargo run --release --example bench` tries nine made-up apps that exist only in memory and say nothing about their buttons, so everything depends on pictures. It uses your Claude plan, but not your screen. Three tries each with Haiku 5.5, on a PC with a Core i5-9400F:
+
+| | Before watching | With watching |
+| --- | --- | --- |
+| Tasks done right | 20 of 27 | 26 of 27 |
+| Typical time | 9.0 s | 4.2 s |
+| Messages to Claude for each task | 6.1 | 2.7 |
+| Pictures for each task | 2.9 | 3.1 |
+| Wrong clicks | 10 | 1 |
+
+The one that failed pressed a wrong button out of 40 tiny ones. Watching itself takes about 3% of one processor core, and only while a request is running; looking before a click takes about 16 ms. Claude only gets still pictures and needs about a second for each answer, so fast games are out of reach.
 
 ## License
 

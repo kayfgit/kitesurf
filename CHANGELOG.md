@@ -17,4 +17,6 @@
 - Never reads or types passwords, and stays out of password managers and the programs you list
 - An icon by the clock, with a settings file and starting with Windows
 - Checks every click by name as well as number, so a mixed-up number doesn't press the wrong thing
+- Works in apps that don't say what's in their windows, such as games, drawing apps and many others: Claude gets a picture of them every time, without having to ask
+- Watches the screen while it works. If the place it was about to click has changed, it looks again before clicking; if something is moving, Claude gets two pictures to see where to; and it can wait until something new comes up
 - Puts text into Windows 11's Notepad in one piece, because it garbles fast typing
