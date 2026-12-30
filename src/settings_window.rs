@@ -399,7 +399,7 @@ mod tests {
         // What's typed counts once Enter is pressed, or the field is left.
         let (typed, done) = (Rc::new(RefCell::new(String::new())), Rc::new(Cell::new(0)));
         let (to, times) = (typed.clone(), done.clone());
-        view.on_typed(move |name, text| to.replace(format!("{name} {text}")).truncate(0));
+        view.on_typed(move |name, text| *to.borrow_mut() = format!("{name} {text}"));
         view.on_done_typing(move || times.set(times.get() + 1));
         view.set_page(1);
         items.set_vec(list(1, &normal));
