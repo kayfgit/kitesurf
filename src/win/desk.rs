@@ -1,0 +1,293 @@
+//! The real PC, for the runner.
+
+use std::sync::atomic::Ordering::SeqCst;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::UI::Accessibility::IUIAutomationElement;
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WindowFromPoint};
+
+use super::apps::{Installed, run};
+use super::guard::{self, STOP};
+use super::reader::{Reader, place};
+use super::windows_list as open_windows;
+use super::{hands, picture};
+use crate::action::{Action, Direction, Press, Spot};
+use crate::apps::{find, web_address};
+use crate::risk::{Target, off_limits, pressed};
+use crate::runner::Desk;
+use crate::screen::{Observation, tidy};
+
+pub struct WinDesk {
+    reader: Reader,
+    off_limits: Vec<String>,
+    /// Kitesurf's own box.
+    ours: Option<HWND>,
+    /// Filled the first time an app is opened.
+    installed: Option<Installed>,
+    elements: Vec<IUIAutomationElement>,
+    windows: Vec<HWND>,
+    /// The window that was read, until an action may have changed which one is in front.
+    expected: Option<HWND>,
+    /// Browser windows that turned out to have no page to wait for.
+    pageless: Vec<HWND>,
+    /// Where the mouse was before Claude used it, and where Claude left it.
+    mouse: Option<((i32, i32), (i32, i32))>,
+}
+
+impl WinDesk {
+    pub fn new(off_limits: Vec<String>, ours: Option<HWND>) -> Result<Self, String> {
+        let reader = Reader::new().map_err(|error| format!("Windows doesn't let Kitesurf read the screen: {error}"))?;
+        let (elements, windows) = (Vec::new(), Vec::new());
+        Ok(Self {
+            reader,
+            off_limits,
+            ours,
+            installed: None,
+            elements,
+            windows,
+            expected: None,
+            pageless: Vec::new(),
+            mouse: None,
+        })
+    }
+
+    /// Reads the window in front once, for nothing: browsers, and the many apps built on one, only list what's
+    /// on a page after someone has asked.
+    pub fn wake(&mut self) {
+        if let Some(window) = open_windows::front()
+            && !self.is_off_limits(window)
+        {
+            self.reader.page_is_listed(window);
+        }
+    }
+
+    fn wait_for_page(&mut self, window: HWND) {
+        const LONGEST: Duration = Duration::from_millis(1000);
+        if self.pageless.contains(&window) || !open_windows::class(window).starts_with("Chrome_WidgetWin") {
+            return;
+        }
+        if !self.reader.page_is_listed(window) {
+            if wait_for(LONGEST, || self.reader.page_is_listed(window)) {
+                // The rest of the page comes right after its start.
+                sleep(Duration::from_millis(80));
+            } else {
+                self.pageless.push(window);
+            }
+        }
+    }
+
+    fn is_off_limits(&self, window: HWND) -> bool {
+        off_limits(&open_windows::program(window), &self.off_limits)
+    }
+
+    fn open(&mut self, name: &str) -> Result<(), String> {
+        let before = in_front();
+        if let Some(address) = web_address(name) {
+            run(&address)?;
+        } else {
+            let installed = self.installed.get_or_insert_with(Installed::list);
+            let index = find(name, &installed.names).ok_or("no installed app has that name")?;
+            installed.open(index)?;
+        }
+        // It may already be in front with the same title, so not finding a change isn't a failure.
+        wait_for(Duration::from_secs(6), || in_front() != before);
+        Ok(())
+    }
+
+    fn press(&mut self, press: Press, spot: Spot, seen: &Observation) -> Result<(), String> {
+        let (x, y) = match spot {
+            Spot::Point(x, y) => {
+                let picture = seen.picture.as_ref().ok_or("points only work right after a look")?;
+                picture.to_screen(x, y).ok_or("that's outside the picture")?
+            }
+            Spot::Control(number) => {
+                let control = seen.control(number).ok_or("there's no control with that number")?;
+                self.elements.get(control.source).and_then(place).ok_or("it's not there anymore")?
+            }
+        };
+        let main = self.expected.or_else(open_windows::front).ok_or("no window is open")?;
+        let under = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+        let covered_by_us = open_windows::is_ours(under);
+        if !covered_by_us && open_windows::process(under) != open_windows::process(main) {
+            return Err(format!("the window \"{}\" is in the way", open_windows::title(under)));
+        }
+        let before = hands::cursor();
+        let step_out = covered_by_us.then_some(under);
+        show(step_out, false);
+        let pressed = hands::press(press, x, y);
+        if step_out.is_some() {
+            sleep(Duration::from_millis(60));
+        }
+        show(step_out, true);
+        self.moved_mouse(before);
+        pressed
+    }
+
+    fn scroll(&mut self, direction: Direction, steps: u32) -> Result<(), String> {
+        let window = open_windows::front().ok_or("no window is open")?;
+        let (area, before) = (open_windows::bounds(window), hands::cursor());
+        let (x, y) = area.center();
+        let inside = (area.left..area.right).contains(&before.0) && (area.top..area.bottom).contains(&before.1);
+        if !inside {
+            hands::move_to(x, y)?;
+        }
+        self.moved_mouse(before);
+        hands::scroll(direction, steps)
+    }
+
+    fn moved_mouse(&mut self, before: (i32, i32)) {
+        let first = self.mouse.map_or(before, |(first, left)| if left == before { first } else { before });
+        self.mouse = Some((first, hands::cursor()));
+    }
+}
+
+impl Drop for WinDesk {
+    /// Puts the mouse back where the user had it, unless they've moved it since.
+    fn drop(&mut self) {
+        if let Some((first, left)) = self.mouse
+            && hands::cursor() == left
+        {
+            _ = hands::move_to(first.0, first.1);
+        }
+    }
+}
+
+impl Desk for WinDesk {
+    fn observe(&mut self, picture: bool) -> Result<Observation, String> {
+        guard::forget();
+        self.windows = open_windows::open();
+        self.elements.clear();
+        self.expected = open_windows::front();
+        let Some(window) = self.expected else {
+            return Ok(Observation { title: "nothing, only the desktop".into(), ..Observation::default() });
+        };
+        // An off limits window's title can say a lot too.
+        let shown = |window: &HWND| if self.is_off_limits(*window) { "(private)".into() } else { open_windows::title(*window) };
+        let mut seen = Observation { windows: self.windows.iter().map(shown).collect(), ..Observation::default() };
+        if self.is_off_limits(window) {
+            seen.off_limits = true;
+            return Ok(seen);
+        }
+        seen.app = open_windows::program(window);
+        seen.title = open_windows::title(window);
+        self.wait_for_page(window);
+        let popups = open_windows::popups(window);
+        let area = popups.iter().fold(open_windows::bounds(window), |area, popup| area.union(open_windows::bounds(*popup)));
+        let (controls, elements) = self.reader.read(window);
+        self.elements = elements;
+        seen.controls = tidy(controls, area);
+        if picture {
+            seen.picture = picture::take(area, self.ours);
+        }
+        Ok(seen)
+    }
+
+    fn target(&mut self, action: &Action, seen: &Observation) -> Target {
+        let window = open_windows::front().unwrap_or_default();
+        let focus = match action {
+            Action::Type(_) | Action::Key(_) => self.reader.focus(),
+            _ => Default::default(),
+        };
+        let control = match action {
+            Action::Press(_, Spot::Control(number)) => seen.control(*number).and_then(pressed),
+            // On a picture, whatever is listed at that point says what it is.
+            Action::Press(_, Spot::Point(x, y)) => seen
+                .picture
+                .as_ref()
+                .and_then(|picture| picture.to_screen(*x, *y))
+                .and_then(|(x, y)| {
+                    let at = |c: &&crate::screen::Control| {
+                        (c.rect.left..c.rect.right).contains(&x) && (c.rect.top..c.rect.bottom).contains(&y)
+                    };
+                    seen.controls.iter().filter(at).min_by_key(|c| i64::from(c.rect.width()) * i64::from(c.rect.height()))
+                })
+                .and_then(pressed),
+            _ => None,
+        };
+        Target {
+            control,
+            app: open_windows::program(window),
+            class: open_windows::class(window),
+            focus: focus.name,
+            password: focus.password,
+            off_limits: self.is_off_limits(window),
+        }
+    }
+
+    fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String> {
+        let uses_window = matches!(action, Action::Press(..) | Action::Type(_) | Action::Key(_) | Action::Scroll(..));
+        if uses_window && self.expected.is_some_and(|expected| open_windows::front() != Some(expected)) {
+            return Err("another window came to the front".into());
+        }
+        if matches!(action, Action::Type(_) | Action::Key(_)) {
+            wait_for(Duration::from_secs(2), || !hands::modifier_is_down());
+        }
+        let go_on = || !STOP.load(SeqCst);
+        let result = match action {
+            Action::Open(name) => self.open(name),
+            Action::Switch(number) => {
+                let window = number
+                    .checked_sub(1)
+                    .and_then(|index| self.windows.get(index))
+                    .ok_or("there's no window with that number")?;
+                if open_windows::bring_to_front(*window) { Ok(()) } else { Err("Windows didn't let it come to the front".into()) }
+            }
+            Action::Press(press, spot) => self.press(*press, *spot, seen),
+            Action::Type(text) => hands::type_text(text, go_on),
+            Action::Key(chord) => hands::chord(*chord),
+            Action::Scroll(direction, steps) => self.scroll(*direction, *steps),
+            Action::Wait => {
+                wait_for(Duration::from_secs(1), || !go_on());
+                return Ok(());
+            }
+            Action::Look | Action::Done(_) | Action::Ask(_) => return Ok(()),
+        };
+        self.expected = None;
+        // So that the next action in the same answer finds the app ready.
+        sleep(Duration::from_millis(40));
+        result
+    }
+
+    fn settle(&mut self) {
+        const SMALL: (i32, i32) = (64, 36);
+        const LONGEST: Duration = Duration::from_millis(1500);
+        let began = Instant::now();
+        let look = || {
+            let window = open_windows::front()?;
+            Some((window.0 as usize, picture::pixels(open_windows::bounds(window), SMALL.0, SMALL.1)?))
+        };
+        sleep(Duration::from_millis(60));
+        let mut before = look();
+        while began.elapsed() < LONGEST && !STOP.load(SeqCst) {
+            sleep(Duration::from_millis(80));
+            let now = look();
+            if now == before {
+                return;
+            }
+            before = now;
+        }
+    }
+}
+
+fn in_front() -> Option<(usize, String)> {
+    open_windows::front().map(|window| (window.0 as usize, open_windows::title(window)))
+}
+
+fn show(window: Option<HWND>, shown: bool) {
+    if let Some(window) = window {
+        unsafe { _ = ShowWindow(window, if shown { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+    }
+}
+
+fn wait_for(longest: Duration, done: impl Fn() -> bool) -> bool {
+    let began = Instant::now();
+    while !done() {
+        if began.elapsed() > longest || STOP.load(SeqCst) {
+            return false;
+        }
+        sleep(Duration::from_millis(30));
+    }
+    true
+}

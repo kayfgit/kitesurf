@@ -1,0 +1,173 @@
+//! The thread that does the work, so that the box always answers. Claude Code is only kept running for a
+//! short while after it was last needed: it takes far more memory than Kitesurf itself.
+
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use windows::Win32::Foundation::HWND;
+
+use kitesurf::brain::{ClaudeCode, Launch, find_claude};
+use kitesurf::prompt;
+use kitesurf::runner::{Outcome, Person, Runner};
+use kitesurf::settings::Settings;
+use kitesurf::win::Com;
+use kitesurf::win::desk::WinDesk;
+use kitesurf::win::guard::{self, Guard, STOP};
+
+use crate::ui;
+
+/// Long enough for a second request to start right away.
+const KEEP_CLAUDE: Duration = Duration::from_secs(150);
+/// Messages after which a new conversation starts, so that old screens don't pile up.
+const LONGEST_CONVERSATION: u32 = 40;
+
+enum Job {
+    /// The box opened: start Claude Code while the user is still typing.
+    Prepare,
+    Run {
+        request: String,
+        ours: Option<isize>,
+    },
+    Quit,
+}
+
+static JOBS: Mutex<Option<Sender<Job>>> = Mutex::new(None);
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+pub fn is_busy() -> bool {
+    BUSY.load(SeqCst)
+}
+
+pub fn prepare() {
+    send(Job::Prepare);
+}
+
+pub fn run(request: String, ours: Option<HWND>) {
+    BUSY.store(true, SeqCst);
+    STOP.store(false, SeqCst);
+    send(Job::Run { request, ours: ours.map(|window| window.0 as isize) });
+}
+
+/// Ends Claude Code too, and waits for that.
+pub fn quit() {
+    STOP.store(true, SeqCst);
+    let sender = JOBS.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(sender) = sender
+        && sender.send(Job::Quit).is_ok()
+    {
+        // The other end is dropped once the thread is done.
+        for _ in 0..100 {
+            if sender.send(Job::Quit).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn send(job: Job) {
+    let mut jobs = JOBS.lock().unwrap_or_else(PoisonError::into_inner);
+    let sender = jobs.get_or_insert_with(|| {
+        let (sender, receiver) = channel();
+        _ = thread::Builder::new().name("worker".into()).spawn(move || work(&receiver));
+        sender
+    });
+    _ = sender.send(job);
+}
+
+/// Claude Code with the model it was started with.
+struct Running {
+    brain: ClaudeCode,
+    model: String,
+    messages: u32,
+}
+
+fn start(model: &str) -> Result<Running, String> {
+    let launch = Launch { program: find_claude(), model: model.into(), system: prompt::SYSTEM.into() };
+    Ok(Running { brain: ClaudeCode::start(&launch)?, model: model.into(), messages: 0 })
+}
+
+fn work(jobs: &Receiver<Job>) {
+    let _com = Com::start();
+    let mut running: Option<Running> = None;
+    loop {
+        let job = if running.is_some() {
+            jobs.recv_timeout(KEEP_CLAUDE)
+        } else {
+            jobs.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match job {
+            Ok(Job::Prepare) => {
+                if running.is_none() {
+                    // If it can't start, the request will say why.
+                    running = start(&Settings::load().model).ok();
+                }
+                if let Ok(mut desk) = WinDesk::new(Settings::load().off_limits, None) {
+                    desk.wake();
+                }
+            }
+            Ok(Job::Run { request, ours }) => {
+                let outcome = do_request(&request, ours.map(|window| HWND(window as *mut _)), &mut running);
+                // Stopped or failed in the middle of an answer; the rest of it must not end up in the next one.
+                if !matches!(outcome, Outcome::Done(_) | Outcome::Question(_)) {
+                    running = None;
+                }
+                BUSY.store(false, SeqCst);
+                ui::finish(outcome);
+            }
+            Err(RecvTimeoutError::Timeout) => running = None,
+            Ok(Job::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+fn do_request(request: &str, ours: Option<HWND>, running: &mut Option<Running>) -> Outcome {
+    let settings = Settings::load();
+    let stale = |running: &mut Running| {
+        running.model != settings.model || running.messages > LONGEST_CONVERSATION || !running.brain.is_ready()
+    };
+    if running.as_mut().is_some_and(stale) {
+        *running = None;
+    }
+    let running = match running {
+        Some(running) => running,
+        None => match start(&settings.model) {
+            Ok(started) => running.insert(started),
+            Err(reason) => return Outcome::Failed(reason),
+        },
+    };
+    // Starts before anything is touched. If it's missing, so is Escape.
+    let Some(_guard) = Guard::start() else {
+        return Outcome::Failed("Windows didn't let Kitesurf watch for Escape, so nothing was done.".into());
+    };
+    let mut desk = match WinDesk::new(settings.off_limits, ours) {
+        Ok(desk) => desk,
+        Err(reason) => return Outcome::Failed(reason),
+    };
+    let outcome = Runner { brain: &mut running.brain, desk: &mut desk, person: &mut Box, stop: &STOP }.run(request);
+    running.messages += running.brain.take_count();
+    outcome
+}
+
+/// The user, through the box.
+struct Box;
+
+impl Person for Box {
+    fn show(&mut self, line: &str) {
+        ui::working(line.into());
+    }
+
+    fn confirm(&mut self, what: &str, why: &str) -> bool {
+        ui::ask(what.into(), why.into());
+        let yes = guard::ask();
+        ui::working(if yes { what.into() } else { "Leaving that out".into() });
+        yes
+    }
+
+    fn step_aside(&mut self) -> bool {
+        guard::step_aside(|| ui::working("Paused while you use the PC".into()))
+    }
+}
