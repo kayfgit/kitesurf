@@ -1,43 +1,91 @@
-<img src="docs/icon.svg" width="72" alt="">
+<p align="center">
+  <img src="docs/icon.svg" width="112" alt="">
+</p>
 
-# Kitesurf
+<h1 align="center">Kitesurf</h1>
 
-Type what you want done, and Claude does it on your Windows PC.
+<p align="center">
+  Type what you want done, and Claude does it on your Windows PC.<br>
+  It clicks, types and draws on your screen, and it's light enough for a slow one.
+</p>
 
-**TL;DR**
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-11-000000?style=flat-square&labelColor=000000" alt="Windows 11">
+  <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&labelColor=000000" alt="Rust 2024">
+  <img src="https://img.shields.io/badge/API_key-not_needed-000000?style=flat-square&labelColor=000000" alt="No API key needed">
+  <img src="https://img.shields.io/badge/license-GPL--3.0-000000?style=flat-square&labelColor=000000" alt="License: GPL 3.0">
+</p>
 
-- Press **Alt+W**, type something like "open Notepad and write a shopping list", and press Enter.
-- It works in the apps you already have, by clicking and typing like you would.
-- It can draw and write on the screen itself: ask for "a little house", then "make it a little bigger".
-- **Escape stops it** at once, and it pauses whenever you touch the mouse or keyboard, unless you turn that off. It asks before it sends, buys or deletes something, and you can choose what it asks about.
-- It uses your own Claude plan through Claude Code, so there's no API key. It's built to be light on slow PCs.
+<p align="center">
+  <a href="#start">Start</a> ·
+  <a href="#what-you-can-ask">What you can ask</a> ·
+  <a href="#settings">Settings</a> ·
+  <a href="#staying-in-control">Staying in control</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-## What you need
+<p align="center">
+  <img src="docs/demo.gif" width="760" alt="Someone types 'make a little house', and a house is drawn line by line. Then 'make it a little bigger', 'give it a blue door' and 'draw a sun above it' change just that.">
+</p>
 
-- Windows 11 (Windows 10 should work, but isn't tested)
-- [Claude Code](https://claude.com/claude-code), installed and signed in: run `claude auth login` once
+<p align="center"><sub>What Claude Sonnet 5.6 really drew, at the speed it did, replayed with Kitesurf's own box and drawing code.</sub></p>
 
-## Keys
+## TL;DR
+
+- **What it does:** press **Alt+W**, type something like "open Notepad and write a shopping list", and press Enter. It works in the apps you already have, by clicking and typing like you would.
+- **It draws too:** ask for "a little house", then "make it a little bigger". Or let it circle the button you're looking for.
+- **You stay in charge:** **Escape** stops it at once, it pauses while you use the mouse or keyboard, and it asks before it sends, buys or deletes something.
+- **What it costs you:** no API key, just the Claude plan you have, through Claude Code. While it waits, it takes about 2 MB of memory and no processor time.
+
+## Start
+
+1. Install [Claude Code](https://claude.com/claude-code) and sign in once with `claude auth login`.
+2. Build Kitesurf with `cargo build --release` and start `target\release\kitesurf.exe`. There's no installer yet.
+3. Press **Alt+W** and type.
+
+It's made for Windows 11. Windows 10 should work, but isn't tested.
 
 | Key | What it does |
 | --- | --- |
-| Alt+W | Opens the box. While Claude is working, stops it |
-| Enter | Starts |
-| Escape | Stops, says no, or closes the box |
-| Ctrl+Enter | Says yes when Kitesurf asks |
+| <kbd>Alt</kbd>+<kbd>W</kbd> | Opens the box. While Claude is working, stops it |
+| <kbd>Enter</kbd> | Starts |
+| <kbd>Esc</kbd> | Stops, says no, or closes the box |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Says yes when Kitesurf asks |
 
-Right-click the icon by the clock for the settings file, starting with Windows, and closing Kitesurf.
+## What you can ask
 
-If something about a request isn't clear, such as which app you mean, Kitesurf asks and you type the answer into the box. That also works if you take your time.
+| | For example |
+| --- | --- |
+| **Do something** | "find Ana on Discord and send her a hello" |
+| **Go on from there** | "now put it back to how it was" |
+| **Be vague** | "change my nickname". If it isn't clear which app or what name, it asks, and you type the answer into the box |
+| **Find something** | "where do I turn off notifications here? circle it" |
+| **Draw** | "make a little house", "a blue door", "without the windows" |
+
+Drawings lie on top of your windows, and clicks go through them. To remove one, move the mouse over it and click the X in its corner, or say "clear the screen".
+
+A soft streak shows where the mouse went when Claude moves it, so you never lose it.
 
 ## Settings
 
-The settings file explains each setting, and changes count from the next request on (the shortcut needs Kitesurf closed and opened again). After an update, new settings are added at its end and yours stay as they are.
+<p align="center">
+  <img src="docs/settings.png" width="720" alt="The settings window: pages on the left, and the mouse trail's color, width and fading on the right, in black and white">
+</p>
+
+Click **Settings** in the box, or right-click the icon by the clock. Changes are saved right away and count from the next request on.
+
+<details>
+<summary>Every setting, as it's written in the settings file</summary>
+
+<br>
+
+The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yourself. After an update, new settings are added at its end and yours stay as they are.
 
 | Setting | At first | What it does |
 | --- | --- | --- |
-| `hotkey` | `alt+w` | The shortcut |
-| `model` | `claude-sonnet-5-6` | Which Claude; see [Measuring](#measuring) |
+| `hotkey` | `alt+w` | The shortcut. It needs Ctrl, Alt or Win |
+| `model` | `claude-sonnet-5-6` | Which Claude; see [how they compare](#building-and-measuring) |
 | `safe_mode` | `on` | Asks before risky actions. `off` never asks |
 | `ask_before` | everything | What safe mode asks about: `sending`, `deleting`, `money`, `posting`, `account`, `commands`, and `unsure` for what Claude itself wants to check |
 | `off_limits` | | Programs Claude may never see or use |
@@ -56,27 +104,39 @@ The settings file explains each setting, and changes count from the next request
 | `box_focus` | `on` | Lets you answer a question without clicking the box first |
 | `keep_ready` | `150` | How long Claude Code stays open after a request, in seconds |
 
-With `safe_mode = off`, whatever Claude misunderstands is sent or deleted right away. Taking only `sending` out of `ask_before` is the gentler way to stop being asked about messages. Passwords and the programs you listed stay out of reach in any case.
+</details>
 
-With `pause_mouse = off` or `pause_keyboard = off`, Claude goes on while you use the PC, so your click or typing can get mixed up with its own. Escape still stops it.
+## Staying in control
 
-## Drawing on the screen
+- **It asks first** before it sends, deletes, posts, pays, changes an account or runs commands. You choose which of these, or turn safe mode off to never be asked. Then whatever it misunderstands is sent or deleted right away.
+- **It steps aside** while you use the mouse or keyboard. You can turn that off too, but then your click or typing can get mixed up with its own. Escape always stops it.
+- **Passwords are never read or typed.** Password managers, and the programs you put off limits, are never read or used, whatever the other settings say.
 
-Ask for a drawing, for something to be pointed out, or for an answer written on the screen. It appears line by line, on top of your windows, and clicks go through it. Then change it in your own words: bigger, to the left, a blue door, without the windows.
+> [!WARNING]
+> The checks before risky actions go by the names of buttons, in English and Portuguese, and by Claude itself pointing them out. A button with an unusual name, or one with only a picture on it, can slip through. Keep an eye on it for things that matter.
 
-To remove a drawing, move the mouse over it and click the X in its corner, or say "clear the screen".
+### What Claude sees
 
-## What Claude sees
+When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. A picture shows everything you can see in that window. Your drawings are left out of the pictures, and sent as a short list of what's in them.
 
-When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. A picture shows everything you can see in that window. Your drawings are left out of the pictures, and sent as a short list of what's in them. Nothing is sent while no request is running, and Kitesurf keeps no history.
-
-Password boxes are never read or typed in. Password managers, and the programs you list, are never read or used.
-
-## What it can't promise
-
-The checks before risky actions, while safe mode is on, go by the names of buttons, in English and Portuguese, and by Claude itself pointing them out. A button with an unusual name, or one with only a picture on it, can slip through. Keep an eye on it for things that matter.
+Nothing is sent while no request is running, and Kitesurf keeps no history.
 
 ## How it works
+
+```mermaid
+flowchart LR
+    You(["You type"]) --> Read["Read the window<br>in front"]
+    Read --> Claude["Claude answers<br>one step per line"]
+    Claude --> Check{"Safe?"}
+    Check -- yes --> Act["Click, type<br>or draw"]
+    Check -- risky --> Ask["Ask you"] -- yes --> Act
+    Act -- "until it's done" --> Read
+```
+
+<details>
+<summary>Step by step, and where it is in the code</summary>
+
+<br>
 
 1. `src/win/reader.rs` lists the controls of the window in front, the way screen readers do. That's a few hundred words instead of a picture.
 2. `src/brain.rs` sends the list to Claude Code, which runs unchanged and hidden, with its own tools turned off.
@@ -86,9 +146,13 @@ The checks before risky actions, while safe mode is on, go by the names of butto
 6. `src/trail.rs` moves the mouse and paints the streak behind it, each part once when the mouse gets there, and Windows does the fading. Crossing the whole screen takes about 50 ms of processor time.
 7. `src/runner.rs` repeats that until Claude says it's done.
 
-Claude Code starts when the box opens and closes after two and a half minutes without use (`keep_ready`), because it takes much more memory: around 200 MB. Kitesurf itself takes about 2 MB of its own before the box is first opened, and 6 MB after some use (12 and 35 MB with what it shares with Windows), and no processor time while idle.
+`src/settings.rs` describes every setting once, for the file and for the window (`src/settings_window.rs`).
 
-## Building
+</details>
+
+Claude Code starts when the box opens and closes after two and a half minutes without use, because it takes much more memory: around 200 MB. Kitesurf itself takes about 2 MB of its own before the box is first opened, and 6 MB after some use (12 and 35 MB with what it shares with Windows), and no processor time while idle.
+
+## Building and measuring
 
 ```
 cargo build --release
@@ -96,9 +160,14 @@ cargo test
 cargo test --test desktop --test drawing -- --ignored
 ```
 
-The last one uses the screen, mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal. `cargo run --release --example talk -- "go on my profile and change my nickname" "Kite"` tries requests that leave something open in a made-up chat app, without using your screen; what comes after a question is the answer to it.
+The last command uses the screen, mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal. `cargo run --release --example talk -- "go on my profile and change my nickname" "Kite"` tries requests that leave something open in a made-up chat app, without using your screen; what comes after a question is the answer to it.
 
-## Measuring
+`python docs/make-pictures.py` makes the pictures on this page.
+
+<details>
+<summary>How fast and how good it is, and how the models compare</summary>
+
+<br>
 
 `cargo run --release --example bench` tries nine made-up apps that exist only in memory and say nothing about their buttons, so everything depends on pictures. It uses your Claude plan, but not your screen. Three tries each with Haiku 5.5, on a PC with a Core i5-9400F:
 
@@ -127,6 +196,8 @@ On a Claude plan nobody pays those prices, but they show roughly how much heavie
 
 `cargo run --release --example draw -- "make a little house" "make it a little bigger"` lets Claude draw on a made-up screen and saves how it looks after each request in `target/draw`. In one try of each on the same PC, the first line of a simple drawing came after 1 to 3.4 seconds (5.6 for a whole scene), and eight changes in a row to a house were all right, each done in 0.7 to 1.4 seconds. While something moves, it's painted about 60 times a second with 17 to 19% of one processor core; a drawing at rest takes no processor time worth measuring.
 
+</details>
+
 ## License
 
-GPL-3.0-or-later. Kitesurf is not made by or connected to Anthropic.
+[GPL-3.0-or-later](LICENSE). Kitesurf is not made by or connected to Anthropic.
