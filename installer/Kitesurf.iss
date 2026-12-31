@@ -70,8 +70,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#AppName}"; Flags: deletevalue uninsdeletevalue; Tasks: not (startup or startuptoo)
 
 [UninstallDelete]
-; The settings and the logs. An update doesn't uninstall first, so they stay then.
+; The settings, the last requests and the logs. An update doesn't uninstall first, so they stay then.
 Type: files; Name: "{userappdata}\{#AppName}\kitesurf.ini"
+Type: files; Name: "{userappdata}\{#AppName}\memory.json"
 Type: filesandordirs; Name: "{userappdata}\{#AppName}\logs"
 Type: dirifempty; Name: "{userappdata}\{#AppName}"
 
