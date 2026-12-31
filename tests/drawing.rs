@@ -186,9 +186,16 @@ fn a_ball_flies_with_the_mouse() {
     assert!(!is_ours(690, 640), "clicks go through it");
     becomes("it's gone in the end", || redness() == before);
 
-    overlay::trail(path(), Style { recorded: false, ..style });
-    for _ in 0..50 {
-        assert_eq!(redness(), before, "pictures of the screen leave it out");
-        thread::sleep(Duration::from_millis(20));
+    // Also when that's changed on its way.
+    for round in 1..=4 {
+        overlay::trail(path(), style);
+        becomes("the ball shows again", || redness() > before.max(0) + 100);
+        overlay::trail(path(), Style { recorded: false, ..style });
+        becomes("it leaves the pictures", || redness() == before);
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(1700) {
+            assert_eq!(redness(), before, "pictures of the screen leave it out: round {round}, {:?}", began.elapsed());
+            thread::sleep(Duration::from_millis(15));
+        }
     }
 }
