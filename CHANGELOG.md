@@ -18,6 +18,7 @@
 - Uninstalling deletes it too
 - `/history` in the box shows your past requests, newest first, with what Kitesurf said and did. It's also in the menu of the icon by the clock. It's read from the logs only when you open it, so it takes nothing while Kitesurf waits
 - `/settings` in the box opens the settings. A `/` lists both, and the first letter is enough
+- An experiment, off by default: Kitesurf can work with a cursor of its own, so you can use your mouse and keyboard in another window meanwhile. Games, dragging and some apps still need your mouse. It's "Its own cursor" on the Mouse page of the settings
 - The menu of the icon by the clock is black, with round corners, like the rest of Kitesurf
 
 ## 0.1.0 (2026-12-30)
