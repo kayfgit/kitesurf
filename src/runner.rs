@@ -9,7 +9,7 @@ use crate::ink::{self, Change};
 use crate::note;
 use crate::prompt;
 use crate::risk::{RUNS, Risk, SENDS, Target, Verdict, judge};
-use crate::screen::{Observation, Picture};
+use crate::screen::{Control, Observation, Picture, Role};
 use crate::settings::{ALL, Settings, Steps};
 use crate::watch;
 
@@ -58,6 +58,10 @@ pub trait Person {
     fn set(&mut self, _name: &str, _value: &str) -> Result<(), String> {
         Err("there are no settings here".into())
     }
+    /// Something was changed, and this is what will matter about it later.
+    fn changed(&mut self, _what: String) {}
+    /// Forgets what they asked for earlier.
+    fn forget(&mut self) {}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -319,6 +323,10 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 Action::Explain(text) => turn.explained = Some(text),
                 Action::Ask(text) => turn.outcome = Some(Outcome::Question(text)),
                 Action::Look => turn.look = true,
+                Action::Forget => {
+                    self.person.forget();
+                    turn.own += 1;
+                }
                 Action::Draw(change) => self.draw(change, line.trim(), seen, turn),
                 Action::Set(name, value) => self.set(&name, &value, step.flagged, line.trim(), turn),
                 Action::Settings => {
@@ -367,7 +375,11 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 return Ok(());
             }
             self.person.show(turn.said.as_deref().unwrap_or("Changing the settings"), &summary);
-            self.person.set(name, &new)
+            self.person.set(name, &new)?;
+            let before = Some(now.get(name)).filter(|before| !before.is_empty());
+            let from = before.map_or(String::new(), |before| format!(" from {before}"));
+            self.person.changed(format!("Change Kitesurf's {name}{from} to {new}"));
+            Ok(())
         });
         match done {
             Ok(()) => turn.own += 1,
@@ -411,6 +423,8 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         }
         let mut target = self.desk.target(&step.action, seen);
         target.runs |= turn.typing.in_run_box;
+        // What's in the field before this. What Claude has just typed there itself doesn't count.
+        let before = if turn.typing.text.is_empty() { field(&target, seen) } else { String::new() };
         match &step.action {
             Action::Type(text) => target.text = format!("{}{text}", turn.typing.text),
             // What's really there, if the app says so.
@@ -422,7 +436,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             (simply, summary) = (format!("Clicking {}", short(name)), summary.replace("on the window", &short(name)));
         }
         note!("target", "{target:?}");
-        match judge(&step, &target, self.ask_before) {
+        let verdict = judge(&step, &target, self.ask_before);
+        let matters = matches!(verdict, Verdict::Confirm(_));
+        match verdict {
             Verdict::Go => {}
             Verdict::Refuse(reason) => {
                 note!("refused", "{reason}");
@@ -463,6 +479,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             Ok(()) => {
                 turn.did += 1;
                 turn.typing.did(&step.action);
+                if let Some(what) = change(&step.action, seen, &target.focus, &before, matters.then_some(&summary)) {
+                    self.person.changed(what);
+                }
             }
             Err(problem) => {
                 turn.broken = true;
@@ -511,14 +530,54 @@ fn check(action: &Action, target: &Target, summary: &str, why: &str, explained: 
     }
 }
 
+/// What's in the field that has the keyboard, or was when Claude saw it, if it has been emptied since.
+fn field(target: &Target, seen: &Observation) -> String {
+    if !target.text.trim().is_empty() {
+        return target.text.clone();
+    }
+    let is_it = |control: &&Control| control.role == Role::Edit && !control.name.is_empty() && control.name == target.focus;
+    seen.controls.iter().find(is_it).map(|control| control.value.clone()).unwrap_or_default()
+}
+
+/// An action as it should be remembered: what it changed, and how that was before. None if it only led there.
+/// `matters` is what to say about one that needed the person's yes.
+fn change(action: &Action, seen: &Observation, focus: &str, before: &str, matters: Option<&String>) -> Option<String> {
+    let quoted = |text: &str| format!("\"{}\"", cut(text.trim(), 120));
+    match action {
+        Action::Type(text) if text.trim().is_empty() => matters.cloned(),
+        Action::Type(text) => {
+            let mut out = format!("Type {}", quoted(text));
+            if !focus.is_empty() {
+                out += &format!(" into {}", quoted(focus));
+            }
+            if !before.trim().is_empty() {
+                out += &format!(", which had {}", quoted(before));
+            }
+            Some(out)
+        }
+        Action::Press(_, Spot::Control(number)) => {
+            let control = seen.control(*number).filter(|control| control.role != Role::Edit && !control.value.is_empty());
+            let was = control.map(|control| format!("{}, which was {}", summarize(action, seen), quoted(&control.value)));
+            was.or_else(|| matters.cloned())
+        }
+        Action::Open(_) | Action::Drag(_) => Some(summarize(action, seen)),
+        _ => matters.cloned(),
+    }
+}
+
 /// "sends something" as "It sends something."
 fn sentence(why: &str) -> String {
     if why.starts_with("Claude") { format!("{why}.") } else { format!("It {why}.") }
 }
 
 fn short(text: &str) -> String {
+    cut(text, 48)
+}
+
+/// On one line, with at most this many letters.
+fn cut(text: &str, most: usize) -> String {
     let line = text.replace(['\n', '\t'], " ");
-    if line.chars().count() > 48 { format!("{}…", line.chars().take(47).collect::<String>()) } else { line }
+    if line.chars().count() > most { format!("{}…", line.chars().take(most - 1).collect::<String>()) } else { line }
 }
 
 /// What's happening, in a few calm words.
@@ -586,6 +645,7 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
         Action::Draw(change) => change.summary(),
         Action::Set(name, value) => format!("Change {} to {}", name.replace('_', " "), short(value)),
         Action::Settings => "Look at the settings".into(),
+        Action::Forget => "Forget the earlier requests".into(),
         Action::Look => "Look closer".into(),
         Action::Say(text) | Action::Explain(text) | Action::Done(text) | Action::Ask(text) => text.clone(),
     }
@@ -595,7 +655,7 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
 mod tests {
     use super::*;
     use crate::risk;
-    use crate::screen::{Control, Picture, Rect, Role};
+    use crate::screen::Rect;
     use std::collections::VecDeque;
 
     /// Gives prepared answers, a few characters at a time like the real one.
@@ -635,6 +695,10 @@ mod tests {
         off_limits: bool,
         /// The name of what has the keyboard.
         focus: &'static str,
+        /// What the app says is in there.
+        text: &'static str,
+        /// More controls than the two buttons.
+        more: Vec<Control>,
         /// Lists nothing, so there are always pictures.
         bare: bool,
         moving: bool,
@@ -663,7 +727,7 @@ mod tests {
             };
             let light = vec![self.shade(); 40 * 40];
             Ok(Observation {
-                controls: if self.bare { vec![] } else { vec![control("Save"), control("Send")] },
+                controls: if self.bare { vec![] } else { [vec![control("Save"), control("Send")], self.more.clone()].concat() },
                 picture: (picture || self.bare).then(|| Picture { light, width: 40, height: 40, ..Picture::default() }),
                 ..Observation::default()
             })
@@ -677,6 +741,7 @@ mod tests {
             Target {
                 control,
                 focus: self.focus.into(),
+                text: self.text.into(),
                 password: self.password,
                 off_limits: self.off_limits,
                 ..Target::default()
@@ -719,6 +784,8 @@ mod tests {
         checks: Vec<Check>,
         says_yes: bool,
         busy: VecDeque<bool>,
+        changed: Vec<String>,
+        forgot: u32,
     }
 
     impl Person for FakePerson {
@@ -747,6 +814,14 @@ mod tests {
 
         fn step_aside(&mut self) -> bool {
             self.busy.pop_front().unwrap_or(false)
+        }
+
+        fn changed(&mut self, what: String) {
+            self.changed.push(what);
+        }
+
+        fn forget(&mut self) {
+            self.forgot += 1;
         }
     }
 
@@ -781,6 +856,48 @@ mod tests {
         assert_eq!(desk.done, [click(1), click(1)]);
         assert!(person.asked.is_empty(), "Send was never meant");
         assert!(brain.sent[1].0.contains("control 1 is \"Save\", not \"Print\""), "{}", brain.sent[1].0);
+    }
+
+    /// "Your nickname is Kite now" doesn't say what it was, and then "put it back" can't work.
+    #[test]
+    fn what_was_there_before_is_noted() {
+        let control =
+            |role, name: &str, value: &str| Control { role, name: name.into(), value: value.into(), ..Control::default() };
+        let more = vec![control(Role::Edit, "Nickname", "Zara"), control(Role::Check, "Alerts", "on")];
+        let changes = |answer: &'static str, text| {
+            let mut desk = FakeDesk { focus: "Nickname", text, more: more.clone(), ..FakeDesk::default() };
+            let mut person = FakePerson { says_yes: true, ..FakePerson::default() };
+            run(&mut Script::new(&[answer, "done"]), &mut desk, &mut person);
+            person.changed
+        };
+        let nickname = "Type \"Kite\" into \"Nickname\", which had \"Zara\"";
+        assert_eq!(changes("click 3\nkey ctrl+a\ntype Kite\nclick 1\ndone", "Zara"), [nickname]);
+        assert_eq!(changes("click 3\nkey ctrl+a\nkey delete\ntype Kite\ndone", ""), [nickname], "it was emptied first");
+        assert_eq!(changes("click 4\ndone", ""), ["Click Alerts, which was \"on\""]);
+        assert_eq!(
+            changes("click 2\nopen notepad\ndrag 1 to 4\ntype \\n\ndone", ""),
+            ["Click Send", "Open notepad", "Drag Save to Alerts"]
+        );
+        assert_eq!(
+            changes("set box_width 700\nset startup on\ndone", ""),
+            ["Change Kitesurf's box_width from 560 to 700", "Change Kitesurf's startup to on"]
+        );
+        assert!(changes("click 1\nscroll down\nkey ctrl+c\nwait 1\nset box_width wide\ndone", "").is_empty());
+    }
+
+    #[test]
+    fn what_did_not_happen_is_not_noted() {
+        let mut desk = FakeDesk { fails: Some(Action::Type("hi".into())), ..FakeDesk::default() };
+        let mut person = FakePerson::default();
+        run(&mut Script::new(&["type hi", "click 2"]), &mut desk, &mut person);
+        assert!(person.changed.is_empty(), "one failed and the other got a no: {:?}", person.changed);
+    }
+
+    #[test]
+    fn forgets_when_told_to() {
+        let mut person = FakePerson::default();
+        let outcome = run(&mut Script::new(&["forget\ndone Forgotten"]), &mut FakeDesk::default(), &mut person);
+        assert_eq!((outcome, person.forgot), (Outcome::Done("Forgotten".into()), 1));
     }
 
     #[test]

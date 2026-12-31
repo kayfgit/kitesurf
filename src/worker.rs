@@ -11,6 +11,7 @@ use windows::Win32::Foundation::HWND;
 
 use kitesurf::brain::{ClaudeCode, Launch, find_claude};
 use kitesurf::log;
+use kitesurf::memory::{self, Task};
 use kitesurf::note;
 use kitesurf::prompt;
 use kitesurf::runner::{Check, Outcome, Person, Runner};
@@ -119,9 +120,18 @@ fn work(jobs: &Receiver<Job>) {
                 note!("Kitesurf", "{}", clock::about());
                 note!("request", "{request}");
                 note!("settings", "{}{}", settings.model, prefixed(&settings.changes()));
-                let outcome = do_request(&talk.say(&request), &settings, ours, &mut running);
+                let mut noted = Noted::default();
+                let outcome = do_request(&talk.say(&request), &settings, ours, &mut running, &mut noted);
                 drop(logging);
                 talk.heard(&outcome);
+                if noted.forgot {
+                    // This one still knows.
+                    running = None;
+                } else if let Some(path) = settings::memory() {
+                    let task = Task { when: memory::now(), request, did: noted.did, end: outcome.clone() };
+                    // Read again, because the request may have been to turn it off.
+                    memory::keep(&path, task, &Settings::load());
+                }
                 // Stopped or failed in the middle of an answer; the rest of it must not end up in the next one.
                 if !matches!(outcome, Outcome::Done(_) | Outcome::Question(_)) {
                     running = None;
@@ -143,7 +153,20 @@ fn prefixed(changes: &str) -> String {
     if changes.is_empty() { String::new() } else { format!(", and changed from normal:\n{changes}") }
 }
 
-fn do_request(request: &str, settings: &Settings, ours: Option<HWND>, running: &mut Option<Running>) -> Outcome {
+/// What there is to remember about a request.
+#[derive(Default)]
+struct Noted {
+    did: Vec<String>,
+    forgot: bool,
+}
+
+fn do_request(
+    request: &str,
+    settings: &Settings,
+    ours: Option<HWND>,
+    running: &mut Option<Running>,
+    noted: &mut Noted,
+) -> Outcome {
     let stale = |running: &mut Running| {
         running.model != settings.model || running.messages > LONGEST_CONVERSATION || !running.brain.is_ready()
     };
@@ -166,10 +189,13 @@ fn do_request(request: &str, settings: &Settings, ours: Option<HWND>, running: &
         Ok(desk) => desk,
         Err(reason) => return Outcome::Failed(reason),
     };
+    // One that has been told something already knows the rest too.
+    let path = settings::memory().filter(|_| running.messages == 0);
+    let earlier = path.map(|path| memory::load(&path, settings, memory::now())).unwrap_or_default();
+    let request = memory::with_earlier(request, &earlier, memory::now());
     let (brain, ask_before) = (&mut running.brain, settings.asks());
-    let outcome =
-        Runner { brain, desk: &mut desk, person: &mut Box { pause: settings.pause(), window: ours }, stop: &STOP, ask_before }
-            .run(request);
+    let mut person = Box { pause: settings.pause(), window: ours, noted };
+    let outcome = Runner { brain, desk: &mut desk, person: &mut person, stop: &STOP, ask_before }.run(&request);
     running.messages += running.brain.take_count();
     note!("used", "in this conversation so far: {}", running.brain.used_so_far());
     if matches!(outcome, Outcome::Failed(_)) {
@@ -179,12 +205,13 @@ fn do_request(request: &str, settings: &Settings, ours: Option<HWND>, running: &
 }
 
 /// The user, through the box.
-struct Box {
+struct Box<'a> {
     pause: Pause,
     window: Option<HWND>,
+    noted: &'a mut Noted,
 }
 
-impl Person for Box {
+impl Person for Box<'_> {
     fn show(&mut self, simply: &str, exactly: &str) {
         note!("box", "{simply}");
         let every = Settings::load().box_steps == Steps::Every;
@@ -212,5 +239,16 @@ impl Person for Box {
         save(name, place.as_deref().unwrap_or(value))?;
         ui::refresh();
         Ok(())
+    }
+
+    fn changed(&mut self, what: String) {
+        self.noted.did.push(what);
+    }
+
+    fn forget(&mut self) {
+        if let Some(path) = settings::memory() {
+            memory::forget(&path);
+        }
+        self.noted.forgot = true;
     }
 }

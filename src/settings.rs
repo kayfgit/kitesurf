@@ -75,6 +75,10 @@ pub struct Settings {
     pub box_icon: bool,
     pub box_motion: bool,
     pub keep_ready: u32,
+    pub memory: bool,
+    /// How many of them, and for how long.
+    pub memory_requests: u32,
+    pub memory_hours: u32,
     pub logs: bool,
     pub logs_pictures: bool,
     /// In megabytes.
@@ -117,6 +121,9 @@ impl Default for Settings {
             box_icon: true,
             box_motion: true,
             keep_ready: 150,
+            memory: true,
+            memory_requests: 5,
+            memory_hours: 24,
             logs: true,
             logs_pictures: true,
             logs_size: 100,
@@ -135,16 +142,18 @@ pub enum Page {
     Pausing,
     Box,
     Look,
+    Memory,
     Logs,
 }
 
-pub const PAGES: [(Page, &str); 7] = [
+pub const PAGES: [(Page, &str); 8] = [
     (Page::General, "General"),
     (Page::Safety, "Safety"),
     (Page::Mouse, "Mouse"),
     (Page::Pausing, "Pausing"),
     (Page::Box, "Box"),
     (Page::Look, "Look"),
+    (Page::Memory, "Memory"),
     (Page::Logs, "Logs"),
 ];
 
@@ -204,6 +213,7 @@ impl Setting {
                 let unit = match unit {
                     "ms" => ", in thousandths of a second",
                     "s" => ", in seconds",
+                    "h" => ", in hours",
                     "%" => ", in percent",
                     _ => "",
                 };
@@ -457,6 +467,23 @@ pub const ALL: &[Setting] = &[
     )
     .needs("box_icon"),
     setting(
+        Page::Memory,
+        "memory",
+        Kind::Switch,
+        "Remember requests",
+        "Claude still knows your last requests after a break, or after Kitesurf was closed, so that \"put it back\" works. They stay in a small file on this PC. Turning this off deletes it, and so does telling Claude to forget them. Logs are kept separately.",
+    ),
+    setting(Page::Memory, "memory_requests", number(1, 50, (20, 1), "", ""), "How many", "The last ones it remembers.")
+        .needs("memory"),
+    setting(
+        Page::Memory,
+        "memory_hours",
+        number(1, 8760, (72, 1), "h", ""),
+        "For how long",
+        "Older requests are forgotten. Longer: \"it\" could mean something you no longer think of.",
+    )
+    .needs("memory"),
+    setting(
         Page::Logs,
         "logs",
         Kind::Switch,
@@ -566,6 +593,9 @@ impl Settings {
             "box_icon" => self.box_icon = is_on(value)?,
             "box_motion" => self.box_motion = is_on(value)?,
             "keep_ready" => self.keep_ready = number()?,
+            "memory" => self.memory = is_on(value)?,
+            "memory_requests" => self.memory_requests = number()?,
+            "memory_hours" => self.memory_hours = number()?,
             "logs" => self.logs = is_on(value)?,
             "logs_pictures" => self.logs_pictures = is_on(value)?,
             "logs_size" => self.logs_size = number()?,
@@ -613,6 +643,9 @@ impl Settings {
             "box_icon" => on_off(self.box_icon),
             "box_motion" => on_off(self.box_motion),
             "keep_ready" => self.keep_ready.to_string(),
+            "memory" => on_off(self.memory),
+            "memory_requests" => self.memory_requests.to_string(),
+            "memory_hours" => self.memory_hours.to_string(),
             "logs" => on_off(self.logs),
             "logs_pictures" => on_off(self.logs_pictures),
             "logs_size" => self.logs_size.to_string(),
@@ -756,6 +789,11 @@ pub fn logs() -> Option<PathBuf> {
     Some(path()?.with_file_name("logs"))
 }
 
+/// Where the last requests are, next to the settings.
+pub fn memory() -> Option<PathBuf> {
+    Some(path()?.with_file_name("memory.json"))
+}
+
 /// Writes the file the first time, and after an update adds the settings that are new. What's in it already
 /// stays the way it is.
 pub fn prepare(path: &Path) {
@@ -852,6 +890,9 @@ mod tests {
             box_icon: false,
             box_motion: false,
             keep_ready: 20,
+            memory: false,
+            memory_requests: 9,
+            memory_hours: 100,
             logs: false,
             logs_pictures: false,
             logs_size: 7,

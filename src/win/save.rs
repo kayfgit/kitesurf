@@ -2,8 +2,9 @@
 
 use super::{clock, shell, startup};
 use crate::action::Chord;
+use crate::memory;
 use crate::runner::STARTUP;
-use crate::settings;
+use crate::settings::{self, Settings};
 
 /// Err says what's wrong, and then nothing has changed.
 pub fn save(name: &str, value: &str) -> Result<(), String> {
@@ -30,5 +31,13 @@ fn try_save(name: &str, value: &str) -> Result<(), String> {
     {
         return Err(format!("Another app uses {}.", chord.name()));
     }
-    settings::change(&path, name, value)
+    settings::change(&path, name, value)?;
+    // Not only from the next request on: someone who turns it off wants it gone.
+    if name == "memory"
+        && !Settings::load().memory
+        && let Some(memory) = settings::memory()
+    {
+        memory::forget(&memory);
+    }
+    Ok(())
 }
