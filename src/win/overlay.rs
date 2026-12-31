@@ -18,10 +18,9 @@ use windows::core::w;
 
 use super::monitors;
 use super::paint::{paint, prepare};
-use super::windows_list::whole_screen;
 use crate::ink::{Bounds, Change, Clock, Draft, Kind, Mark, Point, Shape, Stage};
 use crate::screen::{Picture, Rect};
-use crate::trail::{self, Path, Style};
+use crate::trail::{Flight, Path, Style};
 
 static STAGE: LazyLock<Mutex<Stage>> = LazyLock::new(Mutex::default);
 static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -30,20 +29,15 @@ static CLOCK: LazyLock<Mutex<Clock>> = LazyLock::new(|| {
     clock.set_speed(100, real_now());
     Mutex::new(clock)
 });
-/// The drawing, the little cross that erases it, the streaks behind the mouse, and Kitesurf's own cursor.
-static WINDOWS: [AtomicIsize; 3 + TRAILS] = [const { AtomicIsize::new(0) }; 3 + TRAILS];
-/// The next click may come before a streak has faded.
-const TRAILS: usize = 3;
-/// Streaks that have yet to be shown.
-static NEW_TRAILS: Mutex<Vec<(Path, Style)>> = Mutex::new(Vec::new());
-/// Where Kitesurf's own cursor goes next. None hides it.
-static NEW_WAY: Mutex<Option<Path>> = Mutex::new(None);
-/// Whether pictures of the screen have the streaks in them.
+/// The drawing, the little cross that erases it, and the cursor with its tail.
+static WINDOWS: [AtomicIsize; 3] = [const { AtomicIsize::new(0) }; 3];
+/// Where the cursor goes next: the way, how it looks, and whether it's Kitesurf's own. None hides it.
+static NEXT: Mutex<Option<(Path, Style, bool)>> = Mutex::new(None);
+/// Whether pictures of the screen have the cursor in them.
 static RECORDED: AtomicBool = AtomicBool::new(false);
 
 const CHANGED: u32 = WM_APP + 1;
-const TRAIL: u32 = WM_APP + 2;
-const CURSOR: u32 = WM_APP + 3;
+const CURSOR: u32 = WM_APP + 2;
 const TICK: usize = 1;
 /// How often the mouse is looked at while nothing moves, in milliseconds.
 const RESTING: u32 = 150;
@@ -107,21 +101,31 @@ pub fn loose(names: &[String]) -> Vec<String> {
     stage().loose(names)
 }
 
-/// Shows a streak along the mouse's way. If that doesn't work, the mouse still gets there.
+/// Shows the ball and its tail along the way of the user's mouse. If that doesn't work, the mouse still gets there.
 pub fn trail(path: Path, style: Style) {
-    NEW_TRAILS.lock().unwrap_or_else(PoisonError::into_inner).push((path, style));
-    _ = wake(TRAIL);
+    if style.flies {
+        next(Some((path, style, false)));
+    }
 }
 
-/// Moves Kitesurf's own cursor, or hides it.
-pub fn cursor(way: Option<Path>) {
-    *NEW_WAY.lock().unwrap_or_else(PoisonError::into_inner) = way;
+/// Moves Kitesurf's own cursor.
+pub fn cursor(path: Path, style: Style) {
+    next(Some((path, style, true)));
+}
+
+/// Hides Kitesurf's own cursor.
+pub fn hide_cursor() {
+    next(None);
+}
+
+fn next(way: Option<(Path, Style, bool)>) {
+    *NEXT.lock().unwrap_or_else(PoisonError::into_inner) = way;
     if way.is_some() || WINDOWS[0].load(SeqCst) != 0 {
         _ = wake(CURSOR);
     }
 }
 
-/// Kitesurf's own windows that would be in the way of a picture. Streaks usually are never in one.
+/// Kitesurf's own windows that would be in the way of a picture. The cursor usually is never in one.
 pub fn windows() -> impl Iterator<Item = HWND> {
     let count = if RECORDED.load(SeqCst) { WINDOWS.len() } else { 2 };
     WINDOWS[..count].iter().map(|window| HWND(window.load(SeqCst) as *mut c_void)).filter(|window| !window.is_invalid())
@@ -158,28 +162,24 @@ fn run(ready: impl FnOnce(bool)) {
             let instance = Some(class.hInstance);
             CreateWindowExW(style, class.lpszClassName, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, instance, None)
         };
-        let trails = [(); TRAILS].map(|()| make(WS_EX_TRANSPARENT).unwrap_or_default());
-        (make(WS_EX_TRANSPARENT), make(WINDOW_EX_STYLE(0)), trails, make(WS_EX_TRANSPARENT).unwrap_or_default())
+        (make(WS_EX_TRANSPARENT), make(WINDOW_EX_STYLE(0)), make(WS_EX_TRANSPARENT).unwrap_or_default())
     };
-    let (Ok(drawing), Ok(cross), trails, pointer) = made else { return ready(false) };
-    for (place, window) in WINDOWS.iter().zip([drawing, cross].into_iter().chain(trails).chain([pointer])) {
+    let (Ok(drawing), Ok(cross), pointer) = made else { return ready(false) };
+    for (place, window) in WINDOWS.iter().zip([drawing, cross, pointer]) {
         place.store(window.0 as isize, SeqCst);
     }
     ready(true);
     let mut show = Show { drawing, cross, surface: None, was_moving: false, hovered: None };
-    let mut streaks = trails.map(|window| Streak { window, surface: None, run: None });
-    let mut pointer = Pointer { window: pointer, painted_for: 0, way: None };
+    let mut pointer = Pointer { window: pointer, surface: None, flight: None, is_moving: false };
     let mut has_drawn = false;
     let mut message = MSG::default();
     unsafe {
         loop {
-            let streaking = streaks.iter().any(|streak| streak.run.is_some());
-            if show.was_moving || streaking || pointer.way.is_some() {
+            if show.was_moving || pointer.is_moving {
                 let began = Instant::now();
                 if show.was_moving {
                     show.tick();
                 }
-                streaks.iter_mut().for_each(Streak::tick);
                 pointer.tick();
                 // Along with the screen, which is smoother than a timer.
                 while began.elapsed() < FRAME {
@@ -203,15 +203,7 @@ fn run(ready: impl FnOnce(bool)) {
                     _ = SetWindowPos(drawing, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
                     show.was_moving = true;
                 }
-                TRAIL => {
-                    let new = std::mem::take(&mut *NEW_TRAILS.lock().unwrap_or_else(PoisonError::into_inner));
-                    for (path, style) in new {
-                        // The first to be free, or else the oldest.
-                        let next = streaks.iter_mut().min_by_key(|streak| streak.run.as_ref().map(|run| run.path.began));
-                        next.into_iter().for_each(|streak| streak.start(path, style));
-                    }
-                }
-                CURSOR => pointer.start(*NEW_WAY.lock().unwrap_or_else(PoisonError::into_inner)),
+                CURSOR => pointer.start(*NEXT.lock().unwrap_or_else(PoisonError::into_inner)),
                 WM_TIMER => show.tick(),
                 WM_LBUTTONUP if message.hwnd == cross => show.erase_hovered(),
                 _ => _ = DispatchMessageW(&message),
@@ -352,94 +344,20 @@ fn present(window: HWND, surface: &Surface, place: POINT) {
     }
 }
 
-/// Kitesurf's own cursor: black with a white edge, so that nobody takes it for theirs.
+/// The cursor on its way, in a window only as large as its tail.
 struct Pointer {
     window: HWND,
-    /// For how large things are shown where it is, in percent.
-    painted_for: i32,
-    way: Option<Path>,
+    surface: Option<Surface>,
+    flight: Option<Flight>,
+    is_moving: bool,
 }
 
 impl Pointer {
-    fn start(&mut self, way: Option<Path>) {
-        if let Some(way) = way {
-            let percent = monitors::at(way.at(1.0)).percent;
-            if percent != self.painted_for {
-                self.paint(way, percent);
-            }
-        } else {
-            unsafe { _ = ShowWindow(self.window, SW_HIDE) };
-        }
-        self.way = way;
-        unsafe {
-            let affinity = if RECORDED.load(SeqCst) { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
-            _ = SetWindowDisplayAffinity(self.window, affinity);
-        }
-        self.tick();
-    }
-
-    fn paint(&mut self, way: Path, percent: i32) {
-        let large = percent as f32 / 100.0;
-        // An arrow like everyone's, with its tip in the corner.
-        const ARROW: [(f32, f32); 7] =
-            [(2.0, 2.0), (2.0, 25.0), (7.6, 19.8), (11.6, 28.6), (15.8, 26.7), (11.9, 18.2), (19.6, 18.2)];
-        let points = ARROW.map(|(x, y)| Point { x: x * large, y: y * large }).to_vec();
-        let (black, white) = ([0.0, 0.0, 0.0, 1.0], [0.96, 0.96, 0.96, 1.0]);
-        let shape = Shape {
-            name: String::new(),
-            kind: Kind::Shape,
-            points,
-            angle: 0.0,
-            color: white,
-            fill: Some(black),
-            size: 2.0 * large,
-        };
-        let part = Rect { left: 0, top: 0, right: (23.0 * large) as i32, bottom: (32.0 * large) as i32 };
-        let Some(mut surface) = Surface::new(part.width(), part.height()) else { return };
-        paint(&[Mark { shape, drawn: 1.0, solid: 1.0 }], part, surface.pixels());
-        let (x, y) = way.at(0.0);
-        present(self.window, &surface, POINT { x: x - 2, y: y - 2 });
-        self.painted_for = percent;
-    }
-
-    fn tick(&mut self) {
-        let Some(way) = self.way else { return };
-        let done = way.done(Instant::now());
-        let (x, y) = way.at(done);
-        let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        unsafe { _ = SetWindowPos(self.window, Some(HWND_TOPMOST), x - 2, y - 2, 0, 0, flags) };
-        if done >= 1.0 {
-            self.way = None;
-        }
-    }
-}
-
-/// One streak behind the mouse, in a window only as large as its way.
-struct Streak {
-    window: HWND,
-    surface: Option<Surface>,
-    run: Option<Run>,
-}
-
-struct Run {
-    path: Path,
-    style: Style,
-    part: Rect,
-    /// How much of the way has been painted.
-    painted: f32,
-    /// When the mouse got there.
-    arrived: Option<Instant>,
-}
-
-impl Streak {
-    fn start(&mut self, path: Path, style: Style) {
-        let part = trail::reach(&path, style.size).overlap(whole_screen());
-        self.stop();
-        if self.window.is_invalid() || part.is_empty() {
-            return;
-        }
-        self.surface = Surface::new(part.width(), part.height());
-        self.run = self.surface.is_some().then_some(Run { path, style, part, painted: 0.0, arrived: None });
+    fn start(&mut self, way: Option<(Path, Style, bool)>) {
+        let Some((path, style, own)) = way else { return self.hide() };
+        let large = monitors::at(path.at(1.0)).percent as f32 / 100.0;
+        self.flight = Some(Flight::new(path, style, own, large, self.flight.as_ref()));
+        self.is_moving = true;
         RECORDED.store(style.recorded, SeqCst);
         unsafe {
             let affinity = if style.recorded { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
@@ -447,44 +365,32 @@ impl Streak {
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
             _ = SetWindowPos(self.window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
         }
+        self.tick();
     }
 
-    fn stop(&mut self) {
-        if self.run.take().is_some() {
-            unsafe { _ = ShowWindow(self.window, SW_HIDE) };
-        }
-        self.surface = None;
+    fn hide(&mut self) {
+        (self.surface, self.flight, self.is_moving) = (None, None, false);
+        unsafe { _ = ShowWindow(self.window, SW_HIDE) };
     }
 
     fn tick(&mut self) {
-        let Some(run) = &mut self.run else { return };
+        let Some(flight) = self.flight.as_mut().filter(|_| self.is_moving) else { return };
+        let (look, is_over) = flight.look(Instant::now());
+        if is_over && !flight.own {
+            return self.hide();
+        }
+        let (part, side) = (flight.part(&look), flight.room());
+        if self.surface.as_ref().is_none_or(|surface| surface.width != side) {
+            self.surface = Surface::new(side, side);
+        }
         if let Some(surface) = &mut self.surface {
-            let done = run.path.done(Instant::now());
-            if done > run.painted {
-                // In pieces, because each looks at the whole box around its part of the way.
-                let pieces = ((done - run.painted) * 16.0).ceil().max(1.0) as u32;
-                let start = run.painted;
-                for piece in 1..=pieces {
-                    let next = if piece == pieces { done } else { start + (done - start) * piece as f32 / pieces as f32 };
-                    trail::paint(&run.path, &run.style, (run.painted, next), run.part, surface.pixels());
-                    run.painted = next;
-                }
-                present(self.window, surface, POINT { x: run.part.left, y: run.part.top });
-            }
-            if done >= 1.0 {
-                // Windows keeps a copy of its own, and only that gets fainter from here on.
-                self.surface = None;
-                run.arrived = Some(Instant::now());
-            }
-            return;
+            flight.paint(&look, part, surface.pixels());
+            present(self.window, surface, POINT { x: part.left, y: part.top });
         }
-        let gone = run.arrived.map_or(Duration::MAX, |arrived| arrived.elapsed());
-        if gone >= run.style.fade {
-            return self.stop();
+        if is_over {
+            // Windows keeps a copy of its own.
+            (self.surface, self.is_moving) = (None, false);
         }
-        let left = 1.0 - gone.as_secs_f32() / run.style.fade.as_secs_f32();
-        let blend = blend((left * left.sqrt() * 255.0) as u8);
-        unsafe { _ = UpdateLayeredWindow(self.window, None, None, None, None, None, COLORREF(0), Some(&blend), ULW_ALPHA) };
     }
 }
 

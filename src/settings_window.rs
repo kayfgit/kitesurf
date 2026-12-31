@@ -16,7 +16,7 @@ use kitesurf::win::keys::Recorder;
 use kitesurf::win::save::save;
 use kitesurf::win::startup;
 
-use crate::ui::{self, Control, Item, Pick, SettingsWindow};
+use crate::ui::{self, Control, Item, Pick, SettingsWindow, Theme};
 
 const COLORS: [&str; 10] = ["black", "white", "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink"];
 
@@ -52,6 +52,7 @@ pub fn open() {
 fn create() -> Result<(), slint::PlatformError> {
     let view = SettingsWindow::new()?;
     let items = Rc::new(VecModel::default());
+    view.global::<Theme>().set_larger_text(Settings::load().text_size as f32 / 100.0);
     fill(&view, &items);
     view.on_turn_to(|page| {
         with(|open| {
@@ -129,7 +130,9 @@ impl Open {
         let result = save(name, if value.trim().is_empty() { &normal } else { value });
         ui::refresh();
         let (saved, problem) = (result.is_ok(), result.err().unwrap_or_default());
-        let fresh = list(self.page.get(), &Settings::load());
+        let now = Settings::load();
+        self.view.global::<Theme>().set_larger_text(now.text_size as f32 / 100.0);
+        let fresh = list(self.page.get(), &now);
         update(&self.items, fresh, name, saved, &problem);
     }
 
@@ -293,7 +296,7 @@ mod tests {
         let items: Vec<_> = (0..PAGES.len()).flat_map(|page| list(page, &now)).collect();
         assert_eq!(items.len(), ALL.len() + 1, "and starting with Windows");
         let item = |name: &str| items.iter().find(|item| item.name == name).unwrap();
-        assert!(!item("mouse_trail_color").enabled && item("mouse_glide").enabled, "only what the trail needs");
+        assert!(!item("cursor_tail").enabled && item("mouse_glide").enabled, "only what the trail needs");
         assert!(item("box_width").changed && !item("box_size").changed);
         assert_eq!(item("model").options.iter().filter(|option| option.on).count(), 1, "one that isn't on the list");
         assert_eq!(item("hotkey").value, "Alt+W");
@@ -310,6 +313,26 @@ mod tests {
         assert_eq!((items.row_data(0).unwrap().saved, items.row_data(1).unwrap().saved), (0, 1));
         update(&items, list(1, &now), "off_limits", false, "No.");
         assert_eq!((items.row_data(2).unwrap().saved, items.row_data(2).unwrap().problem), (0, "No.".into()));
+    }
+
+    #[test]
+    fn grows_with_its_text() {
+        let screen = NoScreen::start();
+        let view = SettingsWindow::new().unwrap();
+        let items = Rc::new(VecModel::default());
+        fill(&view, &items);
+        items.set_vec(list(1, &Settings::default()));
+        view.set_page(1);
+        view.show().unwrap();
+        let mut before = 0;
+        for percent in [80, 100, 140] {
+            view.global::<Theme>().set_larger_text(percent as f32 / 100.0);
+            let picture = screen.picture(view.get_first_width() as u32, view.get_first_height() as u32);
+            save(&picture, &format!("settings-text-{percent}"));
+            let light = picture.pixels.iter().filter(|pixel| pixel.red > 200).count();
+            assert!(light > before, "{percent}");
+            before = light;
+        }
     }
 
     /// Draws every page, and uses the first switch and slider with the mouse.
@@ -348,7 +371,7 @@ mod tests {
         view.set_page(1);
         items.set_vec(list(1, &normal));
         screen.picture(width, height);
-        press(400.0, 335.0);
+        press(400.0, 362.0);
         for letter in ["a", ".", "e", "x", "e", "\n"] {
             screen.0.dispatch_event(WindowEvent::KeyPressed { text: letter.into() });
             screen.0.dispatch_event(WindowEvent::KeyReleased { text: letter.into() });

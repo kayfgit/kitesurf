@@ -21,6 +21,8 @@
 - An experiment, off by default: Kitesurf can work with a cursor of its own, so you can use your mouse and keyboard in another window meanwhile. Games, dragging and some apps still need your mouse. It's "Its own cursor" on the Mouse page of the settings
 - With more than one monitor, Kitesurf knows what's on which, and can open something on a certain one or move a window there. "Open apps on the other monitor", also on the Mouse page and off by default, does that with everything it opens
 - The menu of the icon by the clock is black, with round corners, like the rest of Kitesurf
+- Larger and brighter text in the box, the settings and the history. "Text size" on the General page makes it larger or smaller still
+- The strong streak behind the mouse is gone. The cursor now turns into a small ball with a short tail on its way, and back into a cursor when it gets there. Its size, tail and color are on the Mouse page. They replace the settings of the streak, whose lines in the settings file become notes
 
 ## 0.1.0 (2026-12-30)
 

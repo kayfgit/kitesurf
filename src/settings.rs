@@ -43,6 +43,8 @@ pub struct Settings {
     /// Opens the box. While Claude is working, it stops everything.
     pub hotkey: String,
     pub model: String,
+    /// In the box, the settings and the history, in percent.
+    pub text_size: u32,
     pub safe_mode: bool,
     pub ask_before: Vec<Risk>,
     /// More programs Claude may never see or touch.
@@ -52,9 +54,9 @@ pub struct Settings {
     /// What Claude opens goes to a monitor the user isn't on.
     pub other_monitor: bool,
     pub mouse_trail: bool,
-    pub mouse_trail_color: String,
-    pub mouse_trail_size: u32,
-    pub mouse_trail_fade: u32,
+    pub cursor_color: String,
+    pub cursor_ball: u32,
+    pub cursor_tail: u32,
     pub mouse_trail_recorded: bool,
     pub mouse_glide: u32,
     pub mouse_return: bool,
@@ -94,15 +96,16 @@ impl Default for Settings {
         Self {
             hotkey: "alt+w".into(),
             model: "claude-sonnet-5-6".into(),
+            text_size: 100,
             safe_mode: true,
             ask_before: risk::ALL.to_vec(),
             off_limits: Vec::new(),
             own_mouse: false,
             other_monitor: false,
             mouse_trail: true,
-            mouse_trail_color: "white".into(),
-            mouse_trail_size: 16,
-            mouse_trail_fade: 600,
+            cursor_color: "black".into(),
+            cursor_ball: 14,
+            cursor_tail: 100,
             mouse_trail_recorded: false,
             mouse_glide: 200,
             mouse_return: true,
@@ -307,6 +310,13 @@ pub const ALL: &[Setting] = &[
         "200 is twice as fast. 0 shows drawings at once, without the animation.",
     ),
     setting(
+        Page::General,
+        "text_size",
+        number(80, 140, (140, 5), "%", ""),
+        "Text size",
+        "How large the words are in the box, here, and in the history.",
+    ),
+    setting(
         Page::Safety,
         "safe_mode",
         Kind::Switch,
@@ -346,28 +356,33 @@ pub const ALL: &[Setting] = &[
         Page::Mouse,
         "mouse_trail",
         Kind::Switch,
-        "Mouse trail",
-        "The mouse leaves a soft streak when Claude moves it, so that you can follow it.",
+        "Flying ball",
+        "On its way, the cursor turns into a small ball with a short tail, so that you can follow it.",
     ),
-    setting(Page::Mouse, "mouse_trail_color", Kind::Color, "Trail color", "The color of the streak.").needs("mouse_trail"),
-    setting(Page::Mouse, "mouse_trail_size", number(2, 100, (100, 2), "px", ""), "Trail width", "How wide the streak is.")
+    setting(Page::Mouse, "cursor_ball", number(6, 60, (40, 1), "px", ""), "Ball size", "How wide the ball is.")
         .needs("mouse_trail"),
     setting(
         Page::Mouse,
-        "mouse_trail_fade",
-        number(0, 10_000, (2000, 50), "ms", ""),
-        "Trail fading",
-        "How long the streak takes to disappear.",
+        "cursor_tail",
+        number(0, 500, (300, 10), "px", "None"),
+        "Tail length",
+        "How long the tail behind it gets. It's longer the faster the ball is.",
     )
     .needs("mouse_trail"),
+    setting(
+        Page::Mouse,
+        "cursor_color",
+        Kind::Color,
+        "Cursor color",
+        "The ball, its tail, and Kitesurf's own cursor. They have an edge that stands out from it.",
+    ),
     setting(
         Page::Mouse,
         "mouse_trail_recorded",
         Kind::Switch,
         "Show it in recordings",
-        "Screenshots and recordings show the streak too. It makes Kitesurf a little slower.",
-    )
-    .needs("mouse_trail"),
+        "Screenshots and recordings show the ball and Kitesurf's own cursor too.",
+    ),
     setting(
         Page::Mouse,
         "mouse_glide",
@@ -565,6 +580,7 @@ impl Settings {
             "model" if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._[]".contains(&b)) => {
                 self.model = value.into();
             }
+            "text_size" => self.text_size = number()?,
             "safe_mode" => self.safe_mode = is_on(value)?,
             // With a typo in it, it asks about everything.
             "ask_before" => {
@@ -576,12 +592,12 @@ impl Settings {
             "own_mouse" => self.own_mouse = is_on(value)?,
             "other_monitor" => self.other_monitor = is_on(value)?,
             "mouse_trail" => self.mouse_trail = is_on(value)?,
-            "mouse_trail_color" => {
+            "cursor_color" => {
                 ink::color(value)?;
-                self.mouse_trail_color = value.into();
+                self.cursor_color = value.into();
             }
-            "mouse_trail_size" => self.mouse_trail_size = number()?,
-            "mouse_trail_fade" => self.mouse_trail_fade = number()?,
+            "cursor_ball" => self.cursor_ball = number()?,
+            "cursor_tail" => self.cursor_tail = number()?,
             "mouse_trail_recorded" => self.mouse_trail_recorded = is_on(value)?,
             "mouse_glide" => self.mouse_glide = number()?,
             "mouse_return" => self.mouse_return = is_on(value)?,
@@ -631,15 +647,16 @@ impl Settings {
         match name {
             "hotkey" => self.hotkey.clone(),
             "model" => self.model.clone(),
+            "text_size" => self.text_size.to_string(),
             "safe_mode" => on_off(self.safe_mode),
             "ask_before" => self.ask_before.iter().map(|risk| risk.name()).collect::<Vec<_>>().join(", "),
             "off_limits" => self.off_limits.join(", "),
             "own_mouse" => on_off(self.own_mouse),
             "other_monitor" => on_off(self.other_monitor),
             "mouse_trail" => on_off(self.mouse_trail),
-            "mouse_trail_color" => self.mouse_trail_color.clone(),
-            "mouse_trail_size" => self.mouse_trail_size.to_string(),
-            "mouse_trail_fade" => self.mouse_trail_fade.to_string(),
+            "cursor_color" => self.cursor_color.clone(),
+            "cursor_ball" => self.cursor_ball.to_string(),
+            "cursor_tail" => self.cursor_tail.to_string(),
             "mouse_trail_recorded" => on_off(self.mouse_trail_recorded),
             "mouse_glide" => self.mouse_glide.to_string(),
             "mouse_return" => on_off(self.mouse_return),
@@ -767,14 +784,15 @@ impl Settings {
         changed.filter(|(name, now)| *now != normal.get(name)).map(|(name, now)| format!("{name} = {now}\n")).collect()
     }
 
-    /// The streak behind the mouse, unless it's turned off.
-    pub fn trail(&self) -> Option<Style> {
-        self.mouse_trail.then(|| Style {
-            color: ink::color(&self.mouse_trail_color).unwrap_or(WHITE),
-            size: self.mouse_trail_size as f32,
-            fade: Duration::from_millis(self.mouse_trail_fade.into()),
+    /// How the cursor looks, and what it does on its way.
+    pub fn cursor(&self) -> Style {
+        Style {
+            color: ink::color(&self.cursor_color).unwrap_or(BLACK),
+            ball: self.cursor_ball as f32,
+            tail: self.cursor_tail as f32,
+            flies: self.mouse_trail,
             recorded: self.mouse_trail_recorded,
-        })
+        }
     }
 
     /// What Claude waits for when the user is using the PC too.
@@ -797,7 +815,7 @@ pub fn point(text: &str) -> Option<(i32, i32)> {
     Some((number(x)?, number(y)?))
 }
 
-const WHITE: Color = [1.0; 4];
+const BLACK: Color = [0.0, 0.0, 0.0, 1.0];
 
 fn lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
     let lines = text.trim_start_matches('\u{FEFF}').lines().filter(|line| !line.trim_start().starts_with(';'));
@@ -818,9 +836,29 @@ pub fn memory() -> Option<PathBuf> {
     Some(path()?.with_file_name("memory.json"))
 }
 
+/// The streak that was there before the ball had these. They'd still be in the file, but do nothing.
+const GONE: [&str; 3] = ["mouse_trail_color", "mouse_trail_size", "mouse_trail_fade"];
+
+/// Turns the lines of settings that are gone into notes, so that nobody wonders why they do nothing.
+fn retire(path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let is_gone = |line: &str| lines(line).any(|(name, _)| GONE.contains(&name));
+    if text.lines().any(is_gone) {
+        let line = |line: &str| if is_gone(line) { format!("; Not used anymore: {line}") } else { line.to_owned() };
+        _ = replace(path, &text.split_inclusive('\n').map(line).collect::<String>());
+    }
+}
+
+/// In one go, so that it's never there by half.
+fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    let temporary = path.with_extension("new");
+    std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path))
+}
+
 /// Writes the file the first time, and after an update adds the settings that are new. What's in it already
 /// stays the way it is.
 pub fn prepare(path: &Path) {
+    retire(path);
     let text = std::fs::read_to_string(path);
     // There, but unreadable: not ours to change.
     if text.as_ref().is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound) {
@@ -868,10 +906,7 @@ pub fn change(path: &Path, name: &str, value: &str) -> Result<(), String> {
     if new == text {
         return Ok(());
     }
-    // In one go, so that it's never there by half.
-    let temporary = path.with_extension("new");
-    let saved = std::fs::write(&temporary, new).and_then(|()| std::fs::rename(&temporary, path));
-    saved.map_err(|error| format!("The settings file can't be changed: {error}"))
+    replace(path, &new).map_err(|error| format!("The settings file can't be changed: {error}"))
 }
 
 #[cfg(test)]
@@ -883,15 +918,16 @@ mod tests {
         let settings = Settings {
             hotkey: "win+shift+k".into(),
             model: "claude-haiku-5-5".into(),
+            text_size: 125,
             safe_mode: false,
             ask_before: vec![Risk::Deleting, Risk::Money],
             off_limits: vec!["bank.exe".into(), "notes.exe".into()],
             own_mouse: true,
             other_monitor: true,
             mouse_trail: false,
-            mouse_trail_color: "#00aaff".into(),
-            mouse_trail_size: 30,
-            mouse_trail_fade: 250,
+            cursor_color: "#00aaff".into(),
+            cursor_ball: 30,
+            cursor_tail: 250,
             mouse_trail_recorded: true,
             mouse_glide: 0,
             mouse_return: false,
@@ -933,7 +969,7 @@ mod tests {
         for (name, value, expected) in [
             ("mouse_glide", 0, "Jumps"),
             ("mouse_glide", 200, "0.2 s"),
-            ("mouse_trail_fade", 1050, "1.05 s"),
+            ("mouse_glide", 1050, "1.05 s"),
             ("keep_ready", 150, "2.5 min"),
             ("keep_ready", 600, "10 min"),
             ("box_seconds", 8, "8 s"),
@@ -1011,7 +1047,7 @@ mod tests {
     #[test]
     fn bad_values_fall_back() {
         let text = "\u{FEFF}hotkey = w\nmodel = x --dangerously\nnonsense\noff_limits = , ,\nother = 1\nsafe_mode = maybe
-            ask_before = sending, deletin\nmouse_trail_color = blurple-ish\nmouse_trail_size = big\nmouse_glide = -5
+            ask_before = sending, deletin\ncursor_color = blurple-ish\ncursor_ball = big\nmouse_glide = -5
             box_place = left\nbox_text = loud\nbox_steps = some\nbox_corners = 101\nbox_width = wide\nbox_size = 301\nbox_seconds = 99999999999\npause_mouse = sometimes
             pause_time = 60001\ndrawing_speed = fast\n; mouse_trail = off";
         assert_eq!(Settings::parse(text), Settings::default());
@@ -1107,6 +1143,16 @@ mod tests {
         assert!(text.contains("\nmouse_trail = on\n"));
         prepare(&path);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "once is enough");
+
+        std::fs::write(&path, text.replace("cursor_ball = 14", "mouse_trail_size = 16")).unwrap();
+        prepare(&path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("\n; Not used anymore: mouse_trail_size = 16\n") && text.contains("\ncursor_ball = 14\n"),
+            "{text}"
+        );
+        prepare(&path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
