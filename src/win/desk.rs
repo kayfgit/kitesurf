@@ -379,8 +379,11 @@ impl WinDesk {
 
     fn open(&mut self, name: &str, monitor: Option<usize>) -> Result<(), String> {
         let chosen = monitor.map(|number| self.monitors.get(number)).transpose()?.cloned();
-        let (before, theirs, known) = (in_front(), open_windows::front(), open_windows::open());
-        if let Some(address) = web_address(name) {
+        let (before, theirs, known) = (in_front(), open_windows::front(), open_windows::every());
+        let address = web_address(name);
+        // A page may open in a window that's there already, which then has another title.
+        let is_page = address.is_some();
+        if let Some(address) = address {
             note!("open", "the web address {address}");
             run(&address)?;
         } else {
@@ -390,15 +393,23 @@ impl WinDesk {
             installed.open(index)?;
         }
         // It may already be in front with the same title, so not finding a change isn't a failure.
-        let changed = wait_for(Duration::from_secs(6), || in_front() != before);
-        let Some(window) = open_windows::front() else { return Ok(()) };
-        let is_new = changed && !known.contains(&window);
+        // While the user types, Windows may leave their window in front of the new one.
+        let new = || open_windows::every().into_iter().find(|window| !known.contains(window));
+        let has_come = || open_windows::front() != theirs || is_page && in_front() != before;
+        let changed = wait_for(Duration::from_secs(6), || new().is_some() || has_come());
+        let (new, front) = (new(), open_windows::front());
+        let Some(window) = new.or(front) else { return Ok(()) };
+        let is_new = new.is_some();
         let goal = chosen.clone().or_else(|| self.monitors.other().filter(|_| self.elsewhere && is_new).cloned());
         let Some(goal) = goal else {
-            return if is_new && self.own.is_some() { self.go_on_in(window, theirs) } else { Ok(()) };
+            if is_new {
+                // It opened, whatever Windows leaves in front. It could also be a picture that's shown until the app is ready.
+                _ = self.go_on_in(window, theirs);
+            }
+            return Ok(());
         };
         if !changed {
-            return Err("nothing new came to the front, so nothing was moved to that monitor".into());
+            return Err("no new window came up, so nothing was moved to that monitor".into());
         }
         sleep(Duration::from_millis(150)); // Many go back to where they were last, right after they open.
         monitors::put(window, &goal)?;

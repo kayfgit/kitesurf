@@ -111,13 +111,20 @@ fn all() -> Vec<HWND> {
     list
 }
 
-/// The windows a person would say are open, front to back.
+/// The windows a person would say are open, front to back, as many as Claude is told about.
 pub fn open() -> Vec<HWND> {
+    let mut windows = every();
+    windows.truncate(12);
+    windows
+}
+
+/// All of them.
+pub fn every() -> Vec<HWND> {
     let is_app = |window: &HWND| unsafe {
         let style = GetWindowLongPtrW(*window, GWL_EXSTYLE) as u32;
         style & WS_EX_TOOLWINDOW.0 == 0 && !is_ours(*window) && !title(*window).is_empty() && class(*window) != "Progman"
     };
-    all().into_iter().filter(is_app).take(12).collect()
+    all().into_iter().filter(is_app).collect()
 }
 
 /// Menus and other small windows an app shows over its main one.
