@@ -76,7 +76,7 @@ Drawings lie on top of your windows, and clicks go through them. To remove one, 
 
 In longer tasks the box says what Claude is doing and why, one line at a time and long enough to read it.
 
-A soft streak shows where the mouse went when Claude moves it, so you never lose it.
+When Claude moves the mouse, a small ball with a short tail shows the way, so you never lose it.
 
 ## History
 
@@ -91,7 +91,7 @@ It's read from the [logs](#logs), so it goes back as far as those do, and there'
 ## Settings
 
 <p align="center">
-  <img src="docs/settings.png" width="720" alt="The settings window: pages on the left, and the mouse trail's color, width and fading on the right, in black and white">
+  <img src="docs/settings.png" width="720" alt="The settings window: pages on the left, and the cursor's ball, tail and color on the right, in black and white">
 </p>
 
 Click the two sliders in the box, type `/settings` into it, right-click the icon by the clock, or just say what you want changed. It's saved right away. Anything about the box shows at once, and the rest counts from the next request on.
@@ -118,9 +118,10 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `safe_mode` | `on` | Asks before risky actions. `off` never asks |
 | `ask_before` | everything | What safe mode asks about: `sending`, `deleting`, `money`, `posting`, `account`, `commands`, and `unsure` for what Claude itself wants to check |
 | `off_limits` | | Programs Claude may never see or use |
-| `mouse_trail` | `on` | The soft streak that shows where the mouse went |
-| `mouse_trail_color`, `mouse_trail_size`, `mouse_trail_fade` | `white`, `16`, `600` | How it looks, and how long it takes to disappear in thousandths of a second |
-| `mouse_trail_recorded` | `off` | Whether screenshots and recordings show it |
+| `mouse_trail` | `on` | On its way, the cursor turns into a small ball with a short tail |
+| `cursor_ball`, `cursor_tail` | `14`, `100` | How wide the ball is and how long its tail gets, in pixels |
+| `cursor_color` | `black` | The ball, its tail, and Kitesurf's own cursor |
+| `mouse_trail_recorded` | `off` | Whether screenshots and recordings show the ball and Kitesurf's own cursor |
 | `own_mouse` | `off` | Works with a cursor of its own where that's possible; see [Its own cursor](#its-own-cursor) |
 | `other_monitor` | `off` | With more than one monitor, what Claude opens goes to one you're not using |
 | `mouse_glide` | `200` | How long the mouse takes to cross the screen, in thousandths of a second. `0` makes it jump |
@@ -140,6 +141,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `box_icon`, `box_motion` | `on` | The kite, and whether it fades in and out while Claude works |
 | `box_seconds` | `8` | How long the box stays after it's done. `0` keeps it open |
 | `box_focus` | `on` | Lets you answer a question without clicking the box first |
+| `text_size` | `100` | How large the words are in the box, the settings and the history, in percent, from `80` to `140` |
 | `keep_ready` | `150` | How long Claude Code stays open after a request, in seconds |
 | `memory` | `on` | Remembers your last requests after a break or after closing Kitesurf; see [Memory](#memory) |
 | `memory_requests`, `memory_hours` | `5`, `24` | How many of them, and for how long |
@@ -214,7 +216,7 @@ flowchart LR
 3. Claude answers in short lines such as `click 12 "Save"` (`src/action.rs`). Each runs as soon as its line is complete, after the name has been checked against the list and `src/risk.rs` has checked that it's safe.
 4. `src/watch.rs` keeps an eye on the screen in between, on your PC and without Claude. It compares small pictures to know when a window has finished changing, and looks at the place of a click right before clicking there. If that looks different from the picture Claude saw, Kitesurf doesn't click and shows Claude the new screen.
 5. `src/ink.rs` keeps the drawing as named parts, such as `house.door`. To change it, Claude only writes something like `scale house 1.25`, and your PC works out the rest, so nothing else about the drawing changes. If a solid part Claude just drew touches nothing else of its drawing, such as a door below its house, Kitesurf asks Claude about it once before calling it done. `src/win/paint.rs` paints it with what comes with Windows, and `src/win/overlay.rs` shows it in a see-through window only as large as the drawing.
-6. `src/trail.rs` moves the mouse and paints the streak behind it, each part once when the mouse gets there, and Windows does the fading. Crossing the whole screen takes about 50 ms of processor time.
+6. `src/trail.rs` moves the cursor and paints it: an arrow that becomes a ball with a tail and then an arrow again, in a small window that goes along with it.
 7. `src/runner.rs` repeats that until Claude says it's done.
 8. `src/memory.rs` writes down how it ended, for the next Claude that starts.
 

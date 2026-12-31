@@ -77,13 +77,13 @@ fn draws_over_everything_and_stays_out_of_the_way() {
     becomes("the cross erases it", || on_screen(700, 550) != RED);
     becomes("the cross is gone too", || !is_ours(620, 520));
     assert!(!overlay::describe(None).contains("box"), "Claude knows it's gone");
-    the_mouse_leaves_a_streak();
+    a_ball_flies_with_the_mouse();
 }
 
 /// Not a test of its own, because both use the mouse.
-fn the_mouse_leaves_a_streak() {
-    let style = Style { color: [1.0, 0.0, 0.0, 1.0], size: 60.0, fade: Duration::from_millis(1500), recorded: true };
-    let path = || Path::new((300, 640), (700, 640), Duration::from_millis(100));
+fn a_ball_flies_with_the_mouse() {
+    let style = Style { color: [1.0, 0.0, 0.0, 1.0], ball: 60.0, tail: 300.0, flies: true, recorded: true };
+    let path = || Path::new((300, 640), (700, 640), Duration::from_millis(1500));
     // Red against whatever is there.
     let redness = || {
         let [blue, green, red] = on_screen(690, 640).map(i32::from);
@@ -91,14 +91,12 @@ fn the_mouse_leaves_a_streak() {
     };
     let before = redness();
     overlay::trail(path(), style);
-    becomes("the streak shows", || redness() > before.max(0) + 100);
+    becomes("the ball shows", || redness() > before.max(0) + 100);
     assert!(!is_ours(690, 640), "clicks go through it");
-    let brightest = redness();
-    becomes("it gets fainter", || redness() < brightest - 40);
     becomes("it's gone in the end", || redness() == before);
 
     overlay::trail(path(), Style { recorded: false, ..style });
-    for _ in 0..20 {
+    for _ in 0..50 {
         assert_eq!(redness(), before, "pictures of the screen leave it out");
         thread::sleep(Duration::from_millis(20));
     }

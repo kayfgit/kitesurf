@@ -47,7 +47,7 @@ def windows() -> None:
 
     framed(settings).save(DOCS / "settings.png", optimize=True)
     # Up to the line below the last request that's all there.
-    framed(history.crop((0, 0, history.width, 1208))).save(DOCS / "history.png", optimize=True)
+    framed(history.crop((0, 0, history.width, 1300))).save(DOCS / "history.png", optimize=True)
 
     # The box: as it is, and in other looks.
     gap = 28

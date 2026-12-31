@@ -37,8 +37,8 @@ export component SettingsWindow inherits Window {
     in property <[Item]> items;
     in property <bool> recording;
     in property <string> version;
-    out property <length> first-width: 800px;
-    out property <length> first-height: 640px;
+    out property <length> first-width: 180px + 700 * Theme.letter;
+    out property <length> first-height: 700 * Theme.letter;
 
     callback turn-to(int);
     callback change(string, string);
@@ -56,7 +56,7 @@ export component SettingsWindow inherits Window {
     icon: @image-url("../docs/icon.svg");
     background: Theme.back;
     default-font-family: Theme.font;
-    default-font-size: 14px;
+    default-font-size: 16 * Theme.letter;
     preferred-width: first-width;
     preferred-height: first-height;
     // The widest row needs this.
@@ -74,20 +74,20 @@ export component SettingsWindow inherits Window {
 
     HorizontalLayout {
         VerticalLayout {
-            width: 176px;
+            width: 186 * Theme.letter;
             padding: 16px;
             spacing: 4px;
             HorizontalLayout {
-                height: 48px;
+                height: 50 * Theme.letter;
                 padding-left: 8px;
                 padding-bottom: 14px;
                 spacing: 10px;
-                Image { source: @image-url("../docs/icon.svg"); width: 26px; height: 26px; y: 4px; accessible-role: none; }
-                Text { text: "Kitesurf"; font-size: 16px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                Image { source: @image-url("../docs/icon.svg"); width: 28 * Theme.letter; height: self.width; y: 4 * Theme.letter; accessible-role: none; }
+                Text { text: "Kitesurf"; font-size: 18 * Theme.letter; font-weight: 600; color: Theme.text; vertical-alignment: center; }
             }
             for name[i] in root.pages: Press {
                 label: name;
-                height: 34px;
+                height: 38 * Theme.letter;
                 clicked => { root.turn-to(i); }
                 accessible-role: tab;
                 accessible-checked: i == root.page;
@@ -103,7 +103,7 @@ export component SettingsWindow inherits Window {
                 spacing: 6px;
                 alignment: end;
                 HorizontalLayout { alignment: start; Link { text: "Open the file"; clicked => { root.open-file(); } } }
-                Text { text: root.version; color: Theme.faint; font-size: 12px; }
+                Text { text: root.version; color: Theme.faint; font-size: 14 * Theme.letter; }
             }
         }
         Rectangle { width: 1px; background: Theme.line; }
@@ -118,7 +118,7 @@ export component SettingsWindow inherits Window {
                 height: self.preferred-height;
                 padding: 28px;
                 padding-top: 22px;
-                Text { text: root.pages[root.page]; font-size: 22px; font-weight: 600; color: Theme.text; }
+                Text { text: root.pages[root.page]; font-size: 25 * Theme.letter; font-weight: 600; color: Theme.text; }
                 Rectangle { height: 10px; }
                 for item[i] in root.items: Rectangle {
                     accessible-role: groupbox;
@@ -137,13 +137,13 @@ export component SettingsWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 10px;
                                     alignment: start;
-                                    Text { text: item.title; color: Theme.text; font-size: 14.5px; }
+                                    Text { text: item.title; color: Theme.text; font-size: 16.5 * Theme.letter; }
                                     if item.changed && item.enabled: VerticalLayout {
                                         alignment: center;
                                         Link { text: "Reset"; label: "Reset " + item.title; clicked => { root.change(item.name, ""); } }
                                     }
                                 }
-                                Text { text: item.about; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; }
+                                Text { text: item.about; color: Theme.dim; font-size: 14.5 * Theme.letter; wrap: word-wrap; }
                             }
                             VerticalLayout {
                                 alignment: center;
@@ -175,15 +175,15 @@ export component SettingsWindow inherits Window {
                                 }
                                 if item.control == Control.shortcut: Press {
                                     label: item.title + ": " + item.value;
-                                    width: 168px;
-                                    height: 32px;
+                                    width: 190 * Theme.letter;
+                                    height: 36 * Theme.letter;
                                     clicked => { if (root.recording) { root.stop-recording(); } else { root.record(); } }
                                     Rectangle {
                                         border-radius: 7px;
                                         background: parent.hovered ? Theme.raised-hover : Theme.raised;
                                         border-width: 1px;
                                         border-color: root.recording ? Theme.accent : Theme.line;
-                                        Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; font-size: 13px; text: root.recording ? "Press the keys" : item.value; color: root.recording ? Theme.dim : Theme.text; accessible-role: none; }
+                                        Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; font-size: 15 * Theme.letter; text: root.recording ? "Press the keys" : item.value; color: root.recording ? Theme.dim : Theme.text; accessible-role: none; }
                                     }
                                 }
                             }
@@ -210,7 +210,7 @@ export component SettingsWindow inherits Window {
                             }
                             if item.control == Control.color: Rectangle { width: 8px; }
                             if item.control == Control.color: Field {
-                                width: 120px;
+                                width: 136 * Theme.letter;
                                 label: item.title;
                                 enabled: item.enabled;
                                 value: item.value;
@@ -228,7 +228,7 @@ export component SettingsWindow inherits Window {
                             typed(text) => { root.typed(item.name, text); }
                             done => { root.done-typing(); }
                         }
-                        if item.problem != "": Text { text: item.problem; color: Theme.red; font-size: 12.5px; wrap: word-wrap; }
+                        if item.problem != "": Text { text: item.problem; color: Theme.red; font-size: 14.5 * Theme.letter; wrap: word-wrap; }
                     }
                 }
             }

@@ -45,7 +45,8 @@ pub struct WinDesk {
     pageless: Vec<HWND>,
     /// Where the mouse was before Claude used it, and where Claude left it.
     mouse: Option<((i32, i32), (i32, i32))>,
-    trail: Option<Style>,
+    /// How the cursor and its tail look.
+    look: Style,
     /// How long the mouse takes to cross the screen.
     glide: Duration,
     puts_mouse_back: bool,
@@ -110,7 +111,7 @@ impl WinDesk {
             known: Vec::new(),
             pageless: Vec::new(),
             mouse: None,
-            trail: settings.trail(),
+            look: settings.cursor(),
             glide: Duration::from_millis(settings.mouse_glide.into()),
             puts_mouse_back: settings.mouse_return,
             own: settings.own_mouse.then(Own::default),
@@ -266,10 +267,7 @@ impl WinDesk {
         let start = self.ours.map_or_else(hands::cursor, |ours| open_windows::bounds(ours).center());
         let Some(own) = &mut self.own else { return Ok(()) };
         let path = Path::new(own.at.replace(to).unwrap_or(start), to, glide);
-        if let Some(style) = self.trail {
-            overlay::trail(path, style);
-        }
-        overlay::cursor(Some(path));
+        overlay::cursor(path, self.look);
         while path.done(Instant::now()) < 1.0 {
             if STOP.load(SeqCst) {
                 return Err("it was interrupted partway".into());
@@ -522,9 +520,7 @@ impl WinDesk {
 
     fn follow(&self, path: Path) -> Result<(), String> {
         const STEP: Duration = Duration::from_millis(7);
-        if let Some(style) = self.trail {
-            overlay::trail(path, style);
-        }
+        overlay::trail(path, self.look);
         loop {
             let done = path.done(Instant::now());
             let (x, y) = path.at(done);
@@ -573,7 +569,7 @@ impl Drop for WinDesk {
             _ = self.travel(first, Duration::ZERO);
         }
         if let Some(own) = &self.own {
-            overlay::cursor(None);
+            overlay::hide_cursor();
             // The user gets their window back too, unless they've gone elsewhere since.
             if let Some(lent) = own.lent.filter(|_| self.puts_mouse_back && own.window == open_windows::front()) {
                 open_windows::bring_to_front(lent);
@@ -689,7 +685,7 @@ impl Desk for WinDesk {
             }
             Some(Way::Hands) if uses_window(action) => {
                 self.come_forward()?;
-                overlay::cursor(None);
+                overlay::hide_cursor();
                 if let Some(own) = &mut self.own {
                     (own.at, own.field) = (None, None);
                     own.can_go_back = !matches!(action, Action::Press(..));
