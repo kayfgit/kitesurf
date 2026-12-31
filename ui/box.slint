@@ -4,6 +4,12 @@ export enum Mode { ready, working, asking, finished, failed }
 
 export enum Drag { start, move, end }
 
+// A command that starts with what's typed, such as /history.
+export struct Hint {
+    name: string,
+    about: string,
+}
+
 component Action inherits Rectangle {
     in property <string> text;
     in property <string> shortcut;
@@ -145,6 +151,7 @@ export component KitesurfBox inherits Window {
     in-out property <bool> detail-open;
     // Claude asked something, and waits for what's typed.
     in property <bool> has-question;
+    in property <[Hint]> hints;
     in property <length> box-width: 560px;
     in property <length> least-height;
     // How it looks, apart from the colors in the theme.
@@ -160,6 +167,7 @@ export component KitesurfBox inherits Window {
     changed content-height => { root.resized(); }
 
     callback submit(string);
+    callback retyped(string);
     callback dismiss;
     callback stop;
     callback answer(bool);
@@ -286,6 +294,7 @@ export component KitesurfBox inherits Window {
                             enabled: root.can-type;
                             accessible-role: text-input;
                             accessible-label: "What should Claude do?";
+                            changed text => { root.retyped(self.text); }
                             key-pressed(event) => {
                                 if (event.text == Key.Escape) { root.dismiss(); return accept; }
                                 if (event.text == Key.Return && !event.modifiers.shift) { root.submit(self.text); return accept; }
@@ -318,6 +327,27 @@ export component KitesurfBox inherits Window {
                             clicked => { root.open-settings(); }
                             Image { width: 18 * Theme.unit; height: 18 * Theme.unit; source: @image-url("sliders.svg"); colorize: settings.hovered ? Theme.text : Theme.dim; accessible-role: none; }
                         }
+                    }
+                }
+                if root.can-type && root.hints.length > 0: VerticalLayout {
+                    padding-top: 6 * Theme.unit;
+                    for hint in root.hints: Rectangle {
+                        height: 30 * Theme.unit;
+                        accessible-role: button;
+                        accessible-label: hint.name + ": " + hint.about;
+                        accessible-action-default => { root.submit(hint.name); }
+                        Rectangle {
+                            x: -10 * Theme.unit;
+                            width: parent.width + 10 * Theme.unit;
+                            border-radius: 7 * Theme.unit;
+                            background: over.has-hover ? Theme.raised-hover : transparent;
+                        }
+                        HorizontalLayout {
+                            spacing: 12 * Theme.unit;
+                            Text { width: 74 * Theme.unit; text: hint.name; color: Theme.text; font-size: 14 * Theme.unit; vertical-alignment: center; accessible-role: none; }
+                            Text { horizontal-stretch: 1; text: hint.about; color: Theme.dim; font-size: 13 * Theme.unit; vertical-alignment: center; overflow: elide; accessible-role: none; }
+                        }
+                        over := TouchArea { mouse-cursor: pointer; clicked => { root.submit(hint.name); } }
                     }
                 }
             }

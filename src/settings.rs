@@ -488,7 +488,7 @@ pub const ALL: &[Setting] = &[
         "logs",
         Kind::Switch,
         "Keep logs",
-        "Writes down all of what happens during a request, also what you typed and what was on the screen. It stays on this PC. Right-click the icon by the clock to open the folder.",
+        "Writes down all of what happens during a request, also what you typed and what was on the screen. It stays on this PC. Type /history in the box to read it.",
     ),
     setting(Page::Logs, "logs_pictures", Kind::Switch, "Pictures in logs", "Keeps the pictures of your windows that Claude got.")
         .needs("logs"),

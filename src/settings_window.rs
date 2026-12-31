@@ -2,16 +2,10 @@
 //! exists while it's open.
 
 use std::cell::{Cell, RefCell};
-use std::mem::size_of;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::winit_030::WinitWindowAccessor;
-use slint::winit_030::winit::platform::windows::WindowExtWindows;
-use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, PhysicalPosition, Timer, VecModel};
-use windows::Win32::Foundation::{COLORREF, HWND};
-use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use kitesurf::action::Chord;
 use kitesurf::ink;
@@ -20,7 +14,7 @@ use kitesurf::runner::STARTUP;
 use kitesurf::settings::{self, ALL, Kind, PAGES, Page, Setting, Settings};
 use kitesurf::win::keys::Recorder;
 use kitesurf::win::save::save;
-use kitesurf::win::{startup, windows_list};
+use kitesurf::win::startup;
 
 use crate::ui::{self, Control, Item, Pick, SettingsWindow};
 
@@ -51,7 +45,7 @@ pub fn open() {
         if CURRENT.with_borrow(Option::is_none) && create().is_err() {
             return;
         }
-        bring_to_front(0);
+        with(|open| ui::raise(open.view.as_weak()));
     });
 }
 
@@ -85,10 +79,7 @@ fn create() -> Result<(), slint::PlatformError> {
         close();
         CloseRequestResponse::KeepWindowShown // Until it's closed right after this.
     });
-    let (area, scale) = ui::monitor(None);
-    let size = ((view.get_first_width() * scale) as i32, (view.get_first_height() * scale) as i32);
-    let (left, top) = ui::corner(settings::Place::Middle, area, size, 0);
-    view.window().set_position(PhysicalPosition::new(left, top));
+    ui::put_in_the_middle(view.window(), (view.get_first_width(), view.get_first_height()));
     view.show()?;
     let open = Open { view, items, page: Cell::new(0), typed: RefCell::default(), recorder: RefCell::default() };
     CURRENT.set(Some(Rc::new(open)));
@@ -115,40 +106,6 @@ fn close() {
             _ = open.view.hide();
         }
     });
-}
-
-/// The real window only exists some time after it's asked for, so this keeps trying.
-fn bring_to_front(tries: u32) {
-    Timer::single_shot(Duration::from_millis(if tries == 0 { 0 } else { 15 }), move || {
-        with(|open| {
-            let Some(window) = ui::native(open.view.window()) else {
-                if tries < 60 {
-                    bring_to_front(tries + 1);
-                }
-                return;
-            };
-            style_frame(window);
-            // The box is left out of the taskbar, and what the two start with is the same.
-            open.view.window().with_winit_window(|window| {
-                window.set_skip_taskbar(false);
-                window.set_minimized(false);
-            });
-            unsafe { _ = SetForegroundWindow(window) };
-            if unsafe { GetForegroundWindow() } != window {
-                windows_list::bring_to_front(window);
-            }
-        });
-    });
-}
-
-/// A black title bar.
-fn style_frame(window: HWND) {
-    let (dark, black) = (1u32, COLORREF(0));
-    let size = size_of::<u32>() as u32;
-    unsafe {
-        _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), size);
-        _ = DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, (&raw const black).cast(), size);
-    }
 }
 
 impl Open {

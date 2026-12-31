@@ -1,0 +1,140 @@
+import { Theme } from "theme.slint";
+import { Link } from "controls.slint";
+
+export enum Tone { plain, quiet, bad }
+
+export struct Line {
+    text: string,
+    tone: Tone,
+}
+
+// One request. history_window.rs fills these in.
+export struct Past {
+    when: string,
+    request: string,
+    reply: string,
+    tone: Tone,
+    steps: [Line],
+    open: bool,
+}
+
+export component HistoryWindow inherits Window {
+    in property <[Past]> all;
+    in property <bool> has-older;
+    // Instead of the list, when there's nothing in it.
+    in property <string> nothing;
+    in property <bool> logs-are-off;
+    out property <length> first-width: 640px;
+    out property <length> first-height: 680px;
+
+    callback unfold(int);
+    callback open-folder(int);
+    callback older;
+    callback open-settings;
+    callback dismiss;
+    public function to-top() { area.content-y = 0; }
+
+    title: "Kitesurf history";
+    icon: @image-url("../docs/icon.svg");
+    background: Theme.back;
+    default-font-family: Theme.font;
+    default-font-size: 14px;
+    preferred-width: first-width;
+    preferred-height: first-height;
+    min-width: 380px;
+    min-height: 300px;
+    forward-focus: keys;
+
+    function scroll(by: length) { area.content-y = clamp(area.content-y + by, min(0px, area.height - area.content-height), 0px); }
+
+    keys := FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.dismiss(); return accept; }
+            if (event.text == Key.DownArrow) { root.scroll(-60px); return accept; }
+            if (event.text == Key.UpArrow) { root.scroll(60px); return accept; }
+            if (event.text == Key.PageDown || event.text == " ") { root.scroll(-0.85 * area.height); return accept; }
+            if (event.text == Key.PageUp) { root.scroll(0.85 * area.height); return accept; }
+            if (event.text == Key.Home) { root.to-top(); return accept; }
+            if (event.text == Key.End) { root.scroll(-area.content-height); return accept; }
+            reject
+        }
+    }
+
+    area := Flickable {
+        // The wheel still works.
+        interactive: false;
+        content-width: self.width;
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: area.width;
+            height: self.preferred-height;
+            padding: 28px;
+            padding-top: 22px;
+            Text { text: "History"; font-size: 22px; font-weight: 600; color: Theme.text; }
+            Rectangle { height: 10px; }
+            if root.all.length == 0: VerticalLayout {
+                padding-top: 14px;
+                spacing: 12px;
+                Text { text: root.nothing; color: Theme.dim; wrap: word-wrap; }
+                if root.logs-are-off: HorizontalLayout { alignment: start; Link { text: "Open the settings"; clicked => { root.open-settings(); } } }
+            }
+            for past[i] in root.all: Rectangle {
+                accessible-role: groupbox;
+                accessible-label: past.request;
+                if i > 0: Rectangle { y: 0; height: 1px; background: Theme.line; }
+                VerticalLayout {
+                    padding-top: 16px;
+                    padding-bottom: 16px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 20px;
+                        Text { horizontal-stretch: 1; text: past.request; color: Theme.text; font-size: 14.5px; font-weight: 600; wrap: word-wrap; }
+                        Text { text: past.when; color: Theme.dim; font-size: 12.5px; }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 1px;
+                            Image { source: @image-url("kite.svg"); width: 17px; height: 17px; colorize: past.tone == Tone.quiet ? Theme.faint : Theme.dim; accessible-role: none; }
+                        }
+                        Text { horizontal-stretch: 1; text: past.reply; color: past.tone == Tone.bad ? Theme.red : past.tone == Tone.quiet ? Theme.dim : Theme.text; wrap: word-wrap; }
+                    }
+                    if past.open && past.steps.length > 0: HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 18px;
+                        Rectangle { width: 1px; background: Theme.line; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            spacing: 6px;
+                            for step in past.steps: Text { text: step.text; color: step.tone == Tone.bad ? Theme.amber : step.tone == Tone.quiet ? Theme.dim : Theme.text; font-size: 13px; wrap: word-wrap; }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 27px;
+                        alignment: start;
+                        spacing: 18px;
+                        if past.steps.length > 0: Link {
+                            text: past.open ? "Hide the steps" : past.steps.length == 1 ? "Show 1 step" : "Show " + past.steps.length + " steps";
+                            clicked => { root.unfold(i); }
+                        }
+                        Link { text: "Open its log"; clicked => { root.open-folder(i); } }
+                    }
+                }
+            }
+            if root.has-older: HorizontalLayout { padding-top: 6px; alignment: center; Link { text: "Show older ones"; clicked => { root.older(); } } }
+        }
+    }
+    // How far down the page is, if it doesn't fit.
+    if area.content-height > area.height: Rectangle {
+        x: root.width - 6px;
+        y: 2px + -area.content-y / area.content-height * (root.height - 4px);
+        width: 3px;
+        height: area.height / area.content-height * (root.height - 4px);
+        border-radius: 1.5px;
+        background: Theme.edge;
+    }
+}

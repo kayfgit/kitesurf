@@ -25,6 +25,7 @@ pub struct Actions {
     /// The shortcut: open or close the box, or stop.
     pub toggle: fn(),
     pub open: fn(),
+    pub history: fn(),
     pub settings: fn(),
 }
 
@@ -40,6 +41,7 @@ const STARTUP: usize = 2;
 const SETTINGS: usize = 3;
 const EXIT: usize = 4;
 const LOGS: usize = 5;
+const HISTORY: usize = 6;
 
 struct Shell {
     actions: Actions,
@@ -170,6 +172,7 @@ fn open_menu(window: HWND, shell: &Shell) {
     let mut entries = vec![
         Entry::new(OPEN, format!("Open\t{}", shell.shortcut_name())),
         Entry { checked: startup::is_on(), ..Entry::new(STARTUP, "Start with Windows") },
+        Entry::new(HISTORY, "History"),
         Entry::new(SETTINGS, "Settings"),
     ];
     if settings::logs().is_some_and(|logs| logs.is_dir()) {
@@ -179,6 +182,7 @@ fn open_menu(window: HWND, shell: &Shell) {
     match menu::pick(window, &entries) {
         OPEN => (shell.actions.open)(),
         STARTUP => startup::set(!startup::is_on()),
+        HISTORY => (shell.actions.history)(),
         SETTINGS => (shell.actions.settings)(),
         LOGS => {
             if let Some(logs) = settings::logs() {
