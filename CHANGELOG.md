@@ -28,6 +28,9 @@
 - Kitesurf's own cursor stays on the screen when it's done. Closing the box with the shortcut hides it, and opening the box brings it back. "Keep it on the screen" on the Mouse page turns that off
 - Claude can aim in games where the mouse turns the view, and hold a button meanwhile, such as to pull back a cue and shoot. Before, it could only go to places on the screen, which turned the aim every time. The mouse also isn't put back afterwards there
 - The box still shows its last message when you close and open it again, for 30 minutes or until Kitesurf restarts. "Keep the last message" on the Box page makes that longer, shorter, or turns it off
+- Claude uses the mouse and keyboard more like a person: it holds keys down, such as to walk in a game while it looks around, points at something to open what only shows up under the mouse, clicks with the middle button, and clicks, drags and scrolls with Ctrl, Shift or Alt held. "Hold keys for up to" on the Mouse page limits how long it may hold something, or turns that off. It lets go at once when you press Escape, click or type, or when another window comes up
+- Knows the keys of the number pad, and those for the volume and for music and videos
+- With its own cursor, Kitesurf scrolls what that cursor is over, and no longer always the middle of the window
 
 ## 0.1.0 (2026-12-30)
 
