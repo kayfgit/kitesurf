@@ -16,6 +16,7 @@ use kitesurf::screen::Rect;
 use kitesurf::trail::{Path, Style};
 use kitesurf::win::{hands, overlay, picture};
 
+/// All places here are for any screen from 1024x768 on. CI has the smallest, where frames are a little smaller too.
 const AREA: Rect = Rect { left: 600, top: 400, right: 800, bottom: 500 };
 
 fn give(line: &str) {
@@ -52,7 +53,7 @@ fn drag(from: (i32, i32), to: (i32, i32)) {
     const STEPS: i32 = 12;
     hands::move_to(700, 550).unwrap();
     // The frame comes with the mouse on the drawing, and its handles after that.
-    for at in [(900, 650), (950, 650), from] {
+    for at in [(500, 600), (550, 600), from] {
         hands::move_to(at.0, at.1).unwrap();
         thread::sleep(Duration::from_millis(120));
     }
@@ -107,40 +108,40 @@ fn draws_over_everything_and_stays_out_of_the_way() {
     becomes("and goes when the mouse leaves", || !is_ours(808, 492));
 
     // Moving it.
-    drag((700, 550), (900, 650));
-    becomes("it goes along", || on_screen(900, 650) == RED && on_screen(700, 550) != RED);
+    drag((700, 550), (500, 600));
+    becomes("it goes along", || on_screen(500, 600) == RED && on_screen(700, 550) != RED);
     let told = overlay::describe(None);
-    assert!(told.contains("rect 820,620 980,680") && told.contains("by hand"), "Claude knows where it is now: {told}");
-    // Its right side, 8 pixels next to it.
-    drag((988, 640), (1088, 640));
-    becomes("it's wider", || on_screen(1070, 650) == RED && on_screen(830, 650) == RED);
-    // A quarter turn: the knob is above the middle, at 950,650.
-    drag((950, 584), (1060, 650));
-    becomes("it's upright", || on_screen(950, 760) == RED && on_screen(1070, 650) != RED);
+    assert!(told.contains("rect 420,570 580,630") && told.contains("by hand"), "Claude knows where it is now: {told}");
+    // Its right side, about 7 pixels next to it.
+    drag((587, 590), (687, 590));
+    becomes("it's wider", || on_screen(670, 600) == RED && on_screen(430, 600) == RED);
+    // A quarter turn: the knob is above the middle, at 550,600.
+    drag((550, 538), (660, 600));
+    becomes("it's upright", || on_screen(550, 710) == RED && on_screen(670, 600) != RED);
     let told = overlay::describe(None);
     assert!(told.contains("turned 90"), "{told}");
 
     // The menu, which can be used with the first letters too.
-    assert!(is_ours(950, 650));
-    hands::press(Press::Right, 950, 650).unwrap();
+    assert!(is_ours(550, 600));
+    hands::press(Press::Right, 550, 600).unwrap();
     becomes("the menu opens", is_menu_open);
     hands::chord(Chord::parse("m").unwrap()).unwrap();
     becomes("a copy comes out of it", || overlay::describe(None).contains("draw box2 "));
     becomes("the menu closes", || !is_menu_open());
     // Where the copy is and the first one isn't.
-    becomes("the copy can be taken", || on_screen(1000, 800) == RED);
-    assert!(is_ours(1000, 800));
-    hands::press(Press::Right, 1000, 800).unwrap();
+    becomes("the copy can be taken", || on_screen(595, 650) == RED);
+    assert!(is_ours(595, 650));
+    hands::press(Press::Right, 595, 650).unwrap();
     becomes("its menu opens", is_menu_open);
     hands::chord(Chord::parse("u").unwrap()).unwrap();
     becomes("the copy is undone", || !overlay::describe(None).contains("box2"));
     becomes("the menu closes", || !is_menu_open());
 
-    hands::move_to(950, 650).unwrap();
-    let (x, y) = (1008, 808); // It turned along with the frame.
+    hands::move_to(550, 600).unwrap();
+    let (x, y) = (605, 755); // It turned along with the frame.
     becomes("the cross comes up again", || is_ours(x, y));
     hands::press(Press::Click, x, y).unwrap();
-    becomes("the cross erases it", || on_screen(950, 650) != RED);
+    becomes("the cross erases it", || on_screen(550, 600) != RED);
     becomes("the cross is gone too", || !is_ours(x, y));
     assert!(!overlay::describe(None).contains("draw box"), "Claude knows it's gone");
     one_part_moves_alone();
