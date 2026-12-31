@@ -1,6 +1,6 @@
-//! The real box on the real screen: is it round, does it stay where it's dragged, and does Claude still know the
-//! last request after closing Kitesurf? It uses the mouse and keyboard for a few seconds, so it only runs when
-//! asked for: `cargo test --test box -- --ignored`. It keeps what it saw in
+//! The real box on the real screen: is it round, does it stay where it's dragged, does Claude still know the last
+//! request after closing Kitesurf, and is the menu of its icon black? It uses the mouse and keyboard for a few
+//! seconds, so it only runs when asked for: `cargo test --test box -- --ignored`. It keeps what it saw in
 //! `target/screen`.
 #![cfg(windows)]
 
@@ -13,10 +13,13 @@ use kitesurf::screen::Rect;
 use kitesurf::win::hands::{move_to, type_text};
 use kitesurf::win::picture::pixels;
 use kitesurf::win::windows_list::whole_screen;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, mouse_event};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow, GetWindowRect, IsWindowVisible};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, FindWindowW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    WM_APP, WM_CANCELMODE, WM_RBUTTONUP,
+};
 use windows::core::w;
 
 /// Kitesurf with settings of its own, closed at the end whatever happens.
@@ -139,6 +142,63 @@ fn is_round_and_stays_where_it_is_dragged() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+/// The window that Kitesurf's icon by the clock talks to. The user's own Kitesurf may have one too.
+fn shell(of: &Child) -> HWND {
+    let mut window = None;
+    while let Ok(next) = unsafe { FindWindowExW(None, window, w!("KitesurfShell"), None) } {
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(next, Some(&mut process)) };
+        if process == of.id() {
+            return next;
+        }
+        window = Some(next);
+    }
+    panic!("it has an icon");
+}
+
+#[test]
+#[ignore = "uses the screen and the mouse"]
+fn the_menu_of_the_icon_is_black() {
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let folder = std::env::temp_dir().join(format!("kitesurf-menu-{}", std::process::id()));
+    let ours = folder.join("Kitesurf");
+    std::fs::create_dir_all(ours.join("logs")).unwrap();
+    std::fs::write(ours.join("kitesurf.ini"), "hotkey = ctrl+alt+shift+f11\n").unwrap();
+    let app = Running::start(&folder);
+    app.window();
+    let screen = whole_screen();
+    let (x, y) = screen.center();
+    move_to(x, y).unwrap();
+    // A right click on the icon: WM_APP + 1 is what the icon sends.
+    let icon = shell(&app.0);
+    unsafe { PostMessageW(Some(icon), WM_APP + 1, WPARAM(0), LPARAM(WM_RBUTTONUP as isize)) }.unwrap();
+    let open = (0..60).find_map(|_| {
+        sleep(Duration::from_millis(50));
+        unsafe { FindWindowW(w!("#32768"), None) }.ok().filter(|menu| unsafe { IsWindowVisible(*menu) }.as_bool())
+    });
+    let menu = open.expect("the menu is open");
+    sleep(Duration::from_millis(400)); // Until it has faded in.
+    let area = place(menu);
+    // Onto the first line, to see that too.
+    move_to(area.left + 40, area.top + 20).unwrap();
+    sleep(Duration::from_millis(300));
+    let seen = Seen::now();
+    seen.keep("menu.bmp");
+    unsafe { PostMessageW(Some(icon), WM_CANCELMODE, WPARAM(0), LPARAM(0)) }.unwrap();
+    let edges = (area.top + 12..area.bottom - 12).flat_map(|y| [(area.left, y), (area.left + 1, y), (area.right - 1, y)]);
+    let light = |(x, y): &(i32, i32)| seen.at(*x, *y).iter().any(|part| *part > 0x50);
+    assert_eq!(edges.clone().find(light), None, "no light line around it, {area:?}");
+    // Without the round corners, where the desktop shows.
+    let inside = (area.top + 8..area.bottom - 8).flat_map(|y| (area.left + 1..area.right - 1).map(move |x| (x, y)));
+    let all = inside.map(|(x, y)| seen.at(x, y)).collect::<Vec<_>>();
+    let share = |is_it: fn(&[u8; 3]) -> bool| all.iter().filter(|pixel| is_it(pixel)).count() * 100 / all.len();
+    assert!(share(|pixel| *pixel == [0, 0, 0]) > 60, "black, {area:?}");
+    assert!(share(|pixel| pixel.iter().all(|part| *part < 0x50)) > 90, "with nothing light around it, {area:?}");
+    assert!(all.iter().any(|pixel| pixel.iter().all(|part| *part > 0xe0)), "and white text");
+    drop(app);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 #[ignore = "uses the screen and the keyboard"]
 fn knows_the_last_request_after_it_was_closed() {
@@ -152,6 +212,11 @@ fn knows_the_last_request_after_it_was_closed() {
     let ask = |request: &str| {
         let app = Running::start(&folder);
         let window = app.window();
+        // Windows doesn't always give the keyboard to an app that another one starts. A click does.
+        let (x, y) = place(window).center();
+        move_to(x, y).unwrap();
+        unsafe { mouse_event(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
+        sleep(Duration::from_millis(300));
         assert_eq!(unsafe { GetForegroundWindow() }, window, "or this would be typed somewhere else");
         type_text(&format!("{request}\n"), || true).unwrap();
         let memory = || std::fs::read_to_string(ours.join("memory.json")).unwrap_or_default();
