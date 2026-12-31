@@ -90,12 +90,14 @@ Assert ((Get-Entry).Count -eq 1) "it's in the list of installed apps"
 # An update, with Kitesurf open, settings of its own, and starting with Windows turned off.
 New-Item -ItemType Directory -Force "$data\logs" | Out-Null
 Set-Content "$data\kitesurf.ini" 'box_color = white'
+Set-Content "$data\memory.json" '[]'
 Set-Content "$data\mine.txt" 'not from Kitesurf'
 Remove-ItemProperty $run Kitesurf
 $update = Start-Process $setup $quiet -Wait -PassThru
 Assert ($update.ExitCode -eq 0) 'an update installs'
 Assert $app.HasExited 'it closes the Kitesurf that was open'
 Assert ((Get-Content "$data\kitesurf.ini") -eq 'box_color = white') 'it keeps the settings'
+Assert (Test-Path "$data\memory.json") 'and the last requests'
 Assert (-not (Get-Startup)) 'it leaves starting with Windows off'
 Assert ((Get-Entry).Count -eq 1) "it doesn't install a second one"
 
@@ -107,6 +109,7 @@ Start-Process "$folder\unins000.exe" $quiet -Wait
 Assert (Wait-Until 30 { -not (Test-Path $folder) }) 'uninstalling removes the app'
 Assert $app.HasExited 'after closing it'
 Assert (-not (Test-Path "$data\kitesurf.ini") -and -not (Test-Path "$data\logs")) 'its settings and logs are gone'
+Assert (-not (Test-Path "$data\memory.json")) 'and so are the last requests'
 Assert (Test-Path "$data\mine.txt") "a file that isn't Kitesurf's stays"
 Assert (-not (Get-Startup)) 'it no longer starts with Windows'
 Assert ((Get-Entry).Count -eq 0) "it's no longer in the list of installed apps"

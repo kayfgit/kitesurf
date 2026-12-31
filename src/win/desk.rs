@@ -388,6 +388,7 @@ impl Desk for WinDesk {
             Action::Draw(change) => return overlay::change(change),
             Action::Set(..)
             | Action::Settings
+            | Action::Forget
             | Action::Look
             | Action::Say(_)
             | Action::Explain(_)

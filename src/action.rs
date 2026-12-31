@@ -52,6 +52,8 @@ pub enum Action {
     Set(String, String),
     /// Ask what Kitesurf's settings are.
     Settings,
+    /// Forget what the user asked for earlier.
+    Forget,
     /// Ask for a picture, when the list of controls isn't enough.
     Look,
     /// Tell the user what's being done and why, while going on.
@@ -203,6 +205,7 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
             (!value.is_empty()).then(|| Action::Set(name.to_lowercase().replace('-', "_"), value.into()))
         }),
         "settings" => Some(Action::Settings),
+        "forget" => Some(Action::Forget),
         verb if ink::is_verb(verb) => ink::parse(verb, argument).map(Action::Draw),
         "done" => Some(Action::Done(unescape(argument))),
         "say" => text(argument).map(Action::Say),
@@ -386,6 +389,7 @@ mod tests {
         }
         assert_eq!(action("set box_place by -60,-40"), Action::Set("box_place".into(), "by -60,-40".into()));
         assert_eq!(action("settings"), Action::Settings);
+        assert_eq!(action("forget"), Action::Forget);
         assert_eq!(action("say Opening OBS, it can record"), Action::Say("Opening OBS, it can record".into()));
         assert_eq!(action("done"), Action::Done(String::new()));
         assert_eq!(action("ask Which Maria?"), Action::Ask("Which Maria?".into()));

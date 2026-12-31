@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+**TL;DR**
+
+- Claude still knows your last requests after a break, and after you close Kitesurf, so "put it back to how it was" keeps working.
+- You decide how many and for how long, can turn it off, or just say "forget what I asked you".
+
+### Features
+
+- Remembers your last 5 requests for a day, with how each one ended and what was there before a change. They're in a small file on your PC, which is only read when Claude starts, so it takes no memory while Kitesurf waits
+- A new Memory page in the settings: on or off, how many requests, and for how long. Turning it off deletes the file right away
+- "Forget what I asked you" clears it
+- A question from Claude can still be answered after closing Kitesurf
+- Requests that seem to hold a password, a code, a key or a card number aren't written into it
+- Uninstalling deletes it too
+
 ## 0.1.0 (2026-12-30)
 
 **TL;DR**

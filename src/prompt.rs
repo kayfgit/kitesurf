@@ -26,6 +26,7 @@ color house.door blue  paint it; also: outline house.door black, fill house.door
 erase house      or: erase all
 set box_width 700  change one of Kitesurf's own settings; how is explained below
 settings         see what Kitesurf's settings are now
+forget           forget everything the user asked you for earlier; only when they tell you to
 say TEXT         tell the user what you're doing and why, while you go on
 explain TEXT     tell the user what the command in the next lines does
 done TEXT        finished; TEXT is one short sentence for the user, about what they asked for
@@ -140,7 +141,7 @@ mod tests {
     #[test]
     fn the_prompt_teaches_real_actions() {
         let examples = SYSTEM.lines().skip(1).take_while(|line| !line.is_empty()).collect::<Vec<_>>();
-        assert_eq!(examples.len(), 23);
+        assert_eq!(examples.len(), 24);
         for line in examples {
             let example = line.split("  ").next().unwrap().replace("X,Y", "3,4");
             let example = example.replace("KIND POINTS COLOR fill COLOR size N", "line 3,4 5,6 red fill red size 7");

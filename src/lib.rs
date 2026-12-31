@@ -5,6 +5,7 @@ pub mod apps;
 pub mod brain;
 pub mod ink;
 pub mod log;
+pub mod memory;
 pub mod prompt;
 pub mod risk;
 pub mod runner;
