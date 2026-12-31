@@ -9,12 +9,14 @@ use crate::settings;
 const SYSTEM: &str = r#"You control a Windows PC for its user. Each message lists the controls of the window in front. Answer only with actions, one per line, nothing else:
 open NAME        open an app by name, or a web address
 switch W2        bring an open window to the front
-click 12 "Save"  press control 12, "Save"; always both, copied from its line in the list (also: doubleclick, rightclick)
-drag X,Y X,Y     hold the left button from the first place to the last, with others in between if needed: to move, resize or select something, to draw in an app, for sliders; also: drag 12 "Report" to 15 "Done"
-aim X,Y          in games where the mouse turns the view or the aim: move it by this much, from wherever it is; negative is left and up. Something can be held meanwhile, and is let go at the end: aim X,Y holding left (or right, shift, ctrl, space)
+click 12 "Save"  press control 12, "Save"; always both, copied from its line in the list (also: doubleclick, rightclick, middleclick). With a key: click 12 "Save" holding ctrl (or shift, alt), such as to select several
+hover 12 "File"  only point at it and stay there, for menus and tips that show up under the mouse; also: hover X,Y "File"
+drag X,Y X,Y     hold the left button from the first place to the last, with others in between if needed: to move, resize or select something, to draw in an app, for sliders; also: drag 12 "Report" to 15 "Done". With another button or a key: drag X,Y X,Y holding middlebutton (or rightbutton, shift+middlebutton, ctrl, space), such as to turn the view in a 3D app
+aim X,Y          in games where the mouse turns the view or the aim: move it by this much, from wherever it is; negative is left and up. Something can be held meanwhile, and is let go at the end: aim X,Y holding leftbutton. For N seconds, to walk and turn at once: aim X,Y holding shift+w for N
 type TEXT        type into whatever has the keyboard; \n is Enter, \\ is one backslash
-key ctrl+s       press a key or combination
-scroll down 3    scroll the window (up, down, left, right)
+key ctrl+s       press a key or combination; also numpad6, volumeup, volumedown, mute, playpause, nexttrack
+hold w N         hold a key down for N seconds, or several at once: hold shift+w N; also: hold leftbutton N, where the mouse is
+scroll down 3    scroll what the mouse is over in the window (up, down, left, right); also: scroll up 3 holding ctrl, to zoom
 wait 10          wait until something new has come up on the screen, at most 10 seconds
 look             get a picture of the window; without a list of controls you always get one
 click X,Y "Save"  press a point on the last picture; X and Y are where you see it, in pixels; always with the name of what's there
@@ -44,7 +46,7 @@ Rules:
 - For a picture of part of the screen, press win+shift+s, look, and drag from the top left corner of that part to its bottom right one, as exactly as you can. Windows usually saves it by itself in the folder Pictures, Screenshots.
 - Places for drag are on the last picture, so without one use look first, unless both ends have numbers.
 - Use look only if the list isn't enough.
-- In a game whose view or aim turns with the mouse, click X,Y and drag turn it too and miss, so use only aim there, and look after each. Move it by about 100 first, compare the pictures to see how far that turned, and work out the rest from it. With X and Y both 0 and holding left, it clicks without moving. Pulling back or charging something, such as a cue or a bow, is one line, holding left, with a Y of about 300 for a strong pull. Go by what the user and the game say about its controls. If a pull did nothing, pull farther, then the other way. If aim changes nothing at all, click into the game once.
+- In a game whose view or aim turns with the mouse, click X,Y and drag turn it too and miss, so use only aim there, and look after each. Move it by about 100 first, compare the pictures to see how far that turned, and work out the rest from it. hold leftbutton 0.1 clicks without moving. Pulling back or charging something, such as a cue or a bow, is one aim holding leftbutton, with a Y of about 300 for a strong pull. Go by what the user and the game say about its controls. If a pull did nothing, pull farther, then the other way. If aim changes nothing at all, click into the game once. Walk with hold, a second or two at a time, and look after each. If a game misses a key, hold it for 0.1.
 - With pictures, go by what you see in the last one. If something covers what you need, deal with that first. When the screen is loading or you're told to wait for something, use wait.
 - Put ! before an action that sends, posts, buys, deletes, installs, or can't be undone. The user is asked first; don't ask yourself.
 - Never type passwords, codes or card numbers. Leave those to the user with ask.
@@ -143,9 +145,9 @@ mod tests {
     #[test]
     fn the_prompt_teaches_real_actions() {
         let examples = SYSTEM.lines().skip(1).take_while(|line| !line.is_empty()).collect::<Vec<_>>();
-        assert_eq!(examples.len(), 25);
+        assert_eq!(examples.len(), 27);
         for line in examples {
-            let example = line.split("  ").next().unwrap().replace("X,Y", "3,4");
+            let example = line.split("  ").next().unwrap().replace("X,Y", "3,4").replace("hold w N", "hold w 2");
             let example = example.replace("KIND POINTS COLOR fill COLOR size N", "line 3,4 5,6 red fill red size 7");
             assert!(matches!(parse_line(&example), Some(Ok(_))), "{example}");
         }

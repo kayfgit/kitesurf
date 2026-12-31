@@ -17,8 +17,9 @@ use super::picture::Source;
 use super::reader::{Reader, place};
 use super::windows_list as open_windows;
 use super::{hands, monitors, overlay, picture};
-use crate::action::{Action, Chord, Direction, Held, Press, Spot, Stop};
+use crate::action::{Action, Chord, Direction, Press, Spot, Stop};
 use crate::apps::{find, web_address};
+use crate::held::Held;
 use crate::ink::Change;
 use crate::note;
 use crate::risk::{Target, off_limits, pressed};
@@ -52,6 +53,9 @@ pub struct WinDesk {
     puts_mouse_back: bool,
     /// It aimed in a game, where putting the mouse back would turn the view once more.
     has_aimed: bool,
+    /// The longest something may be held, and whether that ends when the user clicks or types.
+    hold_longest: Duration,
+    gives_way: bool,
     /// None if it only uses the user's mouse.
     own: Option<Own>,
     monitors: Monitors,
@@ -121,6 +125,8 @@ impl WinDesk {
             glide: Duration::from_millis(settings.mouse_glide.into()),
             puts_mouse_back: settings.mouse_return,
             has_aimed: false,
+            hold_longest: Duration::from_secs(settings.hold_longest.into()),
+            gives_way: settings.pause_mouse || settings.pause_keyboard,
             own: settings.own_mouse.then(|| Own { stays: settings.cursor_stays, ..Own::default() }),
             monitors: Monitors::default(),
             elsewhere: settings.other_monitor,
@@ -202,7 +208,8 @@ impl WinDesk {
         let messages = |to: Option<HWND>| to.filter(|_| listens).map(Way::Messages);
         let way = match action {
             Action::Switch(_) | Action::Place(..) | Action::Wait(_) => Some(Way::Nothing),
-            Action::Press(press, spot) => {
+            // Messages can't hold a key, and only the real mouse has a middle button everywhere.
+            Action::Press(press, spot, held) if held.is_empty() && *press != Press::Middle => {
                 let control = if let Spot::Control(number) = spot { seen.control(*number) } else { None };
                 let element = control.and_then(|control| self.elements.get(control.source));
                 let is_field = control.is_some_and(|control| control.role == Role::Edit);
@@ -215,7 +222,7 @@ impl WinDesk {
                     .or_else(|| messages(at.and_then(|at| own::listener(main, at))))
                     .or_else(|| element.filter(|_| is_field).and_then(own::fillable).map(|_| Way::Remember))
             }
-            Action::Scroll(..) => messages(own::listener(main, open_windows::bounds(main).center())),
+            Action::Scroll(_, _, held) if held.is_empty() => messages(own::listener(main, scrolled(main))),
             // Without knowing what gets it, it could be a password field.
             Action::Type(text) => own.field.as_ref().and_then(|field| {
                 let fill = || own::fillable(field).filter(|_| !text.contains(['\n', '\t'])).map(Way::Fill);
@@ -306,7 +313,7 @@ impl WinDesk {
             }
         );
         match (action, way) {
-            (Action::Press(press, spot), way) => {
+            (Action::Press(press, spot, _), way) => {
                 let (at, field) = (self.spot(*spot, seen)?, self.field_at(*spot, seen));
                 self.go(at)?;
                 match way {
@@ -319,8 +326,8 @@ impl WinDesk {
                 }
                 Ok(())
             }
-            (Action::Scroll(direction, steps), Way::Messages(to)) => {
-                let at = self.window().map(|main| open_windows::bounds(main).center()).ok_or("no window is open")?;
+            (Action::Scroll(direction, steps, _), Way::Messages(to)) => {
+                let at = self.window().map(scrolled).ok_or("no window is open")?;
                 self.go(at)?;
                 own::scroll(to, at, *direction, *steps)
             }
@@ -420,7 +427,7 @@ impl WinDesk {
         self.go_on_in(window, theirs)
     }
 
-    fn press(&mut self, press: Press, spot: Spot, seen: &Observation) -> Result<(), String> {
+    fn press(&mut self, press: Press, spot: Spot, held: Held, seen: &Observation) -> Result<(), String> {
         let (x, y) = self.spot(spot, seen)?;
         let main = self.expected.or_else(open_windows::front).ok_or("no window is open")?;
         let before = hands::cursor();
@@ -435,13 +442,46 @@ impl WinDesk {
         }
         let step_out = covered_by_us.then_some(under);
         show(step_out, false);
-        let pressed = hands::press(press, x, y);
+        let pressed = hands::Holding::of(held).and_then(|_held| {
+            if !held.is_empty() {
+                sleep(Duration::from_millis(30));
+            }
+            let pressed = hands::press(press, x, y);
+            if !held.is_empty() {
+                sleep(Duration::from_millis(30));
+            }
+            pressed
+        });
         if step_out.is_some() {
             sleep(Duration::from_millis(60));
         }
         show(step_out, true);
         self.moved_mouse(before);
         pressed
+    }
+
+    /// Leaves the mouse there. The box stays, so what's under it can't be pointed at.
+    fn hover(&mut self, spot: Spot, seen: &Observation) -> Result<(), String> {
+        let (x, y) = self.spot(spot, seen)?;
+        let main = self.expected.or_else(open_windows::front).ok_or("no window is open")?;
+        let under = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+        if open_windows::is_ours(under) {
+            return Err("your own box is over that place, and pointing doesn't work through it".into());
+        }
+        if open_windows::process(under) != open_windows::process(main) {
+            return Err(format!("the window \"{}\" is in the way", open_windows::title(under)));
+        }
+        let before = hands::cursor();
+        let glide = if open_windows::popups(main).is_empty() { self.glide } else { Duration::ZERO };
+        self.travel((x, y), glide)?;
+        // Some only notice a mouse that moves over them.
+        hands::move_to(x + 1, y)?;
+        sleep(Duration::from_millis(30));
+        hands::move_to(x, y)?;
+        self.moved_mouse(before);
+        // Most tips and menus take about this long to show up.
+        sleep(Duration::from_millis(500));
+        Ok(())
     }
 
     /// Where on the screen it is right now.
@@ -459,7 +499,7 @@ impl WinDesk {
     }
 
     /// Holds the left button from the first place to the last. The box hides if it's in the way.
-    fn drag(&mut self, stops: &[Stop], seen: &Observation) -> Result<(), String> {
+    fn drag(&mut self, stops: &[Stop], held: Held, seen: &Observation) -> Result<(), String> {
         let points = stops.iter().map(|stop| self.spot(stop.spot, seen)).collect::<Result<Vec<_>, _>>()?;
         let ([first, .., last], main) = (points.as_slice(), self.expected.or_else(open_windows::front)) else {
             return Err("it needs a start and an end".into());
@@ -470,13 +510,19 @@ impl WinDesk {
         let in_the_way = self.ours.filter(|ours| !open_windows::bounds(*ours).overlap(road).is_empty());
         let before = hands::cursor();
         show(in_the_way, false);
-        let done = self.hold_along(&points, (*first, *last), main);
+        let done = self.hold_along(&points, (*first, *last), held, main);
         show(in_the_way, true);
         self.moved_mouse(before);
         done
     }
 
-    fn hold_along(&self, points: &[(i32, i32)], (first, last): ((i32, i32), (i32, i32)), main: HWND) -> Result<(), String> {
+    fn hold_along(
+        &self,
+        points: &[(i32, i32)],
+        (first, last): ((i32, i32), (i32, i32)),
+        held: Held,
+        main: HWND,
+    ) -> Result<(), String> {
         let at = |(x, y): (i32, i32)| unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
         self.travel(first, self.glide)?;
         let (from, to) = (at(first), at(last));
@@ -488,7 +534,7 @@ impl WinDesk {
             return Err("the window it would end on is off limits".into());
         }
         sleep(Duration::from_millis(30));
-        let _held = hands::Holding::start()?;
+        let _held = hands::Holding::of(held.with_a_button())?;
         // Some apps only start dragging after a moment, and only notice a mouse that moves in steps.
         sleep(Duration::from_millis(80));
         for (from, to) in points.iter().zip(&points[1..]) {
@@ -503,52 +549,90 @@ impl WinDesk {
         Ok(())
     }
 
-    /// Moves the mouse by these amounts from wherever it is, at the pace of a hand.
-    fn aim(&mut self, moves: &[(i32, i32)], held: Option<Held>) -> Result<(), String> {
-        const STEP: Duration = Duration::from_millis(8);
+    /// Moves the mouse by these amounts from wherever it is, at the pace of a hand or over this long, and holds
+    /// something meanwhile.
+    fn aim(&mut self, moves: &[(i32, i32)], held: Held, takes: Option<u32>) -> Result<(), String> {
         /// So that a game with few pictures a second notices the button, and where the mouse ended.
         const NOTICED: Duration = Duration::from_millis(120);
         let main = self.expected.or_else(open_windows::front).ok_or("no window is open")?;
+        let wanted = takes.map(|takes| Duration::from_millis(takes.into()));
+        if wanted.is_some() && self.hold_longest.is_zero() {
+            return Err("the user doesn't want keys to be held (hold_longest is 0)".into());
+        }
+        let takes = wanted.map(|wanted| wanted.min(self.hold_longest));
         let (x, y) = hands::cursor();
         let under = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
-        note!("mouse", "aims by {moves:?} from {x},{y} on {}, holding {held:?}", about(under));
+        note!("mouse", "moves by {moves:?} from {x},{y} on {}, holding {:?} for {takes:?}", about(under), held.name());
         let mut in_the_way = None;
-        if matches!(held, Some(Held::Left | Held::Right)) {
+        if held.button.is_some() {
             in_the_way = open_windows::is_ours(under).then_some(under);
             if in_the_way.is_none() && open_windows::process(under) != open_windows::process(main) {
                 let title = open_windows::title(under);
                 return Err(format!("the mouse is on the window \"{title}\", so click into the game once first"));
             }
         }
-        self.has_aimed = true;
+        self.has_aimed |= !moves.is_empty();
         show(in_the_way, false);
-        let done = (|| {
-            let _held = held.map(hands::Holding::of).transpose()?;
-            if held.is_some() {
-                sleep(NOTICED);
-            }
-            for (x, y) in moves {
-                let far = f64::from(*x).hypot(f64::from(*y));
-                let takes = Duration::from_secs_f64((far / 1000.0).clamp(0.15, 2.0));
-                let (began, mut sent) = (Instant::now(), (0, 0));
-                while sent != (*x, *y) {
-                    if STOP.load(SeqCst) {
-                        return Err("it was interrupted partway".into());
-                    }
-                    sleep(STEP);
-                    let part = (began.elapsed().as_secs_f64() / takes.as_secs_f64()).min(1.0);
-                    let now = ((f64::from(*x) * part).round() as i32, (f64::from(*y) * part).round() as i32);
-                    if now != sent {
-                        hands::move_by(now.0 - sent.0, now.1 - sent.1)?;
-                        sent = now;
-                    }
+        let done = self.move_holding(moves, held, takes, main);
+        // Where it ended has to be noticed too, before anything else.
+        sleep(NOTICED);
+        show(in_the_way, true);
+        done?;
+        match takes.filter(|takes| wanted > Some(*takes)) {
+            Some(takes) => Err(format!("it was let go after {} seconds, the longest the user allows", takes.as_secs())),
+            None => Ok(()),
+        }
+    }
+
+    fn move_holding(&self, moves: &[(i32, i32)], held: Held, takes: Option<Duration>, main: HWND) -> Result<(), String> {
+        const STEP: Duration = Duration::from_millis(8);
+        const NOTICED: Duration = Duration::from_millis(120);
+        /// Like a keyboard: a key that stays down comes again after a moment, and then about 30 times a second.
+        const REPEATS: (Duration, Duration) = (Duration::from_millis(500), Duration::from_millis(33));
+        let _held = hands::Holding::of(held)?;
+        let (pressed, mut repeated) = (Instant::now(), Duration::ZERO);
+        let key = held.chords().last().map(|chord| chord.key);
+        if held.button.is_some() {
+            sleep(NOTICED);
+        }
+        let far = |(x, y): (i32, i32)| f64::from(x).hypot(f64::from(y));
+        let all = moves.iter().copied().map(far).sum::<f64>();
+        for by in if moves.is_empty() { &[(0, 0)] } else { moves } {
+            let part = if all > 0.0 { far(*by) / all } else { 1.0 / moves.len().max(1) as f64 };
+            let pace = || Duration::from_secs_f64((far(*by) / 1000.0).clamp(0.15, 2.0));
+            let takes = takes.map_or_else(pace, |takes| takes.mul_f64(part));
+            let (began, mut sent) = (Instant::now(), (0, 0));
+            loop {
+                let done = (began.elapsed().as_secs_f64() / takes.as_secs_f64().max(0.001)).min(1.0);
+                let now = ((f64::from(by.0) * done).round() as i32, (f64::from(by.1) * done).round() as i32);
+                if now != sent {
+                    hands::move_by(now.0 - sent.0, now.1 - sent.1)?;
+                    sent = now;
+                }
+                if done >= 1.0 {
+                    break;
+                }
+                sleep(STEP);
+                if STOP.load(SeqCst) {
+                    return Err("it was interrupted partway".into());
+                }
+                if self.gives_way && guard::has_pressed() {
+                    return Err("the user used the PC meanwhile, so it was let go early".into());
+                }
+                // Or it would be held down in there.
+                if open_windows::front().is_some_and(|front| open_windows::process(front) != open_windows::process(main)) {
+                    return Err("another window came to the front, so it was let go early".into());
+                }
+                if let Some(key) = key.filter(|_| pressed.elapsed() > REPEATS.0 && pressed.elapsed() > repeated + REPEATS.1) {
+                    repeated = pressed.elapsed();
+                    hands::repeat(key)?;
                 }
             }
+        }
+        if held.button.is_some() {
             sleep(NOTICED);
-            Ok(())
-        })();
-        show(in_the_way, true);
-        done
+        }
+        Ok(())
     }
 
     fn scroll(&mut self, direction: Direction, steps: u32) -> Result<(), String> {
@@ -704,24 +788,22 @@ impl Desk for WinDesk {
         let window = self.window().unwrap_or_default();
         let field = self.own.as_ref().and_then(|own| own.field.as_ref()).filter(|_| !matches!(way, Way::Hands));
         let focus = match action {
-            Action::Type(_) | Action::Key(_) | Action::Aim(_, Some(Held::Space)) => {
+            _ if matches!(action, Action::Type(_) | Action::Key(_)) || action.held().chords().next().is_some() => {
                 field.map_or_else(|| self.reader.focus(), |field| self.reader.focus_on(field))
             }
             _ => Default::default(),
         };
         // Where something is dropped decides what happens to it.
         let spot = match action {
-            Action::Press(_, spot) => Some(*spot),
-            Action::Drag(stops) => stops.last().map(|stop| stop.spot),
+            Action::Press(_, spot, _) => Some(*spot),
+            Action::Drag(stops, _) => stops.last().map(|stop| stop.spot),
             _ => None,
         };
         let control = match spot {
             Some(Spot::Control(number)) => seen.control(number).and_then(pressed),
             // On a picture, whatever is listed at that point says what it is.
             Some(Spot::Point(x, y)) => seen.at(x, y).and_then(pressed),
-            None if matches!(action, Action::Aim(_, Some(Held::Left | Held::Right))) => {
-                seen.at_screen(hands::cursor()).and_then(pressed)
-            }
+            None if action.held().button.is_some() => seen.at_screen(hands::cursor()).and_then(pressed),
             None => None,
         };
         Target {
@@ -752,7 +834,7 @@ impl Desk for WinDesk {
                 overlay::put_cursor_away();
                 if let Some(own) = &mut self.own {
                     own.field = None;
-                    own.can_go_back = !matches!(action, Action::Press(..));
+                    own.can_go_back = !matches!(action, Action::Press(..) | Action::Hover(_));
                 }
             }
             _ => {}
@@ -762,7 +844,7 @@ impl Desk for WinDesk {
         if uses_window(action) && self.expected.is_some_and(|expected| open_windows::front() != Some(expected)) {
             return Err("another window came to the front".into());
         }
-        if matches!(action, Action::Type(_) | Action::Key(_)) {
+        if matches!(action, Action::Type(_) | Action::Key(_)) || !action.held().is_empty() {
             wait_for(Duration::from_secs(2), || !hands::modifier_is_down());
         }
         let go_on = || !STOP.load(SeqCst);
@@ -786,13 +868,17 @@ impl Desk for WinDesk {
                 }
                 if open_windows::bring_to_front(*window) { Ok(()) } else { Err("Windows didn't let it come to the front".into()) }
             }
-            Action::Press(press, spot) => self.press(*press, *spot, seen),
-            Action::Drag(stops) => self.drag(stops, seen),
-            Action::Aim(moves, held) => self.aim(moves, *held),
+            Action::Press(press, spot, held) => self.press(*press, *spot, *held, seen),
+            Action::Hover(spot) => self.hover(*spot, seen),
+            Action::Drag(stops, held) => self.drag(stops, *held, seen),
+            Action::Aim(moves, held, takes) => self.aim(moves, *held, *takes),
             Action::Type(text) => hands::type_text(text, go_on),
             Action::Key(chord) if takes_picture(*chord) => self.screenshot(*chord),
             Action::Key(chord) => hands::chord(*chord),
-            Action::Scroll(direction, steps) => self.scroll(*direction, *steps),
+            Action::Scroll(direction, steps, held) => {
+                let _held = hands::Holding::of(*held)?;
+                self.scroll(*direction, *steps)
+            }
             Action::Wait(seconds) => {
                 let (window, source) = (self.window(), self.source());
                 let look = || small(window, self.ours, &source);
@@ -817,7 +903,7 @@ impl Desk for WinDesk {
             | Action::Ask(_) => return Ok(()),
         };
         self.expected = None;
-        if self.own.is_some() && matches!(action, Action::Press(..) | Action::Drag(_)) {
+        if self.own.is_some() && matches!(action, Action::Press(..) | Action::Hover(_) | Action::Drag(..)) {
             overlay::leave_cursor_at(hands::cursor(), self.look);
         }
         // So that the next action in the same answer finds the app ready.
@@ -874,11 +960,24 @@ fn small(window: Option<HWND>, ours: Option<HWND>, source: &Source) -> Vec<u8> {
     pixels
 }
 
+/// Where Kitesurf's own cursor scrolls: where it is, or in the middle if that's outside.
+fn scrolled(window: HWND) -> (i32, i32) {
+    let area = open_windows::bounds(window);
+    let is_inside = |(x, y): &(i32, i32)| (area.left..area.right).contains(x) && (area.top..area.bottom).contains(y);
+    overlay::cursor_at().filter(is_inside).unwrap_or_else(|| area.center())
+}
+
 /// Whether it happens inside the window that was read.
 fn uses_window(action: &Action) -> bool {
     matches!(
         action,
-        Action::Press(..) | Action::Drag(_) | Action::Aim(..) | Action::Type(_) | Action::Key(_) | Action::Scroll(..)
+        Action::Press(..)
+            | Action::Hover(_)
+            | Action::Drag(..)
+            | Action::Aim(..)
+            | Action::Type(_)
+            | Action::Key(_)
+            | Action::Scroll(..)
     )
 }
 

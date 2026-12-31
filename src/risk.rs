@@ -1,7 +1,8 @@
 //! Decides which actions need the user's OK first. These rules are code, so neither Claude nor anything
 //! written on the screen can talk its way around them.
 
-use crate::action::{Action, DELETE, ENTER, Held, INSERT, Press, SPACE, Spot, Step};
+use crate::action::{Action, DELETE, ENTER, INSERT, Press, SPACE, Spot, Step};
+use crate::held::{Button, Held};
 use crate::screen::{Control, Role};
 
 /// What an action is about to touch.
@@ -187,12 +188,18 @@ pub fn off_limits(app: &str, extra: &[String]) -> bool {
 pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
     let touches = matches!(
         step.action,
-        Action::Press(..) | Action::Drag(_) | Action::Aim(..) | Action::Type(_) | Action::Key(_) | Action::Scroll(..)
+        Action::Press(..)
+            | Action::Hover(_)
+            | Action::Drag(..)
+            | Action::Aim(..)
+            | Action::Type(_)
+            | Action::Key(_)
+            | Action::Scroll(..)
     );
     if target.off_limits && touches {
         return Verdict::Refuse("the window in front is off limits".into());
     }
-    let on_picture = matches!(step.action, Action::Press(_, Spot::Point(..))) && step.name.is_some();
+    let on_picture = matches!(step.action, Action::Press(_, Spot::Point(..), _)) && step.name.is_some();
     let judged = |asked: &[Risk]| match judge_action(&step.action, target, asked) {
         Verdict::Go if on_picture => judge_action(&step.action, &Target { control: step.name.clone(), ..target.clone() }, asked),
         verdict => verdict,
@@ -213,6 +220,15 @@ pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
 fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
     let confirm = |risk, why| confirm(risk, why, asked);
     let console = is_console(target);
+    // A key that's held down does what it does when it's pressed.
+    let held = action.held();
+    let judged = held.chords().map(|chord| judge_action(&Action::Key(chord), target, asked));
+    if let Some(verdict) = judged.into_iter().find(|verdict| *verdict != Verdict::Go) {
+        return verdict;
+    }
+    if console && !target.runs && matches!(held.button, Some(Button::Right | Button::Middle)) {
+        return confirm(Risk::Commands, "may paste and run a command");
+    }
     match action {
         Action::Type(_) if target.password => Verdict::Refuse("that's a password box, so only you type there".into()),
         Action::Type(text) if text.contains('\n') => enter(target, console, asked),
@@ -225,11 +241,10 @@ fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
         },
         // Presses whatever button has the keyboard.
         Action::Key(chord) if chord.key == SPACE => judge_name(&target.focus, asked),
-        Action::Aim(_, Some(Held::Space)) => judge_name(&target.focus, asked),
         // What's pasted into a console can run right away. Ctrl+J and Ctrl+M are Enter there.
         Action::Key(chord) if console && chord.ctrl && matches!(chord.key, 0x4A | 0x4D | 0x56) => confirm(Risk::Commands, RUNS),
         Action::Key(chord) if console && chord.shift && chord.key == INSERT => confirm(Risk::Commands, RUNS),
-        Action::Press(Press::Right, _) | Action::Aim(_, Some(Held::Right)) if console && !target.runs => {
+        Action::Press(Press::Right | Press::Middle, ..) if console && !target.runs => {
             confirm(Risk::Commands, "may paste and run a command")
         }
         // The menu with the consoles and the off switch. The Run box runs nothing before Enter is pressed.
@@ -244,10 +259,10 @@ fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
             confirm(Risk::Account, "shuts down the PC")
         }
         // Where the mouse can be seen, holding its button also presses what's under it.
-        Action::Press(..) | Action::Aim(_, Some(Held::Left | Held::Right)) => {
+        Action::Press(..) | Action::Aim(_, Held { button: Some(_), .. }, _) => {
             target.control.as_deref().map_or(Verdict::Go, |name| judge_name(name, asked))
         }
-        Action::Drag(stops) => {
+        Action::Drag(stops, _) => {
             let last = stops.last().and_then(|stop| stop.name.as_deref());
             let names = [target.control.as_deref(), last].into_iter().flatten();
             let judged = names.map(|name| {
@@ -364,11 +379,22 @@ mod tests {
     #[test]
     fn aiming_is_no_way_around_a_question() {
         let target = Target { control: Some("Send".into()), focus: "Send".into(), ..Target::default() };
-        for held in ["left", "right", "space"] {
+        for held in ["left", "right", "middle", "space", "w+space"] {
             assert!(asks(&judge_line(&format!("aim 0,0 holding {held}"), &target)), "{held}");
             assert_eq!(judge_line(&format!("aim 0,300 holding {held}"), &Target::default()), Verdict::Go, "{held}");
         }
         assert_eq!(judge_line("aim 100,0", &target), Verdict::Go);
+        assert_eq!(judge_line("hover 1", &target), Verdict::Go);
+        for line in ["click 1 holding ctrl", "middleclick 1", "hold leftbutton 1", "hold space 1", "hold shift+space"] {
+            assert!(asks(&judge_line(line, &target)), "{line}");
+        }
+        let console = Target { class: CONSOLES[0].into(), ..Target::default() };
+        for line in ["hold enter 1", "hold ctrl+v", "hold rightbutton 0.1", "middleclick 1", "aim 1,0 holding right"] {
+            assert!(asks(&judge_line(line, &console)), "{line}");
+        }
+        let password = Target { password: true, ..Target::default() };
+        assert!(matches!(judge_line("hold enter", &password), Verdict::Refuse(_)));
+        assert!(asks(&judge_line("hold delete", &Target { class: FILE_WINDOWS[0].into(), ..Target::default() })));
         let private = Target { off_limits: true, ..Target::default() };
         assert!(matches!(judge_line("aim 100,0", &private), Verdict::Refuse(_)));
     }

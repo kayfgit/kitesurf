@@ -1,6 +1,7 @@
 //! The short language Claude answers in: one action per line, so each can run as soon as its line is
 //! complete, while the rest is still being written.
 
+use crate::held::Held;
 use crate::ink::{self, Change};
 
 /// What to press: a control from the list Claude was given, or a point on the picture it was sent.
@@ -22,16 +23,7 @@ pub enum Press {
     Click,
     Double,
     Right,
-}
-
-/// What's held down while the mouse aims, and let go at the end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Held {
-    Left,
-    Right,
-    Shift,
-    Ctrl,
-    Space,
+    Middle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,15 +42,18 @@ pub enum Action {
     Switch(usize),
     /// Move an open window to a monitor.
     Place(usize, usize),
-    Press(Press, Spot),
-    /// Hold the left button at the first of these, and let go at the last.
-    Drag(Vec<Stop>),
-    /// Move the mouse by each of these, wherever it is, maybe with something held down. In games it turns the view
-    /// or the aim instead of pointing at a place.
-    Aim(Vec<(i32, i32)>, Option<Held>),
+    /// With Ctrl, Shift or Alt held, or nothing.
+    Press(Press, Spot, Held),
+    /// Move the mouse there and leave it, for what only shows up under it.
+    Hover(Spot),
+    /// Hold a button at the first of these, and let go at the last. It's the left one unless another is held.
+    Drag(Vec<Stop>, Held),
+    /// Move the mouse by each of these, wherever it is, with something held down meanwhile, for this many thousandths
+    /// of a second. In games it turns the view or the aim instead of pointing at a place. Nowhere to move only holds.
+    Aim(Vec<(i32, i32)>, Held, Option<u32>),
     Type(String),
     Key(Chord),
-    Scroll(Direction, u32),
+    Scroll(Direction, u32, Held),
     /// Until something new has come up on the screen, at most this many seconds.
     Wait(u32),
     /// On the screen itself, over everything.
@@ -125,6 +120,22 @@ const KEYS: &[(&str, u16)] = &[
     ("minus", 0xBD),
     ("comma", 0xBC),
     ("period", 0xBE),
+    ("numpad0", 0x60),
+    ("numpad1", 0x61),
+    ("numpad2", 0x62),
+    ("numpad3", 0x63),
+    ("numpad4", 0x64),
+    ("numpad5", 0x65),
+    ("numpad6", 0x66),
+    ("numpad7", 0x67),
+    ("numpad8", 0x68),
+    ("numpad9", 0x69),
+    ("mute", 0xAD),
+    ("volumedown", 0xAE),
+    ("volumeup", 0xAF),
+    ("nexttrack", 0xB0),
+    ("previoustrack", 0xB1),
+    ("playpause", 0xB3),
 ];
 
 /// In seconds.
@@ -135,6 +146,16 @@ pub const ENTER: u16 = 0x0D;
 pub const SPACE: u16 = 0x20;
 pub const DELETE: u16 = 0x2E;
 pub const INSERT: u16 = 0x2D;
+
+impl Action {
+    /// What's down while it's done.
+    pub fn held(&self) -> Held {
+        match self {
+            Self::Press(_, _, held) | Self::Drag(_, held) | Self::Aim(_, held, _) | Self::Scroll(_, _, held) => *held,
+            _ => Held::default(),
+        }
+    }
+}
 
 impl Chord {
     pub fn parse(text: &str) -> Option<Self> {
@@ -201,10 +222,15 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
     let (verb, argument) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let argument = argument.trim();
     let mut name = None;
-    let mut press = |press| {
+    let mut place = |argument: &str| {
         let (spot, said) = named_spot(argument)?;
         name = said;
-        Some(Action::Press(press, spot))
+        Some(spot)
+    };
+    let mut press = |press| {
+        let (argument, held) = held(argument)?;
+        held.only_modifies().then_some(())?;
+        Some(Action::Press(press, place(argument)?, held))
     };
     let action = match verb.to_ascii_lowercase().as_str() {
         "open" => {
@@ -220,7 +246,10 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
         "click" => press(Press::Click),
         "doubleclick" => press(Press::Double),
         "rightclick" => press(Press::Right),
-        "drag" => drag(argument).map(Action::Drag),
+        "middleclick" => press(Press::Middle),
+        "hover" => place(argument).map(Action::Hover),
+        "drag" => held(argument).and_then(|(stops, held)| Some(Action::Drag(drag(stops)?, held))),
+        "hold" => hold(argument),
         "aim" => aim(argument),
         "type" => text(argument).map(Action::Type),
         "key" => Chord::parse(argument).map(Action::Key),
@@ -298,25 +327,51 @@ fn drag(argument: &str) -> Option<Vec<Stop>> {
     (2..=MOST).contains(&stops.len()).then_some(stops)
 }
 
-/// `120,0`, or `0,300 0,-20 holding left`.
+/// What's before ` holding ctrl`, and what that is. None if it makes no sense. It may also be part of a name.
+fn held(argument: &str) -> Option<(&str, Held)> {
+    let named = argument.rfind('"').map_or(0, |end| end + 1);
+    let Some(at) = argument[named..].find(" holding ").map(|at| named + at) else { return Some((argument, Held::default())) };
+    match Held::parse(&argument[at + " holding ".len()..], true) {
+        Some(held) => Some((&argument[..at], held)),
+        None if named == 0 && !argument.contains(',') => Some((argument, Held::default())),
+        None => None,
+    }
+}
+
+/// How long something may take, in seconds, as thousandths of one.
+fn seconds(word: &str) -> Option<u32> {
+    let seconds = word.trim_end_matches('s').parse::<f64>().ok().filter(|seconds| *seconds > 0.0)?;
+    Some((seconds.min(600.0) * 1000.0).round() as u32)
+}
+
+/// `120,0`, or `0,300 0,-20 holding leftbutton`, or `90,0 holding shift+w for 2`.
 fn aim(argument: &str) -> Option<Action> {
     const MOST: usize = 50;
     const FARTHEST: i32 = 5000;
-    let argument = argument.to_ascii_lowercase().replace(", ", ",");
-    let (moves, held) = argument.split_once("hold").map_or((&argument[..], None), |(moves, held)| (moves, Some(held)));
-    let held = match held.map(|held| held.trim_start_matches("ing").trim()) {
-        None => None,
-        Some("left") => Some(Held::Left),
-        Some("right") => Some(Held::Right),
-        Some("shift") => Some(Held::Shift),
-        Some("ctrl") => Some(Held::Ctrl),
-        Some("space") => Some(Held::Space),
-        Some(_) => return None,
-    };
+    let mut argument = argument.to_ascii_lowercase().replace(", ", ",") + " ";
+    let mut takes = None;
+    if let Some((before, after)) = argument.split_once(" for ") {
+        let (time, after) = after.split_once(' ')?;
+        takes = Some(seconds(time)?);
+        let after = ["seconds ", "second "].iter().find_map(|unit| after.strip_prefix(unit)).unwrap_or(after);
+        argument = format!("{before} {after}");
+    }
+    let (moves, held) = held(argument.trim_end())?;
     let number = |text: &str| Some(text.parse::<i32>().ok()?.clamp(-FARTHEST, FARTHEST));
     let by = |pair: &str| pair.split_once(',').and_then(|(x, y)| Some((number(x)?, number(y)?)));
     let moves = moves.split_whitespace().map(by).collect::<Option<Vec<_>>>()?;
-    (1..=MOST).contains(&moves.len()).then_some(Action::Aim(moves, held))
+    (1..=MOST).contains(&moves.len()).then_some(Action::Aim(moves, held, takes))
+}
+
+/// `w 2`, `shift+w for 1.5`, or `leftbutton 0.5`. It's a second if nothing is said.
+fn hold(argument: &str) -> Option<Action> {
+    let words = argument.to_ascii_lowercase().replace(" + ", "+");
+    let words = words.trim_end_matches(" seconds").trim_end_matches(" second");
+    // In "hold 1", it's the key.
+    let timed = words.rsplit_once(' ').and_then(|(what, time)| Some((what, seconds(time)?)));
+    let (what, takes) = timed.unwrap_or((words, 1000));
+    let held = Held::parse(what.trim_end().trim_end_matches(" for"), false)?;
+    Some(Action::Aim(Vec::new(), held, Some(takes)))
 }
 
 /// The place at the start of a text, and what comes after it.
@@ -337,6 +392,7 @@ fn spot(argument: &str) -> Option<(Spot, String)> {
 }
 
 fn scroll(argument: &str) -> Option<Action> {
+    let (argument, held) = held(argument)?;
     let mut words = argument.split_whitespace();
     let direction = match words.next()?.to_ascii_lowercase().as_str() {
         "up" => Direction::Up,
@@ -346,7 +402,7 @@ fn scroll(argument: &str) -> Option<Action> {
         _ => return None,
     };
     let amount = words.next().map_or(Some(3), |word| word.parse().ok())?;
-    Some(Action::Scroll(direction, amount.clamp(1, 30)))
+    held.only_modifies().then_some(Action::Scroll(direction, amount.clamp(1, 30), held))
 }
 
 /// Puts text that arrives in pieces back together into lines.
@@ -377,13 +433,13 @@ mod tests {
     fn a_click_can_say_what_it_clicks() {
         let step = |line: &str| parse_line(line).unwrap().unwrap();
         for line in ["click 12 \"Save, as\"", "click [12] \"Save, as\"", "! click 12 Save, as"] {
-            assert_eq!(step(line).action, Action::Press(Press::Click, Spot::Control(12)), "{line}");
+            assert_eq!(step(line).action, Action::Press(Press::Click, Spot::Control(12), Held::default()), "{line}");
             assert_eq!(step(line).name.as_deref(), Some("Save, as"), "{line}");
         }
         assert_eq!(step("click [12]").name, None);
-        assert_eq!(step("click 30, 40").action, Action::Press(Press::Click, Spot::Point(30, 40)));
+        assert_eq!(step("click 30, 40").action, Action::Press(Press::Click, Spot::Point(30, 40), Held::default()));
         for line in ["click 30,40 \"Send, now\"", "click 30, 40 \"Send, now\"", "click 30 , 40 Send, now"] {
-            assert_eq!(step(line).action, Action::Press(Press::Click, Spot::Point(30, 40)), "{line}");
+            assert_eq!(step(line).action, Action::Press(Press::Click, Spot::Point(30, 40), Held::default()), "{line}");
             assert_eq!(step(line).name.as_deref(), Some("Send, now"), "{line}");
         }
     }
@@ -393,29 +449,84 @@ mod tests {
         let stop = |spot, name: &str| Stop { spot, name: (!name.is_empty()).then(|| name.into()) };
         let (a, b) = (Spot::Point(10, 20), Spot::Point(300, 40));
         for line in ["drag 10,20 300,40", "drag 10,20 to 300,40", "drag 10, 20 300, 40"] {
-            assert_eq!(action(line), Action::Drag(vec![stop(a, ""), stop(b, "")]), "{line}");
+            assert_eq!(action(line), Action::Drag(vec![stop(a, ""), stop(b, "")], Held::default()), "{line}");
         }
-        let named = Action::Drag(vec![stop(Spot::Control(12), "Go to B"), stop(Spot::Control(15), "Done")]);
+        let named = Action::Drag(vec![stop(Spot::Control(12), "Go to B"), stop(Spot::Control(15), "Done")], Held::default());
         assert_eq!(action("drag 12 \"Go to B\" to 15 \"Done\""), named);
         assert_eq!(action("drag [12] \"Go to B\" 15 \"Done\""), named);
         assert_eq!(action("drag 10,20 \"Corner\" 5,5 300,40"), {
-            Action::Drag(vec![stop(a, "Corner"), stop(Spot::Point(5, 5), ""), stop(b, "")])
+            Action::Drag(vec![stop(a, "Corner"), stop(Spot::Point(5, 5), ""), stop(b, "")], Held::default())
         });
         for line in ["drag", "drag 10,20", "drag 10,20 there", "drag 12 \"A to 15"] {
             assert!(parse_line(line).unwrap().is_err(), "{line}");
         }
     }
 
+    fn held(text: &str) -> Held {
+        Held::parse(text, true).unwrap()
+    }
+
     #[test]
     fn aiming_goes_by_amounts() {
-        let line = |line| action(line);
-        assert_eq!(line("aim 120,0"), Action::Aim(vec![(120, 0)], None));
-        assert_eq!(line("aim -30, +15"), Action::Aim(vec![(-30, 15)], None));
-        assert_eq!(line("aim 0,300 0,-20 holding left"), Action::Aim(vec![(0, 300), (0, -20)], Some(Held::Left)));
-        assert_eq!(line("aim 5,0 hold Space"), Action::Aim(vec![(5, 0)], Some(Held::Space)));
-        assert_eq!(line("aim 99999,0"), Action::Aim(vec![(5000, 0)], None));
-        for line in ["aim", "aim 120", "aim holding left", "aim 1,2 holding", "aim 1,2 holding enter", "aim 640,300 \"the ball\""]
-        {
+        let nothing = Held::default();
+        assert_eq!(action("aim 120,0"), Action::Aim(vec![(120, 0)], nothing, None));
+        assert_eq!(action("aim -30, +15"), Action::Aim(vec![(-30, 15)], nothing, None));
+        assert_eq!(action("aim 0,300 0,-20 holding left"), Action::Aim(vec![(0, 300), (0, -20)], Held::LEFT, None));
+        assert_eq!(action("aim 5,0 holding Shift+W for 2"), Action::Aim(vec![(5, 0)], held("shift+w"), Some(2000)));
+        assert_eq!(action("aim 5,0 for 0.5 seconds holding w"), Action::Aim(vec![(5, 0)], held("w"), Some(500)));
+        assert_eq!(action("aim 99999,0"), Action::Aim(vec![(5000, 0)], nothing, None));
+        for line in [
+            "aim",
+            "aim 120",
+            "aim holding left",
+            "aim 1,2 holding",
+            "aim 1,2 holding banana",
+            "aim 640,300 \"the ball\"",
+            "aim 1,2 for ever",
+        ] {
+            assert!(parse_line(line).unwrap().is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn keys_and_buttons_can_be_held() {
+        for (line, what, takes) in [
+            ("hold w 2", "w", 2000),
+            ("hold w", "w", 1000),
+            ("hold shift + w for 1.5", "shift+w", 1500),
+            ("hold w+d 2 seconds", "w+d", 2000),
+            ("hold left 3s", "left arrow", 3000),
+            ("hold leftbutton 0.5", "left button", 500),
+            ("hold 1", "1", 1000),
+            ("hold 1 2", "1", 2000),
+        ] {
+            assert_eq!(action(line), Action::Aim(vec![], held(what), Some(takes)), "{line}");
+        }
+        for line in ["hold", "hold banana", "hold win 2", "hold w -1", "hold w,d 2"] {
+            assert!(parse_line(line).unwrap().is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn clicks_drags_and_scrolling_can_hold_something() {
+        let step = step("click 12 \"Report\" holding ctrl");
+        assert_eq!(step.action, Action::Press(Press::Click, Spot::Control(12), held("ctrl")));
+        assert_eq!(step.name.as_deref(), Some("Report"));
+        assert_eq!(action("middleclick 5,6 \"a link\""), Action::Press(Press::Middle, Spot::Point(5, 6), Held::default()));
+        assert_eq!(action("scroll up 3 holding ctrl"), Action::Scroll(Direction::Up, 3, held("ctrl")));
+        let orbit = action("drag 1,2 3,4 holding shift+middlebutton");
+        assert!(matches!(orbit, Action::Drag(stops, now) if stops.len() == 2 && now == held("shift+middle")));
+        assert_eq!(action("hover 7 \"File\""), Action::Hover(Spot::Control(7)));
+        // As part of a name it means nothing.
+        let named = parse_line("click 4 \"Man holding a cat\"").unwrap().unwrap();
+        assert_eq!((named.action.held(), named.name.as_deref()), (Held::default(), Some("Man holding a cat")));
+        for line in [
+            "click 1 \"A\" holding w",
+            "click 1 \"A\" holding banana",
+            "scroll up 3 holding left",
+            "hover",
+            "drag 1,2 3,4 holding",
+        ] {
             assert!(parse_line(line).unwrap().is_err(), "{line}");
         }
     }
@@ -445,12 +556,12 @@ mod tests {
         assert_eq!(action("place w2 on m3"), Action::Place(2, 3));
         assert!(parse_line("place 2 1").unwrap().is_err() && parse_line("place W2").unwrap().is_err());
         assert_eq!(action("switch W2"), Action::Switch(2));
-        assert_eq!(action("click 12"), Action::Press(Press::Click, Spot::Control(12)));
-        assert_eq!(action("doubleclick 3"), Action::Press(Press::Double, Spot::Control(3)));
-        assert_eq!(action("rightclick 640, 360"), Action::Press(Press::Right, Spot::Point(640, 360)));
+        assert_eq!(action("click 12"), Action::Press(Press::Click, Spot::Control(12), Held::default()));
+        assert_eq!(action("doubleclick 3"), Action::Press(Press::Double, Spot::Control(3), Held::default()));
+        assert_eq!(action("rightclick 640, 360"), Action::Press(Press::Right, Spot::Point(640, 360), Held::default()));
         assert_eq!(action("type hello there"), Action::Type("hello there".into()));
-        assert_eq!(action("scroll down"), Action::Scroll(Direction::Down, 3));
-        assert_eq!(action("scroll up 99"), Action::Scroll(Direction::Up, 30));
+        assert_eq!(action("scroll down"), Action::Scroll(Direction::Down, 3, Held::default()));
+        assert_eq!(action("scroll up 99"), Action::Scroll(Direction::Up, 30, Held::default()));
         assert_eq!(action("wait"), Action::Wait(USUAL_WAIT));
         assert_eq!(action("look"), Action::Look);
         for line in ["set box_width 700", "set box-width = 700", "set Box_Width=700"] {
@@ -493,7 +604,14 @@ mod tests {
 
     #[test]
     fn key_combinations_have_readable_names() {
-        for (text, name) in [("ctrl+shift+s", "Ctrl+Shift+S"), ("enter", "Enter"), ("win", "Win"), ("alt+f4", "Alt+F4")] {
+        for (text, name) in [
+            ("ctrl+shift+s", "Ctrl+Shift+S"),
+            ("enter", "Enter"),
+            ("win", "Win"),
+            ("alt+f4", "Alt+F4"),
+            ("numpad6", "Numpad6"),
+            ("volumeup", "Volumeup"),
+        ] {
             assert_eq!(Chord::parse(text).unwrap().name(), name);
         }
     }

@@ -140,7 +140,7 @@ fn main() {
 
         fn target(&mut self, action: &Action, seen: &Observation) -> Target {
             let control = match action {
-                Action::Press(_, Spot::Control(number)) => seen.control(*number).and_then(pressed),
+                Action::Press(_, Spot::Control(number), _) => seen.control(*number).and_then(pressed),
                 _ => None,
             };
             if self.run_box.is_some() {
@@ -165,7 +165,7 @@ fn main() {
                 return Ok(());
             }
             match action {
-                Action::Press(_, Spot::Control(number)) => {
+                Action::Press(_, Spot::Control(number), _) => {
                     let name = seen.control(*number).ok_or("there's no control with that number")?.name.clone();
                     if !self.controls().iter().any(|control| control.1 == name) {
                         return Err("it's not there anymore".into());
