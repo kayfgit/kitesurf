@@ -237,5 +237,10 @@ fn knows_the_last_request_after_it_was_closed() {
     let second = log("and back");
     assert!(second.contains("The user's request: and back"), "{second}");
     assert!(second.contains("\"make it wide\". What you did: Change Kitesurf's box_width from 560 to 700."), "{second}");
-    std::fs::remove_dir_all(folder).unwrap();
+    // The stand-in closes a moment after Kitesurf, and Windows keeps a program's file until then.
+    let gone = (0..100).any(|_| {
+        sleep(Duration::from_millis(50));
+        std::fs::remove_dir_all(&folder).is_ok()
+    });
+    assert!(gone, "the stand-in closes with Kitesurf");
 }
