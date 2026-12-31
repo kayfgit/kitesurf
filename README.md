@@ -70,6 +70,7 @@ The last two are typed into the box. A `/` lists them, and the first letter is e
 | **Find something** | "where do I turn off notifications here? circle it" |
 | **Draw** | "make a little house", "a blue door", "without the windows" |
 | **Drag** | "take a screenshot of the first comment", "move that card to Done" |
+| **Aim in a game** | "get any ball in any hole", in games where the mouse turns the view. Tell it how the game is played, such as "hold left click, drag up and let go to shoot" |
 | **Change Kitesurf** | "make your box white", "rounder corners", "use Opus 5.6", "change your shortcut to Alt+C", "back to normal" |
 
 Drawings lie on top of your windows, and you can change them by hand too, so if the sun is in the wrong place, just drag it to the right one:
@@ -137,7 +138,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `cursor_stays` | `on` | That cursor stays on the screen when Claude is done, until you close the box with your shortcut |
 | `other_monitor` | `off` | With more than one monitor, what Claude opens goes to one you're not using |
 | `mouse_glide` | `200` | How long the mouse takes to cross the screen, in thousandths of a second. `0` makes it jump |
-| `mouse_return` | `on` | Puts the mouse back where you had it |
+| `mouse_return` | `on` | Puts the mouse back where you had it, except after aiming in a game |
 | `pause_mouse`, `pause_keyboard` | `on` | Waits while you use the mouse or the keyboard |
 | `pause_time` | `1000` | How long after your last touch it goes on, in thousandths of a second |
 | `drawing_speed` | `100` | How fast it draws, in percent, from `10` to `1000`. `0` shows everything at once |
@@ -153,6 +154,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `box_border`, `box_border_color` | `1`, `auto` | The line around it |
 | `box_icon`, `box_motion` | `on` | The kite, and whether it fades in and out while Claude works |
 | `box_seconds` | `8` | How long the box stays after it's done. `0` keeps it open |
+| `box_keeps` | `1800` | For how many seconds after closing the box still shows its last message when you open it again. `0` always starts empty |
 | `box_focus` | `on` | Lets you answer a question without clicking the box first |
 | `text_size` | `100` | How large the words are in the box, the settings and the history, in percent, from `80` to `140` |
 | `keep_ready` | `150` | How long Claude Code stays open after a request, in seconds |
@@ -246,7 +248,7 @@ Claude Code starts when the box opens and closes after two and a half minutes wi
 ```
 cargo build --release
 cargo test
-cargo test --test desktop --test drawing --test box -- --ignored --test-threads 1
+cargo test --test desktop --test drawing --test box --test own --test game -- --ignored --test-threads 1
 ```
 
 The last command uses the screen, mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal. `cargo run --release --example talk -- "go on my profile and change my nickname" "Kite"` tries requests that leave something open in a made-up chat app, without using your screen; what comes after a question is the answer to it, and `--close` in between tries what it still knows after closing Kitesurf.

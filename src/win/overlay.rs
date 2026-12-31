@@ -233,7 +233,7 @@ fn run(ready: impl FnOnce(bool)) {
     }
     ready(true);
     let mut show = Show::new(drawing, frame);
-    let mut pointer = Pointer { window: pointer, surface: None, flight: None, is_moving: false };
+    let mut pointer = Pointer { window: pointer, surface: None, flight: None, is_moving: false, recorded: None };
     let mut has_drawn = false;
     let mut message = MSG::default();
     unsafe {
@@ -290,18 +290,26 @@ struct Pointer {
     surface: Option<Surface>,
     flight: Option<Flight>,
     is_moving: bool,
+    /// Whether Windows was told to have it in pictures of the screen. None before the first time.
+    recorded: Option<bool>,
 }
 
 impl Pointer {
     fn start(&mut self, way: Option<(Path, Style, bool)>) {
         let Some((path, style, own)) = way else { return self.hide() };
         let large = monitors::at(path.at(1.0)).percent as f32 / 100.0;
-        self.flight = Some(Flight::new(path, style, own, large, self.flight.as_ref()));
-        self.is_moving = true;
-        RECORDED.store(style.recorded, SeqCst);
-        unsafe {
+        let flight = Flight::new(path, style, own, large, self.flight.as_ref());
+        if self.recorded != Some(style.recorded) {
+            // While it's on the screen, a picture could still get it.
+            self.hide();
             let affinity = if style.recorded { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
-            _ = SetWindowDisplayAffinity(self.window, affinity);
+            // If it doesn't work, the next flight tries again.
+            self.recorded = unsafe { SetWindowDisplayAffinity(self.window, affinity) }.is_ok().then_some(style.recorded);
+            RECORDED.store(style.recorded, SeqCst);
+        }
+        self.flight = Some(flight);
+        self.is_moving = true;
+        unsafe {
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
             _ = SetWindowPos(self.window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
         }

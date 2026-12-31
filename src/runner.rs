@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::action::{Action, ENTER, Lines, Press, Spot, Step, Stop, parse_line};
+use crate::action::{Action, ENTER, Held, Lines, Press, Spot, Step, Stop, parse_line};
 use crate::brain::{Brain, Event};
 use crate::ink::{self, Change};
 use crate::note;
@@ -142,7 +142,7 @@ impl Typing {
                 *self = Self { text: String::new(), in_run_box: opens || (self.in_run_box && !ends) };
             }
             Action::Open(..) | Action::Switch(_) | Action::Place(..) => *self = Self::default(),
-            Action::Press(..) | Action::Drag(_) => self.text.clear(),
+            Action::Press(..) | Action::Drag(_) | Action::Aim(_, Some(_)) => self.text.clear(),
             _ => {}
         }
     }
@@ -613,6 +613,7 @@ fn simplify(action: &Action, seen: &Observation) -> String {
             name.filter(|name| *name != " on the window").map_or("Clicking".into(), |name| format!("Clicking{name}"))
         }
         Action::Drag(_) => format!("Dragging{}", after("Drag").trim_end_matches(" on the window")),
+        Action::Aim(..) => "Aiming".into(),
         Action::Type(_) => "Typing".into(),
         Action::Key(_) => "Using the keyboard".into(),
         Action::Scroll(..) => "Scrolling".into(),
@@ -655,6 +656,17 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
                 (Some(only), _) | (None, Some(only)) => format!("Drag {only}"),
                 _ => "Drag on the window".into(),
             }
+        }
+        Action::Aim(_, None) => "Aim with the mouse".into(),
+        Action::Aim(_, Some(held)) => {
+            let held = match held {
+                Held::Left => "the left button",
+                Held::Right => "the right button",
+                Held::Shift => "Shift",
+                Held::Ctrl => "Ctrl",
+                Held::Space => "Space",
+            };
+            format!("Aim with the mouse, holding {held}")
         }
         Action::Type(text) if text == "\n" => "Press Enter".into(),
         Action::Type(text) => format!("Type \"{}\"", short(text)),

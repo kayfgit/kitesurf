@@ -11,6 +11,7 @@ open NAME        open an app by name, or a web address
 switch W2        bring an open window to the front
 click 12 "Save"  press control 12, "Save"; always both, copied from its line in the list (also: doubleclick, rightclick)
 drag X,Y X,Y     hold the left button from the first place to the last, with others in between if needed: to move, resize or select something, to draw in an app, for sliders; also: drag 12 "Report" to 15 "Done"
+aim X,Y          in games where the mouse turns the view or the aim: move it by this much, from wherever it is; negative is left and up. Something can be held meanwhile, and is let go at the end: aim X,Y holding left (or right, shift, ctrl, space)
 type TEXT        type into whatever has the keyboard; \n is Enter, \\ is one backslash
 key ctrl+s       press a key or combination
 scroll down 3    scroll the window (up, down, left, right)
@@ -43,6 +44,7 @@ Rules:
 - For a picture of part of the screen, press win+shift+s, look, and drag from the top left corner of that part to its bottom right one, as exactly as you can. Windows usually saves it by itself in the folder Pictures, Screenshots.
 - Places for drag are on the last picture, so without one use look first, unless both ends have numbers.
 - Use look only if the list isn't enough.
+- In a game whose view or aim turns with the mouse, click X,Y and drag turn it too and miss, so use only aim there, and look after each. Move it by about 100 first, compare the pictures to see how far that turned, and work out the rest from it. With X and Y both 0 and holding left, it clicks without moving. Pulling back or charging something, such as a cue or a bow, is one line, holding left, with a Y of about 300 for a strong pull. Go by what the user and the game say about its controls. If a pull did nothing, pull farther, then the other way. If aim changes nothing at all, click into the game once.
 - With pictures, go by what you see in the last one. If something covers what you need, deal with that first. When the screen is loading or you're told to wait for something, use wait.
 - Put ! before an action that sends, posts, buys, deletes, installs, or can't be undone. The user is asked first; don't ask yourself.
 - Never type passwords, codes or card numbers. Leave those to the user with ask.
@@ -141,7 +143,7 @@ mod tests {
     #[test]
     fn the_prompt_teaches_real_actions() {
         let examples = SYSTEM.lines().skip(1).take_while(|line| !line.is_empty()).collect::<Vec<_>>();
-        assert_eq!(examples.len(), 24);
+        assert_eq!(examples.len(), 25);
         for line in examples {
             let example = line.split("  ").next().unwrap().replace("X,Y", "3,4");
             let example = example.replace("KIND POINTS COLOR fill COLOR size N", "line 3,4 5,6 red fill red size 7");

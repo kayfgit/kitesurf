@@ -9,7 +9,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::windows_list::{class, whole_screen};
-use crate::action::{Chord, Direction, Press};
+use crate::action::{Chord, Direction, Held, Press};
 
 pub const MARK: usize = 0x4B49_5445;
 
@@ -17,6 +17,7 @@ const SHIFT: u16 = 0x10;
 const CTRL: u16 = 0x11;
 const ALT: u16 = 0x12;
 const WIN: u16 = 0x5B;
+const SPACE: u16 = 0x20;
 const RETURN: u16 = 0x0D;
 const TAB: u16 = 0x09;
 
@@ -63,18 +64,37 @@ pub fn press(press: Press, x: i32, y: i32) -> Result<(), String> {
     if press == Press::Double { send(&click) } else { Ok(()) }
 }
 
-/// Holds the left mouse button for as long as this exists, so that it's let go whatever happens in between.
-pub struct Holding(());
+/// Moves the mouse by this much, like a hand does. Games that turn the view with it only go by that, and may not
+/// notice a mouse that's put somewhere.
+pub fn move_by(x: i32, y: i32) -> Result<(), String> {
+    send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)])
+}
+
+/// Holds a button for as long as this exists, so that it's let go whatever happens in between.
+pub struct Holding(INPUT);
 
 impl Holding {
+    /// The left mouse button.
     pub fn start() -> Result<Self, String> {
-        send(&[mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)]).map(|()| Self(()))
+        Self::of(Held::Left)
+    }
+
+    pub fn of(held: Held) -> Result<Self, String> {
+        let button = |flags| mouse(flags, 0, 0, 0);
+        let (down, up) = match held {
+            Held::Left => (button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)),
+            Held::Right => (button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)),
+            Held::Shift => tap(SHIFT).into(),
+            Held::Ctrl => tap(CTRL).into(),
+            Held::Space => tap(SPACE).into(),
+        };
+        send(&[down]).map(|()| Self(up))
     }
 }
 
 impl Drop for Holding {
     fn drop(&mut self) {
-        _ = send(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)]);
+        _ = send(&[self.0]);
     }
 }
 

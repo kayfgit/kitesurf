@@ -17,7 +17,7 @@ use super::picture::Source;
 use super::reader::{Reader, place};
 use super::windows_list as open_windows;
 use super::{hands, monitors, overlay, picture};
-use crate::action::{Action, Chord, Direction, Press, Spot, Stop};
+use crate::action::{Action, Chord, Direction, Held, Press, Spot, Stop};
 use crate::apps::{find, web_address};
 use crate::ink::Change;
 use crate::note;
@@ -50,6 +50,8 @@ pub struct WinDesk {
     /// How long the mouse takes to cross the screen.
     glide: Duration,
     puts_mouse_back: bool,
+    /// It aimed in a game, where putting the mouse back would turn the view once more.
+    has_aimed: bool,
     /// None if it only uses the user's mouse.
     own: Option<Own>,
     monitors: Monitors,
@@ -118,6 +120,7 @@ impl WinDesk {
             look: settings.cursor(),
             glide: Duration::from_millis(settings.mouse_glide.into()),
             puts_mouse_back: settings.mouse_return,
+            has_aimed: false,
             own: settings.own_mouse.then(|| Own { stays: settings.cursor_stays, ..Own::default() }),
             monitors: Monitors::default(),
             elsewhere: settings.other_monitor,
@@ -500,6 +503,54 @@ impl WinDesk {
         Ok(())
     }
 
+    /// Moves the mouse by these amounts from wherever it is, at the pace of a hand.
+    fn aim(&mut self, moves: &[(i32, i32)], held: Option<Held>) -> Result<(), String> {
+        const STEP: Duration = Duration::from_millis(8);
+        /// So that a game with few pictures a second notices the button, and where the mouse ended.
+        const NOTICED: Duration = Duration::from_millis(120);
+        let main = self.expected.or_else(open_windows::front).ok_or("no window is open")?;
+        let (x, y) = hands::cursor();
+        let under = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+        note!("mouse", "aims by {moves:?} from {x},{y} on {}, holding {held:?}", about(under));
+        let mut in_the_way = None;
+        if matches!(held, Some(Held::Left | Held::Right)) {
+            in_the_way = open_windows::is_ours(under).then_some(under);
+            if in_the_way.is_none() && open_windows::process(under) != open_windows::process(main) {
+                let title = open_windows::title(under);
+                return Err(format!("the mouse is on the window \"{title}\", so click into the game once first"));
+            }
+        }
+        self.has_aimed = true;
+        show(in_the_way, false);
+        let done = (|| {
+            let _held = held.map(hands::Holding::of).transpose()?;
+            if held.is_some() {
+                sleep(NOTICED);
+            }
+            for (x, y) in moves {
+                let far = f64::from(*x).hypot(f64::from(*y));
+                let takes = Duration::from_secs_f64((far / 1000.0).clamp(0.15, 2.0));
+                let (began, mut sent) = (Instant::now(), (0, 0));
+                while sent != (*x, *y) {
+                    if STOP.load(SeqCst) {
+                        return Err("it was interrupted partway".into());
+                    }
+                    sleep(STEP);
+                    let part = (began.elapsed().as_secs_f64() / takes.as_secs_f64()).min(1.0);
+                    let now = ((f64::from(*x) * part).round() as i32, (f64::from(*y) * part).round() as i32);
+                    if now != sent {
+                        hands::move_by(now.0 - sent.0, now.1 - sent.1)?;
+                        sent = now;
+                    }
+                }
+            }
+            sleep(NOTICED);
+            Ok(())
+        })();
+        show(in_the_way, true);
+        done
+    }
+
     fn scroll(&mut self, direction: Direction, steps: u32) -> Result<(), String> {
         let window = open_windows::front().ok_or("no window is open")?;
         let (area, before) = (open_windows::bounds(window), hands::cursor());
@@ -567,6 +618,7 @@ impl Drop for WinDesk {
     fn drop(&mut self) {
         if let Some((first, left)) = self.mouse
             && self.puts_mouse_back
+            && !self.has_aimed
             && hands::cursor() == left
         {
             _ = self.travel(first, Duration::ZERO);
@@ -652,7 +704,9 @@ impl Desk for WinDesk {
         let window = self.window().unwrap_or_default();
         let field = self.own.as_ref().and_then(|own| own.field.as_ref()).filter(|_| !matches!(way, Way::Hands));
         let focus = match action {
-            Action::Type(_) | Action::Key(_) => field.map_or_else(|| self.reader.focus(), |field| self.reader.focus_on(field)),
+            Action::Type(_) | Action::Key(_) | Action::Aim(_, Some(Held::Space)) => {
+                field.map_or_else(|| self.reader.focus(), |field| self.reader.focus_on(field))
+            }
             _ => Default::default(),
         };
         // Where something is dropped decides what happens to it.
@@ -665,6 +719,9 @@ impl Desk for WinDesk {
             Some(Spot::Control(number)) => seen.control(number).and_then(pressed),
             // On a picture, whatever is listed at that point says what it is.
             Some(Spot::Point(x, y)) => seen.at(x, y).and_then(pressed),
+            None if matches!(action, Action::Aim(_, Some(Held::Left | Held::Right))) => {
+                seen.at_screen(hands::cursor()).and_then(pressed)
+            }
             None => None,
         };
         Target {
@@ -731,6 +788,7 @@ impl Desk for WinDesk {
             }
             Action::Press(press, spot) => self.press(*press, *spot, seen),
             Action::Drag(stops) => self.drag(stops, seen),
+            Action::Aim(moves, held) => self.aim(moves, *held),
             Action::Type(text) => hands::type_text(text, go_on),
             Action::Key(chord) if takes_picture(*chord) => self.screenshot(*chord),
             Action::Key(chord) => hands::chord(*chord),
@@ -818,7 +876,10 @@ fn small(window: Option<HWND>, ours: Option<HWND>, source: &Source) -> Vec<u8> {
 
 /// Whether it happens inside the window that was read.
 fn uses_window(action: &Action) -> bool {
-    matches!(action, Action::Press(..) | Action::Drag(_) | Action::Type(_) | Action::Key(_) | Action::Scroll(..))
+    matches!(
+        action,
+        Action::Press(..) | Action::Drag(_) | Action::Aim(..) | Action::Type(_) | Action::Key(_) | Action::Scroll(..)
+    )
 }
 
 /// PrintScreen in any form, or Win+Shift+S.
