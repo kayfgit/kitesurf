@@ -45,7 +45,7 @@
 2. Download **KitesurfSetup** from the [newest release](https://github.com/kayfgit/kitesurf/releases/latest) and run it. It installs for your account only, so it doesn't ask for administrator rights. Windows may say "Windows protected your PC", because the installer isn't signed: click **More info**, then **Run anyway**.
 3. Press **Alt+W** and type.
 
-To update, run the newer installer; your settings stay. To remove Kitesurf with its settings and logs, use **Settings › Apps** in Windows.
+To update, run the newer installer; your settings stay. To remove Kitesurf with its settings, memory and logs, use **Settings › Apps** in Windows.
 
 It's made for Windows 11. Windows 10 should work, but isn't tested.
 
@@ -61,7 +61,7 @@ It's made for Windows 11. Windows 10 should work, but isn't tested.
 | | For example |
 | --- | --- |
 | **Do something** | "find Ana on Discord and send her a hello" |
-| **Go on from there** | "now put it back to how it was" |
+| **Go on from there** | "now put it back to how it was", also after a break or after closing Kitesurf. "Forget what I asked you" clears that |
 | **Be vague** | "change my nickname". If it isn't clear which app or what name, it asks, and you type the answer into the box |
 | **Find something** | "where do I turn off notifications here? circle it" |
 | **Draw** | "make a little house", "a blue door", "without the windows" |
@@ -125,6 +125,8 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `box_seconds` | `8` | How long the box stays after it's done. `0` keeps it open |
 | `box_focus` | `on` | Lets you answer a question without clicking the box first |
 | `keep_ready` | `150` | How long Claude Code stays open after a request, in seconds |
+| `memory` | `on` | Remembers your last requests after a break or after closing Kitesurf; see [Memory](#memory) |
+| `memory_requests`, `memory_hours` | `5`, `24` | How many of them, and for how long |
 | `logs`, `logs_pictures` | `on` | Writes down what happens during a request, with the pictures Claude got; see [Logs](#logs) |
 | `logs_size` | `100` | The oldest logs are deleted when all of them need more than this, in MB |
 
@@ -146,6 +148,14 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. A picture shows everything you can see in that window. Your drawings are left out of the pictures, and sent as a short list of what's in them.
 
 Nothing is sent while no request is running.
+
+### Memory
+
+Kitesurf remembers your last 5 requests for a day: what you asked for, how it ended, and what was there before a change, such as your old nickname. That's how "put it back" still works after a break or after closing Kitesurf. A Claude that has just started gets this as a short text with your next request.
+
+It's in `%APPDATA%\Kitesurf\memory.json`, on your PC. Say "forget what I asked you" to clear it. On the Memory page of the settings you can change how many requests it holds and for how long, or turn it off, which deletes the file. The logs below are separate, so clearing one leaves the other.
+
+A request that seems to hold a password, a code, a key or a card number isn't written into it. That goes by a few words in English, Portuguese, Spanish and German and by what keys and card numbers look like, so it can miss one.
 
 ### Logs
 
@@ -177,6 +187,7 @@ flowchart LR
 5. `src/ink.rs` keeps the drawing as named parts, such as `house.door`. To change it, Claude only writes something like `scale house 1.25`, and your PC works out the rest, so nothing else about the drawing changes. If a solid part Claude just drew touches nothing else of its drawing, such as a door below its house, Kitesurf asks Claude about it once before calling it done. `src/win/paint.rs` paints it with what comes with Windows, and `src/win/overlay.rs` shows it in a see-through window only as large as the drawing.
 6. `src/trail.rs` moves the mouse and paints the streak behind it, each part once when the mouse gets there, and Windows does the fading. Crossing the whole screen takes about 50 ms of processor time.
 7. `src/runner.rs` repeats that until Claude says it's done.
+8. `src/memory.rs` writes down how it ended, for the next Claude that starts.
 
 `src/settings.rs` describes every setting once, for the file and for the window (`src/settings_window.rs`).
 
@@ -192,7 +203,7 @@ cargo test
 cargo test --test desktop --test drawing --test box -- --ignored --test-threads 1
 ```
 
-The last command uses the screen, mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal. `cargo run --release --example talk -- "go on my profile and change my nickname" "Kite"` tries requests that leave something open in a made-up chat app, without using your screen; what comes after a question is the answer to it.
+The last command uses the screen, mouse and keyboard for a few seconds. `cargo run --example do -- <request>` runs one request from a terminal. `cargo run --release --example talk -- "go on my profile and change my nickname" "Kite"` tries requests that leave something open in a made-up chat app, without using your screen; what comes after a question is the answer to it, and `--close` in between tries what it still knows after closing Kitesurf.
 
 `package.cmd` builds the installer into `dist`, and needs [Inno Setup](https://jrsoftware.org/isdl.php) 6.7 or later. On every pull request, GitHub builds it too and then installs, updates and uninstalls Kitesurf with it. For a release, change the version in `Cargo.toml`, write its section in `CHANGELOG.md`, and push a tag such as `v0.1.0`. When everything passes, GitHub publishes the installer with that section as its text.
 
