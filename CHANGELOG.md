@@ -6,6 +6,7 @@
 
 - Claude still knows your last requests after a break, and after you close Kitesurf, so "put it back to how it was" keeps working.
 - You decide how many and for how long, can turn it off, or just say "forget what I asked you".
+- Missed what it said? Type `/history` to read everything you asked for and what came of it.
 
 ### Features
 
@@ -15,6 +16,8 @@
 - A question from Claude can still be answered after closing Kitesurf
 - Requests that seem to hold a password, a code, a key or a card number aren't written into it
 - Uninstalling deletes it too
+- `/history` in the box shows your past requests, newest first, with what Kitesurf said and did. It's also in the menu of the icon by the clock. It's read from the logs only when you open it, so it takes nothing while Kitesurf waits
+- `/settings` in the box opens the settings. A `/` lists both, and the first letter is enough
 - The menu of the icon by the clock is black, with round corners, like the rest of Kitesurf
 
 ## 0.1.0 (2026-12-30)
