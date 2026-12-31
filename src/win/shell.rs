@@ -4,7 +4,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
@@ -13,8 +13,9 @@ use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{PCWSTR, w};
 
+use super::menu::{self, Entry};
 use super::startup;
 use crate::action::Chord;
 use crate::settings;
@@ -165,40 +166,34 @@ fn exit(window: HWND) {
     unsafe { PostQuitMessage(0) };
 }
 
-fn menu(window: HWND, shell: &Shell) {
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        let checked = if startup::is_on() { MF_CHECKED } else { MF_UNCHECKED };
-        _ = AppendMenuW(menu, MF_STRING, OPEN, &HSTRING::from(format!("Open\t{}", shell.shortcut_name())));
-        _ = AppendMenuW(menu, MF_STRING | checked, STARTUP, w!("Start with Windows"));
-        _ = AppendMenuW(menu, MF_STRING, SETTINGS, w!("Settings"));
-        if settings::logs().is_some_and(|logs| logs.is_dir()) {
-            _ = AppendMenuW(menu, MF_STRING, LOGS, w!("Open the logs"));
-        }
-        _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        _ = AppendMenuW(menu, MF_STRING, EXIT, w!("Exit"));
-        let mut at = POINT::default();
-        _ = GetCursorPos(&mut at);
-        // Without this, clicking elsewhere wouldn't close the menu.
-        _ = SetForegroundWindow(window);
-        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, at.x, at.y, None, window, None);
-        _ = DestroyMenu(menu);
-        match chosen.0 as usize {
-            OPEN => (shell.actions.open)(),
-            STARTUP => startup::set(!startup::is_on()),
-            SETTINGS => (shell.actions.settings)(),
-            LOGS => {
-                if let Some(logs) = settings::logs() {
-                    _ = std::process::Command::new("explorer.exe").arg(logs).spawn();
-                }
+fn open_menu(window: HWND, shell: &Shell) {
+    let mut entries = vec![
+        Entry::new(OPEN, format!("Open\t{}", shell.shortcut_name())),
+        Entry { checked: startup::is_on(), ..Entry::new(STARTUP, "Start with Windows") },
+        Entry::new(SETTINGS, "Settings"),
+    ];
+    if settings::logs().is_some_and(|logs| logs.is_dir()) {
+        entries.push(Entry::new(LOGS, "Open the logs"));
+    }
+    entries.extend([Entry::line(), Entry::new(EXIT, "Exit")]);
+    match menu::pick(window, &entries) {
+        OPEN => (shell.actions.open)(),
+        STARTUP => startup::set(!startup::is_on()),
+        SETTINGS => (shell.actions.settings)(),
+        LOGS => {
+            if let Some(logs) = settings::logs() {
+                _ = std::process::Command::new("explorer.exe").arg(logs).spawn();
             }
-            EXIT => exit(window),
-            _ => {}
         }
+        EXIT => exit(window),
+        _ => {}
     }
 }
 
 unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if let Some(answer) = menu::on_message(message, wparam, lparam) {
+        return answer;
+    }
     if let Some(shell) = SHELL.get() {
         match message {
             WM_HOTKEY => (shell.actions.toggle)(),
@@ -214,7 +209,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
                 return LRESULT(done.into());
             }
             WM_TRAY if lparam.0 as u32 == WM_LBUTTONUP => (shell.actions.open)(),
-            WM_TRAY if lparam.0 as u32 == WM_RBUTTONUP => menu(window, shell),
+            WM_TRAY if lparam.0 as u32 == WM_RBUTTONUP => open_menu(window, shell),
             _ if message == shell.taskbar_created => tray(window, NIM_ADD),
             _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
         }

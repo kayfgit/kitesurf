@@ -15,6 +15,7 @@
 - A question from Claude can still be answered after closing Kitesurf
 - Requests that seem to hold a password, a code, a key or a card number aren't written into it
 - Uninstalling deletes it too
+- The menu of the icon by the clock is black, with round corners, like the rest of Kitesurf
 
 ## 0.1.0 (2026-12-30)
 
