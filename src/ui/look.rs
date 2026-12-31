@@ -39,6 +39,7 @@ pub fn dress(view: &KitesurfBox, settings: &Settings) {
     let look = Look::new(ink::color(&settings.box_color).unwrap_or([0.0, 0.0, 0.0, 1.0]), ink::color(&settings.box_text));
     let theme = view.global::<Theme>();
     theme.set_unit(larger);
+    theme.set_larger_text(settings.text_size as f32 / 100.0);
     theme.set_back(look.back);
     theme.set_text(look.text);
     theme.set_accent(look.accent);
@@ -47,7 +48,7 @@ pub fn dress(view: &KitesurfBox, settings: &Settings) {
     theme.set_raised(look.between(0.06));
     theme.set_raised_hover(look.between(0.12));
     theme.set_line(look.between(0.17));
-    theme.set_dim(look.between(0.57));
+    theme.set_dim(look.between(0.65));
     theme.set_amber(look.amber);
     theme.set_red(look.red);
     view.set_card(look.back.with_alpha(settings.box_opacity as f32 / 100.0));

@@ -327,6 +327,10 @@ pub fn put_in_the_middle(window: &slint::Window, (width, height): (f32, f32)) {
     let (area, scale) = monitor(None);
     let (left, top) = corner(Place::Middle, area, ((width * scale) as i32, (height * scale) as i32), 0);
     window.set_position(PhysicalPosition::new(left, top));
+    let (room, most) = ((area.right - area.left) as f32 / scale, (area.bottom - area.top) as f32 / scale - 40.0);
+    if width > room || height > most {
+        window.set_size(slint::LogicalSize::new(width.min(room), height.min(most)));
+    }
 }
 
 /// The room on the monitor at this point, or on the one the mouse is on, and how much larger than usual things
@@ -682,6 +686,19 @@ mod tests {
         let (small, big) = (bright(&normal), bright(&large));
         assert!((big.0 / small.0 - 2.0).abs() < 0.1 && (big.1 / small.1 - 2.0).abs() < 0.1, "{small:?} {big:?}");
         assert_eq!((wide.width * 560, wide.height), (normal.width * 900, normal.height), "wider, but no larger");
+    }
+
+    #[test]
+    fn larger_text_leaves_the_width_alone() {
+        let screen = NoScreen::start();
+        let view = asking();
+        let [small, normal, large] = [80, 100, 140].map(|text_size| {
+            let picture = picture(&screen, &view, &Settings { text_size, ..Settings::default() });
+            save(&picture, &format!("box-text-{text_size}"));
+            (picture.width, picture.height)
+        });
+        assert!(small.0 == normal.0 && normal.0 == large.0, "{small:?} {normal:?} {large:?}");
+        assert!(small.1 < normal.1 && normal.1 < large.1, "{small:?} {normal:?} {large:?}");
     }
 
     /// Every kind of box there is, also for looking at them.

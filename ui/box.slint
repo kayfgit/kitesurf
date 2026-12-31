@@ -15,7 +15,7 @@ component Action inherits Rectangle {
     in property <string> shortcut;
     in property <bool> main;
     callback clicked;
-    height: 32 * Theme.unit;
+    height: 35 * Theme.letter;
     border-radius: self.height / 2;
     border-width: main ? 0px : 1px;
     border-color: Theme.line;
@@ -27,8 +27,8 @@ component Action inherits Rectangle {
         padding-left: 14 * Theme.unit;
         padding-right: 14 * Theme.unit;
         spacing: 8 * Theme.unit;
-        Text { text: root.text; color: root.main ? Theme.on-accent : Theme.text; font-size: 13 * Theme.unit; font-weight: 600; vertical-alignment: center; accessible-role: none; }
-        Text { text: root.shortcut; color: root.main ? Theme.on-accent : Theme.dim; opacity: root.main ? 0.6 : 1; font-size: 12 * Theme.unit; vertical-alignment: center; accessible-role: none; }
+        Text { text: root.text; color: root.main ? Theme.on-accent : Theme.text; font-size: 15 * Theme.letter; font-weight: 600; vertical-alignment: center; accessible-role: none; }
+        Text { text: root.shortcut; color: root.main ? Theme.on-accent : Theme.dim; opacity: root.main ? 0.6 : 1; font-size: 14 * Theme.letter; vertical-alignment: center; accessible-role: none; }
     }
     touch := TouchArea { clicked => { root.clicked(); } }
 }
@@ -39,8 +39,8 @@ component Round inherits Rectangle {
     in property <bool> quiet;
     out property <bool> hovered: touch.has-hover;
     callback clicked;
-    width: 28 * Theme.unit;
-    height: 28 * Theme.unit;
+    width: 30 * Theme.letter;
+    height: 30 * Theme.letter;
     border-radius: self.height / 2;
     border-width: quiet ? 0px : 1px;
     border-color: Theme.line;
@@ -58,11 +58,11 @@ component Detail inherits Rectangle {
     in property <string> whole;
     in-out property <bool> open;
     // More than fits at once is scrolled.
-    property <length> most: 260 * Theme.unit;
+    property <length> most: 280 * Theme.letter;
     property <bool> is-cut: start != whole || one-line.preferred-width > root.width - 2 * gap;
     property <length> gap: 10 * Theme.unit;
     property <bool> scrolls: all.preferred-height > most;
-    height: open ? min(all.preferred-height, most) + 2 * gap + (scrolls ? 22 * Theme.unit : 0px) : 34 * Theme.unit;
+    height: open ? min(all.preferred-height, most) + 2 * gap + (scrolls ? 24 * Theme.letter : 0px) : 37 * Theme.letter;
     border-radius: 8 * Theme.unit;
     border-width: 1px;
     border-color: Theme.line;
@@ -83,7 +83,7 @@ component Detail inherits Rectangle {
         text: root.start;
         color: Theme.text;
         font-family: "Consolas";
-        font-size: 13 * Theme.unit;
+        font-size: 15 * Theme.letter;
         accessible-role: none;
     }
     more := Text {
@@ -93,7 +93,7 @@ component Detail inherits Rectangle {
         vertical-alignment: center;
         text: "Show all";
         color: Theme.dim;
-        font-size: 12 * Theme.unit;
+        font-size: 14 * Theme.letter;
         accessible-role: none;
     }
     if root.open && root.scrolls: Text {
@@ -101,7 +101,7 @@ component Detail inherits Rectangle {
         y: parent.height - self.preferred-height - 7 * Theme.unit;
         text: "Scroll to see the rest";
         color: Theme.dim;
-        font-size: 12 * Theme.unit;
+        font-size: 14 * Theme.letter;
         accessible-role: none;
     }
     Flickable {
@@ -118,7 +118,7 @@ component Detail inherits Rectangle {
             text: root.whole;
             color: Theme.text;
             font-family: "Consolas";
-            font-size: 13 * Theme.unit;
+            font-size: 15 * Theme.letter;
             accessible-role: none;
         }
         TouchArea { width: parent.width; height: max(all.preferred-height, root.most); clicked => { root.toggle(); } }
@@ -185,14 +185,14 @@ export component KitesurfBox inherits Window {
     // The corners are see-through, so the card is what's visible.
     background: transparent;
     default-font-family: Theme.font;
-    default-font-size: 15 * Theme.unit;
+    default-font-size: 17 * Theme.letter;
     width: box-width;
     height: content-height;
     forward-focus: input;
 
     property <bool> can-type: mode != Mode.working && mode != Mode.asking;
     // Everything in the first line is this tall, so that it lines up with the icon.
-    property <length> line-height: 28 * Theme.unit;
+    property <length> line-height: 30 * Theme.letter;
 
     Rectangle {
         background: root.card;
@@ -250,7 +250,7 @@ export component KitesurfBox inherits Window {
                             accessible-role: text;
                             accessible-label: self.text;
                         }
-                        if root.mode == Mode.asking && root.reason != "": Text { text: root.reason; color: Theme.dim; font-size: 13 * Theme.unit; wrap: word-wrap; }
+                        if root.mode == Mode.asking && root.reason != "": Text { text: root.reason; color: Theme.dim; font-size: 15 * Theme.letter; wrap: word-wrap; }
                     }
                     if root.mode == Mode.working: VerticalLayout {
                         alignment: start;
@@ -290,7 +290,7 @@ export component KitesurfBox inherits Window {
                             color: Theme.text;
                             selection-background-color: Theme.accent;
                             selection-foreground-color: Theme.on-accent;
-                            font-size: 16 * Theme.unit;
+                            font-size: 18 * Theme.letter;
                             enabled: root.can-type;
                             accessible-role: text-input;
                             accessible-label: "What should Claude do?";
@@ -309,7 +309,7 @@ export component KitesurfBox inherits Window {
                             text: root.mode == Mode.ready ? "What should Claude do?" : root.has-question ? "Your answer" : "Ask for something else";
                             overflow: elide;
                             color: Theme.dim;
-                            font-size: 16 * Theme.unit;
+                            font-size: 18 * Theme.letter;
                             accessible-role: none;
                         }
                         // With nothing in it to select, the box can be dragged by it too.
@@ -325,14 +325,14 @@ export component KitesurfBox inherits Window {
                             label: "Settings";
                             quiet: true;
                             clicked => { root.open-settings(); }
-                            Image { width: 18 * Theme.unit; height: 18 * Theme.unit; source: @image-url("sliders.svg"); colorize: settings.hovered ? Theme.text : Theme.dim; accessible-role: none; }
+                            Image { width: 19 * Theme.letter; height: 19 * Theme.letter; source: @image-url("sliders.svg"); colorize: settings.hovered ? Theme.text : Theme.dim; accessible-role: none; }
                         }
                     }
                 }
                 if root.can-type && root.hints.length > 0: VerticalLayout {
                     padding-top: 6 * Theme.unit;
                     for hint in root.hints: Rectangle {
-                        height: 30 * Theme.unit;
+                        height: 33 * Theme.letter;
                         accessible-role: button;
                         accessible-label: hint.name + ": " + hint.about;
                         accessible-action-default => { root.submit(hint.name); }
@@ -344,8 +344,8 @@ export component KitesurfBox inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 12 * Theme.unit;
-                            Text { width: 74 * Theme.unit; text: hint.name; color: Theme.text; font-size: 14 * Theme.unit; vertical-alignment: center; accessible-role: none; }
-                            Text { horizontal-stretch: 1; text: hint.about; color: Theme.dim; font-size: 13 * Theme.unit; vertical-alignment: center; overflow: elide; accessible-role: none; }
+                            Text { width: 84 * Theme.letter; text: hint.name; color: Theme.text; font-size: 16 * Theme.letter; vertical-alignment: center; accessible-role: none; }
+                            Text { horizontal-stretch: 1; text: hint.about; color: Theme.dim; font-size: 15 * Theme.letter; vertical-alignment: center; overflow: elide; accessible-role: none; }
                         }
                         over := TouchArea { mouse-cursor: pointer; clicked => { root.submit(hint.name); } }
                     }

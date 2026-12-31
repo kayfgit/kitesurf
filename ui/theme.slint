@@ -3,6 +3,9 @@
 export global Theme {
     // One pixel at the normal size; the box_size setting changes it.
     in property <length> unit: 1px;
+    // The text_size setting. Whatever has to fit the text is measured in letters.
+    in property <float> larger-text: 1;
+    out property <length> letter: unit * larger-text;
     out property <string> font: "Segoe UI Variable Text";
     in property <color> back: #000000;
     in property <color> raised: #0e0e0e;
@@ -11,8 +14,8 @@ export global Theme {
     out property <color> edge: #4a4a4a;
     out property <color> chosen: #1c1c1c;
     in property <color> text: #f5f5f5;
-    in property <color> dim: #8a8a8a;
-    out property <color> faint: #5c5c5c;
+    in property <color> dim: #a0a0a0;
+    out property <color> faint: #7a7a7a;
     in property <color> accent: #ffffff;
     in property <color> accent-hover: #d6d6d6;
     in property <color> on-accent: #000000;

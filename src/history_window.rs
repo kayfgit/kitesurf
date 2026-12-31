@@ -13,7 +13,7 @@ use kitesurf::runner::Outcome;
 use kitesurf::settings::{self, Settings};
 use kitesurf::win::clock;
 
-use crate::ui::{self, HistoryWindow, Line, Past, Tone};
+use crate::ui::{self, HistoryWindow, Line, Past, Theme, Tone};
 use crate::{settings_window, worker};
 
 /// How many are read at once.
@@ -53,6 +53,7 @@ pub fn open() {
 
 fn create() -> Result<(), slint::PlatformError> {
     let view = HistoryWindow::new()?;
+    view.global::<Theme>().set_larger_text(Settings::load().text_size as f32 / 100.0);
     let all = Rc::new(VecModel::default());
     view.set_all(all.clone().into());
     view.on_unfold(|row| with(|open| unfold(&open.all, row as usize)));
