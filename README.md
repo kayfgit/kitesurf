@@ -122,6 +122,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `mouse_trail_color`, `mouse_trail_size`, `mouse_trail_fade` | `white`, `16`, `600` | How it looks, and how long it takes to disappear in thousandths of a second |
 | `mouse_trail_recorded` | `off` | Whether screenshots and recordings show it |
 | `own_mouse` | `off` | Works with a cursor of its own where that's possible; see [Its own cursor](#its-own-cursor) |
+| `other_monitor` | `off` | With more than one monitor, what Claude opens goes to one you're not using |
 | `mouse_glide` | `200` | How long the mouse takes to cross the screen, in thousandths of a second. `0` makes it jump |
 | `mouse_return` | `on` | Puts the mouse back where you had it |
 | `pause_mouse`, `pause_keyboard` | `on` | Waits while you use the mouse or the keyboard |
@@ -188,6 +189,8 @@ This is an experiment, and off until you turn it on in the settings, on the Mous
 | **Still interrupts you** | Games, drawing apps, all dragging, shortcuts such as Ctrl+S, opening apps, and reading a browser window that's completely covered, so leave a part of it visible. Kitesurf waits until you pause, brings its window to the front, and gives yours back when it's done |
 
 Escape still stops Kitesurf, whichever window you're in. If you click or type in the window Kitesurf is working in, it waits for you.
+
+It's at its best with a second monitor, where nothing covers anything: ask for "open the calculator on the other monitor" or "move this to the other monitor", or let everything Claude opens go there with `other_monitor`. There's still only one keyboard, so opening an app takes it for a moment, once you pause. You get it back right after.
 
 ## How it works
 
