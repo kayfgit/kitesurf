@@ -165,8 +165,19 @@ pub fn press_key(window: HWND, key: u16) -> Result<(), String> {
     let down = 1 | scan << 16 | extended;
     // The app itself turns this into a letter, if it is one.
     post(window, WM_KEYDOWN, key.into(), down)?;
-    sleep(Duration::from_millis(10));
+    // That letter goes to the end of what's waiting there, so nothing may be sent until the app has made it.
+    taken(window);
     post(window, WM_KEYUP, key.into(), down | 3 << 30)
+}
+
+/// Waits until the app has most likely handled what it was sent. It only answers between two messages, so while it's
+/// busy with one, this takes longer.
+fn taken(window: HWND) {
+    const PATIENCE: u32 = 1000;
+    for _ in 0..3 {
+        sleep(Duration::from_millis(6));
+        unsafe { _ = SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, PATIENCE, None) };
+    }
 }
 
 /// What a control offers to screen readers, which works even where nobody can see it.

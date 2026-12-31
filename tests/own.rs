@@ -188,8 +188,8 @@ fn works_in_a_browser_behind() {
     std::fs::create_dir_all(&folder).unwrap();
     let page = folder.join("page.html");
     let html = "<!doctype html><title>Page</title><body style='background:#fff'><button id=b>Press me</button><button id=n>count 0</button>
-        <form onsubmit='s++;show();return false'><input id=t aria-label=Name></form><script>let c=0,s=0;const at=i=>document.getElementById(i);
-        function show(){at('n').textContent='count '+c;document.title=`Page ${c} ${s} ${at('t').value}`}at('b').onclick=()=>{c++;show()};at('t').oninput=show</script>";
+        <form onsubmit='s.push(at(\"t\").value);at(\"t\").value=\"\";show();return false'><input id=t aria-label=Name></form><select id=d aria-label=Day><option>None<option>Friday<option>Saturday<option>Sunday</select><script>let c=0,s=[];const at=i=>document.getElementById(i);
+        function show(){at('n').textContent='count '+c;document.title=`Page ${c} ${s} ${at('d').value}`}at('b').onclick=()=>{c++;show()};at('d').onchange=show</script>";
     std::fs::write(&page, html).unwrap();
     let mut command = Command::new(edge);
     command.arg(format!("--user-data-dir={}", folder.join("profile").display()));
@@ -200,7 +200,8 @@ fn works_in_a_browser_behind() {
     let (_theirs, theirs) = Window::open("Theirs", "works_in_a_browser_behind");
     sleep(Duration::from_millis(1500));
 
-    let answers = r#"click 1 "Press me";click 3 "Name";type "olá you";key enter|done ok"#;
+    let answers = r#"click 1 "Press me";click 3 "Name";type "olá you\nmilk\neggs\nbread\n1\n2\n3\n4\n5\n6\nlast";key enter;click 4 "Day";type "Saturday\n"|done ok"#;
+    let lines = "olá you,milk,eggs,bread,1,2,3,4,5,6,last";
     let partly = std::panic::catch_unwind(|| work(answers, window, theirs).0);
     let title = windows_list::title(window);
     // And now all of it. The user's window is an ordinary one here, so that the other can come in front of it.
@@ -239,7 +240,7 @@ fn works_in_a_browser_behind() {
             break;
         }
     }
-    assert_eq!((title.as_str(), partly.unwrap()), ("Page 1 1 olá you", vec![Needs::Nothing; 4]));
+    assert_eq!((title, partly.unwrap()), (format!("Page 1 {lines} Saturday"), vec![Needs::Nothing; 6]));
     wholly.unwrap();
-    assert_eq!(then, "Page 2 1 olá you");
+    assert_eq!(then, format!("Page 2 {lines} Saturday"));
 }

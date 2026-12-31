@@ -172,7 +172,9 @@ impl WinDesk {
                 let control = if let Spot::Control(number) = spot { seen.control(*number) } else { None };
                 let element = control.and_then(|control| self.elements.get(control.source));
                 let is_field = control.is_some_and(|control| control.role == Role::Edit);
-                let offer = element.filter(|_| *press == Press::Click && !is_field);
+                // Browsers unfold a dropdown for screen readers without giving it the keyboard.
+                let is_deaf = browser && listens && control.is_some_and(|control| control.role == Role::Combo);
+                let offer = element.filter(|_| *press == Press::Click && !is_field && !is_deaf);
                 let at = self.spot(*spot, seen).ok();
                 offer
                     .and_then(|element| Offer::of(element, browser).map(Way::Offer))
@@ -251,13 +253,13 @@ impl WinDesk {
         Ok(())
     }
 
-    /// The field at this place, if that's what it is.
+    /// The field or dropdown at this place, if that's what it is.
     fn field_at(&self, spot: Spot, seen: &Observation) -> Option<IUIAutomationElement> {
         let control = match spot {
             Spot::Control(number) => seen.control(number),
             Spot::Point(x, y) => seen.at(x, y),
         };
-        let control = control.filter(|control| control.role == Role::Edit)?;
+        let control = control.filter(|control| matches!(control.role, Role::Edit | Role::Combo))?;
         self.elements.get(control.source).cloned()
     }
 
