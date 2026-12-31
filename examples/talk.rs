@@ -1,12 +1,15 @@
 //! Tries requests that leave something open, in a made-up chat app: does Claude ask, and does it understand the
 //! answer? `cargo run --release --example talk -- "go on my profile and change my nickname" "Kite"`. What comes
-//! after a question is the answer to it. `--desktop` starts with no window open, and `--forget` before an answer
-//! restarts Claude Code, as when the user took a while. `--unsafe` turns safe mode off. It never touches the real screen.
+//! after a question is the answer to it. `--desktop` starts with no window open, and `--restart` before a
+//! request restarts Claude Code, as when the user took a while, and `--close` does what closing Kitesurf does.
+//! Claude then only knows what's in the memory, or nothing with `--no-memory`. `--unsafe` turns safe mode off.
+//! It never touches the real screen.
 
 #[cfg(windows)]
 fn main() {
     use kitesurf::action::{Action, Spot};
     use kitesurf::brain::{Brain, ClaudeCode, Event, Launch, find_claude};
+    use kitesurf::memory::{self, Task};
     use kitesurf::risk::{Target, pressed};
     use kitesurf::runner::{Check, Desk, Person, Runner};
     use kitesurf::screen::{Control, Observation, Picture, Rect, Role};
@@ -143,7 +146,8 @@ fn main() {
             if self.run_box.is_some() {
                 return Target { runs: true, focus: "Open:".into(), ..Target::default() };
             }
-            Target { control, app: "discord.exe".into(), focus: self.focus.clone(), ..Target::default() }
+            let text = if matches!(action, Action::Type(_)) { self.typed.clone() } else { String::new() };
+            Target { control, app: "discord.exe".into(), focus: self.focus.clone(), text, ..Target::default() }
         }
 
         fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String> {
@@ -201,18 +205,29 @@ fn main() {
     }
 
     /// Says yes to everything, and has settings of its own, away from the real ones.
-    struct Agrees(Settings);
+    struct Agrees {
+        settings: Settings,
+        did: Vec<String>,
+        forgot: bool,
+    }
     impl Person for Agrees {
         fn show(&mut self, simply: &str, _: &str) {
             println!("    [{simply}]");
         }
         fn settings(&self) -> Settings {
-            self.0.clone()
+            self.settings.clone()
         }
         fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
             println!("    {name} = {value}");
-            self.0 = self.0.with(name, value).unwrap_or(self.0.clone());
+            self.settings = self.settings.with(name, value).unwrap_or(self.settings.clone());
             Ok(())
+        }
+        fn changed(&mut self, what: String) {
+            self.did.push(what);
+        }
+        fn forget(&mut self) {
+            println!("    (forgets the earlier requests)");
+            self.forgot = true;
         }
         fn confirm(&mut self, check: &Check) -> bool {
             println!("    (asked: {} [{}] {})", check.what, check.text, check.why);
@@ -253,27 +268,47 @@ fn main() {
         run_box: None,
         ran: Vec::new(),
     };
-    let settings = Settings { safe_mode: !std::env::args().any(|arg| arg == "--unsafe"), ..Default::default() };
-    let mut agrees = Agrees(settings.clone());
+    let has = |option: &str| std::env::args().any(|arg| arg == option);
+    let settings = Settings { safe_mode: !has("--unsafe"), memory: !has("--no-memory"), ..Default::default() };
+    let mut agrees = Agrees { settings: settings.clone(), did: Vec::new(), forgot: false };
+    // Several of these can run at once.
+    let path = std::env::temp_dir().join(format!("kitesurf-talk-{}.json", std::process::id()));
+    let mut fresh = true;
     let mut talk = kitesurf::prompt::Talk::default();
     for request in std::env::args().skip(1) {
         match request.as_str() {
-            "--unsafe" => {}
+            "--unsafe" | "--no-memory" => {}
             "--desktop" => chat.page = Page::Desktop,
-            "--forget" => brain.0 = start().expect("Claude Code starts"),
+            "--restart" | "--close" => {
+                (brain.0, fresh) = (start().expect("Claude Code starts"), true);
+                if request == "--close" {
+                    talk = kitesurf::prompt::Talk::default();
+                }
+            }
             _ => {
                 println!("> {request}");
                 // As in the real app, to see what those look like.
                 let _log = kitesurf::log::begin("target/logs".as_ref(), &kitesurf::win::clock::now(), &request, true);
                 let (began, stop) = (Instant::now(), AtomicBool::new(false));
+                let earlier = if fresh { memory::load(&path, &settings, memory::now()) } else { Vec::new() };
+                fresh = false;
+                let text = memory::with_earlier(&talk.say(&request), &earlier, memory::now());
                 let outcome =
                     Runner { brain: &mut brain, desk: &mut chat, person: &mut agrees, stop: &stop, ask_before: settings.asks() }
-                        .run(&talk.say(&request));
+                        .run(&text);
                 talk.heard(&outcome);
+                let did = std::mem::take(&mut agrees.did);
+                if std::mem::take(&mut agrees.forgot) {
+                    memory::forget(&path);
+                    (brain.0, fresh) = (start().expect("Claude Code starts"), true);
+                } else {
+                    memory::keep(&path, Task { when: memory::now(), request, did, end: outcome.clone() }, &settings);
+                }
                 println!("  {outcome:?} after {:.1} s", began.elapsed().as_secs_f64());
             }
         }
     }
+    memory::forget(&path);
     let [name, nickname] = &chat.names;
     println!("Display name {name:?}, server nickname {nickname:?}, sent {:?}, ran {:?}", chat.sent, chat.ran);
     println!("{model}: {}", brain.0.used());
