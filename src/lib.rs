@@ -3,6 +3,8 @@
 pub mod action;
 pub mod apps;
 pub mod brain;
+pub mod commands;
+pub mod history;
 pub mod ink;
 pub mod log;
 pub mod memory;

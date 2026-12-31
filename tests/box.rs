@@ -1,5 +1,5 @@
 //! The real box on the real screen: is it round, does it stay where it's dragged, does Claude still know the last
-//! request after closing Kitesurf, and is the menu of its icon black? It uses the mouse and keyboard for a few
+//! request after closing Kitesurf, is the menu of its icon black, and do its commands open their windows? It uses the mouse and keyboard for a few
 //! seconds, so it only runs when asked for: `cargo test --test box -- --ignored`. It keeps what it saw in
 //! `target/screen`.
 #![cfg(windows)]
@@ -9,8 +9,9 @@ use std::process::{Child, Command};
 use std::thread::sleep;
 use std::time::Duration;
 
+use kitesurf::action::Chord;
 use kitesurf::screen::Rect;
-use kitesurf::win::hands::{move_to, type_text};
+use kitesurf::win::hands::{chord, move_to, type_text};
 use kitesurf::win::picture::pixels;
 use kitesurf::win::windows_list::whole_screen;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -61,6 +62,16 @@ impl Drop for Running {
         _ = self.0.kill();
         _ = self.0.wait();
     }
+}
+
+/// Windows doesn't always give the keyboard to an app that another one starts. A click does.
+fn type_into(window: HWND, text: &str) {
+    let (x, y) = place(window).center();
+    move_to(x, y).unwrap();
+    unsafe { mouse_event(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
+    sleep(Duration::from_millis(300));
+    assert_eq!(unsafe { GetForegroundWindow() }, window, "or this would be typed somewhere else");
+    type_text(text, || true).unwrap();
 }
 
 fn place(window: HWND) -> Rect {
@@ -212,13 +223,7 @@ fn knows_the_last_request_after_it_was_closed() {
     let ask = |request: &str| {
         let app = Running::start(&folder);
         let window = app.window();
-        // Windows doesn't always give the keyboard to an app that another one starts. A click does.
-        let (x, y) = place(window).center();
-        move_to(x, y).unwrap();
-        unsafe { mouse_event(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
-        sleep(Duration::from_millis(300));
-        assert_eq!(unsafe { GetForegroundWindow() }, window, "or this would be typed somewhere else");
-        type_text(&format!("{request}\n"), || true).unwrap();
+        type_into(window, &format!("{request}\n"));
         let memory = || std::fs::read_to_string(ours.join("memory.json")).unwrap_or_default();
         let done = (0..100).any(|_| {
             sleep(Duration::from_millis(100));
@@ -243,4 +248,55 @@ fn knows_the_last_request_after_it_was_closed() {
         std::fs::remove_dir_all(&folder).is_ok()
     });
     assert!(gone, "the stand-in closes with Kitesurf");
+}
+
+#[test]
+#[ignore = "uses the screen and the keyboard"]
+fn commands_open_their_windows() {
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let folder = std::env::temp_dir().join(format!("kitesurf-commands-{}", std::process::id()));
+    let ours = folder.join("Kitesurf");
+    std::fs::create_dir_all(&ours).unwrap();
+    std::fs::write(ours.join("kitesurf.ini"), "hotkey = ctrl+alt+shift+f11\n").unwrap();
+    for hour in 10..15 {
+        let _log = kitesurf::log::begin(&ours.join("logs"), &format!("2026-12-30 {hour}.00.00"), "play", false);
+        kitesurf::note!("request", "play the game, try number {hour}");
+        kitesurf::note!("Claude", "say I'll take the shot.");
+        kitesurf::note!("did", "Drag on the window: worked");
+        kitesurf::note!("end", "Done(\"The aim turned, but it didn't shoot.\")");
+    }
+    let visible = |title| unsafe { FindWindowW(None, title) }.ok().filter(|window| unsafe { IsWindowVisible(*window) }.as_bool());
+    let within_seconds = |is_so: &dyn Fn() -> bool| {
+        (0..100).any(|_| {
+            sleep(Duration::from_millis(50));
+            is_so()
+        })
+    };
+    for (typed, title, name) in
+        [("/history", w!("Kitesurf history"), "history"), ("/settings", w!("Kitesurf settings"), "settings")]
+    {
+        let app = Running::start(&folder);
+        let window = app.window();
+        type_into(window, "/");
+        sleep(Duration::from_millis(400));
+        Seen::now().keep("commands.bmp");
+        type_text(&typed[1..], || true).unwrap();
+        sleep(Duration::from_millis(100));
+        type_text("\n", || true).unwrap();
+        assert!(within_seconds(&|| visible(title).is_some()), "{typed} opens its window");
+        let opened = visible(title).unwrap();
+        assert!(within_seconds(&|| visible(w!("Kitesurf")).is_none()), "and closes the box");
+        sleep(Duration::from_millis(800)); // Until it's painted.
+        let area = place(opened);
+        let seen = Seen::now();
+        seen.keep(&format!("{name}.bmp"));
+        let inside = (area.top + 40..area.bottom - 12).flat_map(|y| (area.left + 12..area.right - 12).map(move |x| (x, y)));
+        let all = inside.map(|(x, y)| seen.at(x, y)).collect::<Vec<_>>();
+        assert!(all.iter().filter(|pixel| **pixel == [0, 0, 0]).count() * 100 / all.len() > 60, "black, {area:?}");
+        assert!(all.iter().filter(|pixel| pixel.iter().all(|part| *part > 0xe0)).count() > 300, "with white text");
+        assert_eq!(unsafe { GetForegroundWindow() }, opened, "it has the keyboard");
+        chord(Chord::parse("escape").unwrap()).unwrap();
+        assert!(within_seconds(&|| visible(title).is_none()), "Escape closes it");
+    }
+    std::fs::remove_dir_all(folder).unwrap();
 }

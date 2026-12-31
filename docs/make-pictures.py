@@ -3,7 +3,7 @@
     pip install pillow
     python docs/make-pictures.py
 
-settings.png and box.png are the windows as a test draws them. demo.gif is examples/demo.rs playing demo.txt.
+settings.png, history.png and box.png are the windows as a test draws them. demo.gif is examples/demo.rs playing demo.txt.
 """
 
 import os
@@ -24,22 +24,30 @@ def drawn(folder: str, name: str) -> Image.Image:
     return Image.frombuffer("RGBa", size, file.read_bytes(), "raw", "RGBa", 0, 1).convert("RGBA")
 
 
-def windows() -> None:
-    with tempfile.TemporaryDirectory() as folder:
-        test = ["cargo", "test", "--bin", "kitesurf", "--", "works_with_the_mouse", "can_look_different", "a_long_command"]
-        subprocess.run(test, cwd=ROOT, env=os.environ | {"KITESURF_PICTURES": folder}, check=True, capture_output=True)
-        page = drawn(folder, "settings-mouse").convert("RGB")
-        names = ("box-ready", "box-working", "command-cut", "look-white", "look-blue", "look-framed")
-        boxes = [drawn(folder, name) for name in names]
-
-    # The settings window, with the round corners and the thin line that Windows adds.
+def framed(page: Image.Image) -> Image.Image:
+    """A window with the round corners and the thin line that Windows adds."""
     wide, tall = page.size
     shape, line = (Image.new("L", (wide * 2, tall * 2)) for _ in range(2))
     ImageDraw.Draw(shape).rounded_rectangle((0, 0, wide * 2 - 1, tall * 2 - 1), 44, fill=255)
     ImageDraw.Draw(line).rounded_rectangle((1, 1, wide * 2 - 2, tall * 2 - 2), 44, outline=255, width=5)
+    page = page.convert("RGB")
     page.paste((0x33, 0x33, 0x33), (0, 0), line.resize(page.size))
     page.putalpha(shape.resize(page.size))
-    page.save(DOCS / "settings.png", optimize=True)
+    return page
+
+
+def windows() -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        tests = ["works_with_the_mouse", "can_look_different", "a_long_command", "shows_what_was_said"]
+        test = ["cargo", "test", "--bin", "kitesurf", "--", *tests]
+        subprocess.run(test, cwd=ROOT, env=os.environ | {"KITESURF_PICTURES": folder}, check=True, capture_output=True)
+        settings, history = drawn(folder, "settings-mouse"), drawn(folder, "history-list")
+        names = ("box-ready", "box-working", "command-cut", "look-white", "look-blue", "look-framed")
+        boxes = [drawn(folder, name) for name in names]
+
+    framed(settings).save(DOCS / "settings.png", optimize=True)
+    # Up to the line below the last request that's all there.
+    framed(history.crop((0, 0, history.width, 1208))).save(DOCS / "history.png", optimize=True)
 
     # The box: as it is, and in other looks.
     gap = 28
@@ -84,5 +92,5 @@ def demo() -> None:
 
 windows()
 demo()
-for name in ("settings.png", "box.png", "demo.gif"):
+for name in ("settings.png", "history.png", "box.png", "demo.gif"):
     print(f"{name}: {(DOCS / name).stat().st_size / 1e6:.2f} MB")

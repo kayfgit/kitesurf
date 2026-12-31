@@ -3,6 +3,7 @@
 #[cfg(not(windows))]
 compile_error!("Kitesurf only runs on Windows for now.");
 
+mod history_window;
 mod settings_window;
 mod ui;
 mod worker;
@@ -41,7 +42,7 @@ fn main() {
         clock::event(&format!("CRASH: {panic}"));
     }));
     let Some(hotkey) = Chord::parse(&Settings::load().hotkey) else { return };
-    let actions = Actions { toggle: ui::toggle, open: ui::open, settings: settings_window::open };
+    let actions = Actions { toggle: ui::toggle, open: ui::open, history: history_window::open, settings: settings_window::open };
     shell::run(hotkey, actions, |shortcut_works| {
         if !shortcut_works {
             let name = hotkey.name();

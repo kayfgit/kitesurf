@@ -11,11 +11,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
-use slint::{ComponentHandle, PhysicalPosition, Timer};
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::platform::windows::{WindowAttributesExtWindows, WindowExtWindows};
+use slint::{ComponentHandle, ModelRc, PhysicalPosition, Timer, VecModel, Weak};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -24,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, WS_EX_NOACTIVATE,
 };
 
+use kitesurf::commands::{self, Command};
 use kitesurf::runner::{Check, Outcome};
 use kitesurf::settings::{Place, Settings};
 use kitesurf::steady::Steady;
@@ -31,7 +34,7 @@ use kitesurf::win::guard::{self, STOP};
 use kitesurf::win::save::save;
 use kitesurf::win::windows_list;
 
-use crate::{settings_window, worker};
+use crate::{history_window, settings_window, worker};
 
 slint::include_modules!();
 
@@ -253,6 +256,7 @@ fn create(before: Option<HWND>) -> Result<Rc<Open>, slint::PlatformError> {
         settings_window::open();
         close();
     });
+    open.view.on_retyped(|typed| _ = current().map(|open| open.view.set_hints(hints(&typed))));
     open.view.on_stop(|| STOP.store(true, SeqCst));
     open.view.on_answer(guard::answer);
     open.view.on_resized(|| _ = current().map(|open| open.place_later()));
@@ -282,6 +286,47 @@ pub fn native(window: &slint::Window) -> Option<HWND> {
         RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut c_void)),
         _ => None,
     }
+}
+
+/// Brings a window like the settings to the front. The real one only exists some time after it's asked for, so
+/// this keeps trying.
+pub fn raise<W: ComponentHandle + 'static>(view: Weak<W>) {
+    raise_soon(view, 0);
+}
+
+fn raise_soon<W: ComponentHandle + 'static>(view: Weak<W>, tries: u32) {
+    Timer::single_shot(Duration::from_millis(if tries == 0 { 0 } else { 15 }), move || {
+        let Some(open) = view.upgrade() else { return };
+        let Some(window) = native(open.window()) else {
+            if tries < 60 {
+                raise_soon(view, tries + 1);
+            }
+            return;
+        };
+        // A black title bar.
+        let (dark, black) = (1u32, COLORREF(0));
+        let size = size_of::<u32>() as u32;
+        unsafe {
+            _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), size);
+            _ = DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, (&raw const black).cast(), size);
+        }
+        // The box is left out of the taskbar, and what they all start with is the same.
+        open.window().with_winit_window(|window| {
+            window.set_skip_taskbar(false);
+            window.set_minimized(false);
+        });
+        unsafe { _ = SetForegroundWindow(window) };
+        if unsafe { GetForegroundWindow() } != window {
+            windows_list::bring_to_front(window);
+        }
+    });
+}
+
+/// Where such a window opens, on the monitor the mouse is on.
+pub fn put_in_the_middle(window: &slint::Window, (width, height): (f32, f32)) {
+    let (area, scale) = monitor(None);
+    let (left, top) = corner(Place::Middle, area, ((width * scale) as i32, (height * scale) as i32), 0);
+    window.set_position(PhysicalPosition::new(left, top));
 }
 
 /// The room on the monitor at this point, or on the one the mouse is on, and how much larger than usual things
@@ -338,10 +383,28 @@ fn edge(there: RECT, area: RECT) -> Place {
     Place::At(left + width / 2, if is_low { (top + height).min(area.bottom - 1) } else { top })
 }
 
+/// The commands to show under what's typed.
+fn hints(typed: &str) -> ModelRc<Hint> {
+    let hints = commands::starting_with(typed).into_iter();
+    ModelRc::new(VecModel::from_iter(hints.map(|(_, name, about)| Hint { name: name.into(), about: about.into() })))
+}
+
 impl Open {
     fn submit(&self, request: &str) {
         if request.is_empty() || worker::is_busy() {
             return;
+        }
+        match commands::starting_with(request)[..] {
+            [] => {}
+            [(command, ..)] => {
+                match command {
+                    Command::History => history_window::open(),
+                    Command::Settings => settings_window::open(),
+                }
+                return close();
+            }
+            // Only the start of several. Claude couldn't do anything with it either.
+            _ => return,
         }
         self.closing.stop();
         self.view.set_typed("".into());
@@ -638,6 +701,17 @@ mod tests {
             view.set_status(status.into());
             save(&picture(&screen, &view, &normal), &format!("box-{name}"));
         }
+        view.set_mode(Mode::Ready);
+        let without = picture(&screen, &view, &normal);
+        view.set_typed("/".into());
+        view.set_hints(hints("/"));
+        let with = picture(&screen, &view, &normal);
+        save(&with, "box-commands");
+        assert!(with.height > without.height + 50, "a line for each command");
+        view.set_typed("".into());
+        view.set_hints(hints(""));
+        assert_eq!(picture(&screen, &view, &normal).height, without.height);
+
         view.set_mode(Mode::Working);
         view.set_status("Drawing the sun".into());
         let settings = |text: &str| Settings::parse(text);

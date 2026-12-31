@@ -55,6 +55,10 @@ It's made for Windows 11. Windows 10 should work, but isn't tested.
 | <kbd>Enter</kbd> | Starts |
 | <kbd>Esc</kbd> | Stops, says no, or closes the box |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Says yes when Kitesurf asks |
+| `/history` | Shows your past requests; see [History](#history) |
+| `/settings` | Opens the [settings](#settings) |
+
+The last two are typed into the box. A `/` lists them, and the first letter is enough.
 
 ## What you can ask
 
@@ -74,13 +78,23 @@ In longer tasks the box says what Claude is doing and why, one line at a time an
 
 A soft streak shows where the mouse went when Claude moves it, so you never lose it.
 
+## History
+
+<p align="center">
+  <img src="docs/history.png" width="560" alt="The history window: past requests with their time, what Kitesurf answered, and the steps of the newest one, in black and white">
+</p>
+
+Missed what it said? Type `/history` into the box, or right-click the icon by the clock and pick **History**. It lists everything you asked for, newest first, with what Kitesurf answered and every step on the way, also those that didn't work. **Open its log** shows the rest, with the pictures Claude got.
+
+It's read from the [logs](#logs), so it goes back as far as those do, and there's none while they're turned off.
+
 ## Settings
 
 <p align="center">
   <img src="docs/settings.png" width="720" alt="The settings window: pages on the left, and the mouse trail's color, width and fading on the right, in black and white">
 </p>
 
-Click the two sliders in the box, right-click the icon by the clock, or just say what you want changed. It's saved right away. Anything about the box shows at once, and the rest counts from the next request on.
+Click the two sliders in the box, type `/settings` into it, right-click the icon by the clock, or just say what you want changed. It's saved right away. Anything about the box shows at once, and the rest counts from the next request on.
 
 ### The box
 
@@ -159,7 +173,7 @@ A request that seems to hold a password, a code, a key or a card number isn't wr
 
 ### Logs
 
-For every request, Kitesurf writes down what it saw, what Claude answered, what it did, what it asked you and how long everything took, with the pictures Claude got. That makes it easy to find out why something went wrong. Each request has a folder of its own in `%APPDATA%\Kitesurf\logs`; right-click the icon by the clock and pick **Open the logs**.
+For every request, Kitesurf writes down what it saw, what Claude answered, what it did, what it asked you and how long everything took, with the pictures Claude got. That makes it easy to find out why something went wrong. Each request has a folder of its own in `%APPDATA%\Kitesurf\logs`; right-click the icon by the clock and pick **Open the logs**. The [history](#history) is read from them.
 
 The logs stay on your PC, but they hold whatever was on the screen and what you typed into the box, so look through one before you give it to someone. You can turn them off, or only the pictures, on the Logs page of the settings.
 
@@ -189,7 +203,7 @@ flowchart LR
 7. `src/runner.rs` repeats that until Claude says it's done.
 8. `src/memory.rs` writes down how it ended, for the next Claude that starts.
 
-`src/settings.rs` describes every setting once, for the file and for the window (`src/settings_window.rs`).
+`src/settings.rs` describes every setting once, for the file and for the window (`src/settings_window.rs`). `src/history.rs` reads the logs back for `src/history_window.rs`, only when that opens.
 
 </details>
 
