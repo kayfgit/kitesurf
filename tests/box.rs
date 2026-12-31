@@ -260,6 +260,48 @@ fn knows_the_last_request_after_it_was_closed() {
     assert!(gone, "the stand-in closes with Kitesurf");
 }
 
+/// The shortcut closes the box and opens it again, and it's as tall as before, because its message is still there.
+#[test]
+#[ignore = "uses the screen and the keyboard"]
+fn keeps_its_last_message() {
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let folder = std::env::temp_dir().join(format!("kitesurf-keeps-{}", std::process::id()));
+    let ours = folder.join("Kitesurf");
+    std::fs::create_dir_all(&ours).unwrap();
+    let stand_in = Path::new(env!("CARGO_BIN_EXE_kitesurf")).with_file_name("examples").join("fake-claude.exe");
+    std::fs::copy(stand_in, folder.join("claude.exe")).unwrap();
+    for (keeps, comes_back) in [(600, true), (0, false)] {
+        let settings = format!("hotkey = ctrl+alt+shift+f11\nbox_seconds = 0\nbox_keeps = {keeps}\n");
+        std::fs::write(ours.join("kitesurf.ini"), settings).unwrap();
+        let app = Running::start(&folder);
+        let window = app.window();
+        let empty = place(window).height();
+        type_into(window, "make it wide\n");
+        sleep(Duration::from_millis(2500));
+        let said = place(window).height();
+        Seen::now().keep("said.bmp");
+        assert!(said > empty, "it says something: {empty} {said}");
+        // A click, because the shortcut only closes a box that has the keyboard.
+        type_into(window, "");
+        let shortcut = Chord::parse("ctrl+alt+shift+f11").unwrap();
+        chord(shortcut).unwrap();
+        let closed = (0..40).any(|_| {
+            sleep(Duration::from_millis(50));
+            app.visible(w!("Kitesurf")).is_none()
+        });
+        assert!(closed, "the shortcut closes it");
+        chord(shortcut).unwrap();
+        let again = place(app.window()).height();
+        Seen::now().keep("said-again.bmp");
+        assert_eq!(again, if comes_back { said } else { empty }, "{keeps}");
+    }
+    let gone = (0..100).any(|_| {
+        sleep(Duration::from_millis(50));
+        std::fs::remove_dir_all(&folder).is_ok()
+    });
+    assert!(gone, "the stand-in closes with Kitesurf");
+}
+
 #[test]
 #[ignore = "uses the screen and the keyboard"]
 fn commands_open_their_windows() {

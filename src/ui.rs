@@ -57,8 +57,42 @@ struct Open {
     pacing: Timer,
 }
 
+/// What the box said last, for when it's opened again.
+#[derive(Clone)]
+struct Said {
+    text: String,
+    mode: Mode,
+    asks: bool,
+    /// When it was last on the screen.
+    seen: Instant,
+}
+
+impl Said {
+    /// None if it's nothing worth reading again.
+    fn of(outcome: &Outcome) -> Option<Self> {
+        let (text, mode, asks) = match outcome {
+            Outcome::Done(text) => (text, Mode::Finished, false),
+            Outcome::Question(text) => (text, Mode::Finished, true),
+            Outcome::Failed(reason) => (reason, Mode::Failed, false),
+            Outcome::Stopped => return None,
+        };
+        (!text.is_empty()).then(|| Self { text: text.clone(), mode, asks, seen: Instant::now() })
+    }
+
+    fn show(&self, view: &KitesurfBox) {
+        view.set_status(self.text.as_str().into());
+        view.set_has_question(self.asks);
+        view.set_mode(self.mode);
+    }
+
+    fn is_recent(&self, now: Instant, keeps: u32) -> bool {
+        now.saturating_duration_since(self.seen) < Duration::from_secs(keeps.into())
+    }
+}
+
 thread_local! {
     static CURRENT: RefCell<Option<Rc<Open>>> = const { RefCell::new(None) };
+    static SAID: RefCell<Option<Said>> = const { RefCell::new(None) };
 }
 
 fn current() -> Option<Rc<Open>> {
@@ -141,6 +175,8 @@ fn show_check(view: &KitesurfBox, check: &Check) {
 }
 
 pub fn finish(outcome: Outcome) {
+    let said = Said::of(&outcome);
+    in_ui(move || SAID.set(said));
     with(move |open| {
         let asks = matches!(outcome, Outcome::Question(_));
         let (text, mode, leave) = match outcome {
@@ -257,6 +293,11 @@ fn create(before: Option<HWND>) -> Result<Rc<Open>, slint::PlatformError> {
         pacing: Timer::default(),
     });
     open.dress();
+    if let Some(said) =
+        SAID.with_borrow(Clone::clone).filter(|said| said.is_recent(Instant::now(), open.settings.borrow().box_keeps))
+    {
+        said.show(&open.view);
+    }
     open.view.on_drag(|what| _ = current().map(|open| open.drag(what)));
     open.view.on_dismiss(close);
     open.view.on_open_settings(|| {
@@ -282,6 +323,7 @@ fn create(before: Option<HWND>) -> Result<Rc<Open>, slint::PlatformError> {
 fn close() {
     Timer::single_shot(Duration::ZERO, || {
         if let Some(open) = CURRENT.take() {
+            SAID.with_borrow_mut(|said| _ = said.as_mut().map(|said| said.seen = Instant::now()));
             _ = open.view.hide();
         }
     });
@@ -621,6 +663,26 @@ mod tests {
         view.set_mode(Mode::Asking);
         view.show().unwrap();
         view
+    }
+
+    #[test]
+    fn what_it_said_last_comes_back() {
+        let _screen = NoScreen::start();
+        let again = |outcome: Outcome| {
+            let view = KitesurfBox::new().unwrap();
+            Said::of(&outcome)?.show(&view);
+            Some((view.get_status().to_string(), view.get_mode(), view.get_has_question()))
+        };
+        assert_eq!(again(Outcome::Done("It's wide".into())), Some(("It's wide".into(), Mode::Finished, false)));
+        assert_eq!(again(Outcome::Question("Which one?".into())), Some(("Which one?".into(), Mode::Finished, true)));
+        assert_eq!(again(Outcome::Failed("No internet".into())), Some(("No internet".into(), Mode::Failed, false)));
+        assert_eq!(again(Outcome::Done(String::new())), None);
+        assert_eq!(again(Outcome::Stopped), None);
+
+        let said = Said::of(&Outcome::Done("Hi".into())).unwrap();
+        let after = |seconds| said.seen + Duration::from_secs(seconds);
+        assert!(said.is_recent(after(0), 1800) && said.is_recent(after(1799), 1800));
+        assert!(!said.is_recent(after(1800), 1800) && !said.is_recent(after(0), 0), "0 turns it off");
     }
 
     #[test]

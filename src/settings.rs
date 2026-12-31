@@ -74,6 +74,8 @@ pub struct Settings {
     pub box_height: u32,
     pub box_size: u32,
     pub box_seconds: u32,
+    /// For how long a closed box still knows what it said last.
+    pub box_keeps: u32,
     pub box_focus: bool,
     pub box_steps: Steps,
     pub box_color: String,
@@ -125,6 +127,7 @@ impl Default for Settings {
             box_height: 0,
             box_size: 100,
             box_seconds: 8,
+            box_keeps: 1800,
             box_focus: true,
             box_steps: Steps::Reasons,
             box_color: "black".into(),
@@ -462,6 +465,13 @@ pub const ALL: &[Setting] = &[
     ),
     setting(
         Page::Box,
+        "box_keeps",
+        number(0, 86_400, (7200, 60), "s", "Off"),
+        "Keep the last message",
+        "When you open the box again, it still shows what it said last, for this long after you closed it.",
+    ),
+    setting(
+        Page::Box,
         "box_focus",
         Kind::Switch,
         "Answer right away",
@@ -640,6 +650,7 @@ impl Settings {
             "box_height" => self.box_height = number()?,
             "box_size" => self.box_size = number()?,
             "box_seconds" => self.box_seconds = number()?,
+            "box_keeps" => self.box_keeps = number()?,
             "box_focus" => self.box_focus = is_on(value)?,
             "box_steps" => self.box_steps = STEPS.iter().find(|(name, _)| *name == value.to_lowercase())?.1,
             "box_color" => {
@@ -698,6 +709,7 @@ impl Settings {
             "box_height" => self.box_height.to_string(),
             "box_size" => self.box_size.to_string(),
             "box_seconds" => self.box_seconds.to_string(),
+            "box_keeps" => self.box_keeps.to_string(),
             "box_focus" => on_off(self.box_focus),
             "box_steps" => STEPS.iter().find(|(_, steps)| *steps == self.box_steps).map_or("", |(name, _)| name).into(),
             "box_color" => self.box_color.clone(),
@@ -973,6 +985,7 @@ mod tests {
             box_height: 200,
             box_size: 150,
             box_seconds: 0,
+            box_keeps: 60,
             box_focus: false,
             box_steps: Steps::Every,
             box_color: "white".into(),
@@ -1005,6 +1018,7 @@ mod tests {
             ("keep_ready", 150, "2.5 min"),
             ("keep_ready", 600, "10 min"),
             ("box_seconds", 8, "8 s"),
+            ("box_keeps", 1800, "30 min"),
             ("box_width", 560, "560 px"),
             ("box_size", 100, "100%"),
         ] {
