@@ -7,6 +7,7 @@ use std::mem::size_of;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_CHECKED, ODS_SELECTED, ODT_MENU};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -271,9 +272,31 @@ fn fill(menu: HMENU, entries: &[Entry]) {
     }
 }
 
+/// The same from anywhere: with a window of its own, and the user's gets the keyboard back.
+pub fn pick_alone(entries: &[Entry]) -> usize {
+    unsafe extern "system" fn answer(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        on_message(message, wparam, lparam).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+    }
+    let class = w!("KitesurfMenu");
+    unsafe {
+        let instance = GetModuleHandleW(None).unwrap_or_default().into();
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(answer), hInstance: instance, lpszClassName: class, ..Default::default() });
+        let before = GetForegroundWindow();
+        let made = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None);
+        let Ok(window) = made else { return 0 };
+        let picked = pick(window, entries, TPM_LEFTALIGN);
+        // Unless they've gone somewhere else to close it.
+        if GetForegroundWindow() == window {
+            _ = SetForegroundWindow(before);
+        }
+        _ = DestroyWindow(window);
+        picked
+    }
+}
+
 /// Shows the menu at the mouse, and waits. 0 if nothing was picked. The window has to pass its messages to
 /// `on_message`.
-pub fn pick(window: HWND, entries: &[Entry]) -> usize {
+pub fn pick(window: HWND, entries: &[Entry], side: TRACK_POPUP_MENU_FLAGS) -> usize {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return 0 };
         let mut at = POINT::default();
@@ -287,7 +310,7 @@ pub fn pick(window: HWND, entries: &[Entry]) -> usize {
         _ = SetMenuInfo(menu, &info);
         // Without this, clicking elsewhere wouldn't close the menu.
         _ = SetForegroundWindow(window);
-        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_BOTTOMALIGN, at.x, at.y, None, window, None);
+        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | side, at.x, at.y, None, window, None);
         _ = DeleteObject(black.into());
         LOOK.take();
         chosen.0 as usize

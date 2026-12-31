@@ -31,6 +31,7 @@ use kitesurf::runner::{Check, Outcome};
 use kitesurf::settings::{Place, Settings};
 use kitesurf::steady::Steady;
 use kitesurf::win::guard::{self, STOP};
+use kitesurf::win::overlay;
 use kitesurf::win::save::save;
 use kitesurf::win::windows_list;
 
@@ -73,7 +74,12 @@ pub fn toggle() {
     let before = unsafe { GetForegroundWindow() }.0 as isize;
     in_ui(move || {
         let has_keyboard = current().is_some_and(|open| open.native() == Some(HWND(before as *mut _)));
-        if has_keyboard { close() } else { show(None) }
+        if has_keyboard {
+            overlay::put_cursor_away();
+            close();
+        } else {
+            show(None);
+        }
     });
 }
 
@@ -200,6 +206,7 @@ pub fn in_ui(action: impl FnOnce() + Send + 'static) {
 }
 
 fn show(problem: Option<String>) {
+    overlay::bring_cursor_back();
     let front = windows_list::front();
     let open = match current() {
         Some(open) => open,

@@ -16,6 +16,8 @@ pub mod reader;
 pub mod save;
 pub mod shell;
 pub mod startup;
+mod surface;
+mod touch;
 pub mod windows_list;
 
 use windows::Win32::Foundation::RECT;

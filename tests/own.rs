@@ -8,18 +8,18 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use kitesurf::action::{Action, Press, Spot};
+use kitesurf::action::{Action, Chord, Press, Spot};
 use kitesurf::brain::{ClaudeCode, Launch};
 use kitesurf::runner::{Check, Desk, Needs, Outcome, Person, Runner};
 use kitesurf::screen::Rect;
 use kitesurf::settings::Settings;
 use kitesurf::win::picture::pixels;
-use kitesurf::win::{Com, desk::WinDesk, guard, hands, monitors, windows_list};
+use kitesurf::win::{Com, desk::WinDesk, guard, hands, monitors, overlay, windows_list};
 
 /// Set as an argument, this test's own exe shows this window, because Kitesurf never touches its own.
 const SHOW: &str = "KITESURF_TEST_WINDOW";
@@ -165,10 +165,121 @@ fn works_behind_the_users_window() {
     let field = &seen.control(1).unwrap().rect;
     let (x, y) = (field.left - picture.area.left + 200, field.top - picture.area.top + 20);
     assert!(picture.light[(y * picture.width + x) as usize] > 200, "with its white field in it");
+    // Once it's done, the cursor stays until the user puts Kitesurf away, and then comes back to the same place.
+    drop(desk);
+    let (x, y) = seen.control(2).unwrap().rect.center();
+    let is_there = |wanted: bool| {
+        let shade = || pixels(Rect { left: x + 3, top: y + 12, right: x + 4, bottom: y + 13 }, 1, 1).unwrap()[0];
+        (0..40).any(|_| {
+            sleep(Duration::from_millis(50));
+            (shade() < 40) == wanted
+        })
+    };
+    sleep(Duration::from_millis(500));
+    assert!(is_there(true), "it stays");
+    overlay::put_cursor_away();
+    assert!(is_there(false), "it's put away");
+    overlay::bring_cursor_back();
+    assert!(is_there(true), "it's back");
+    drop(WinDesk::new(&Settings { own_mouse: true, cursor_stays: false, ..Settings::default() }, None));
+    assert!(is_there(false), "not if the user doesn't want that");
+    overlay::bring_cursor_back();
+    sleep(Duration::from_millis(200));
+    assert!(is_there(false));
     // An empty part is only known by its place.
     let answer = format!("look|click {},{} \"nothing\"|done ok", 400, 200);
     let (needs, _) = work(&answer, window, theirs);
     assert_eq!((needs, windows_list::title(window).as_str()), (vec![Needs::Nothing], "Pressed the empty part"));
+}
+
+/// The whole of Kitesurf, with a stand-in for Claude: its cursor stays when it's done, and the shortcut takes it away
+/// with the box and brings it back.
+#[test]
+#[ignore = "uses the screen and the keyboard"]
+fn the_shortcut_puts_the_cursor_away_and_back() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return show_window(&title);
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let folder = std::env::temp_dir().join(format!("kitesurf-stays-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("Kitesurf")).unwrap();
+    let settings = "hotkey = ctrl+alt+shift+f11\nown_mouse = on\nmouse_trail_recorded = on\nbox_seconds = 0\npause_time = 0\n";
+    std::fs::write(folder.join("Kitesurf").join("kitesurf.ini"), settings).unwrap();
+    let stand_in = PathBuf::from(env!("CARGO_BIN_EXE_kitesurf")).with_file_name("examples").join("fake-claude.exe");
+    std::fs::copy(stand_in, folder.join("claude.exe")).unwrap();
+
+    let (_claudes, window) = Window::open("Claudes", "the_shortcut_puts_the_cursor_away_and_back");
+    assert!(windows_list::bring_to_front(window));
+    sleep(Duration::from_millis(500));
+    // Around the button, whose own words are dark too.
+    let area = windows_list::bounds(window);
+    let dark = || {
+        let part = Rect { left: area.left + 130, top: area.top + 90, right: area.left + 230, bottom: area.top + 160 };
+        let is_dark = |[blue, green, red, _]: &&[u8; 4]| *blue.max(green).max(red) < 25;
+        pixels(part, 100, 70).unwrap().as_chunks::<4>().0.iter().filter(is_dark).count()
+    };
+    let without = dark();
+    let is_there = || dark() > without + 40;
+    let path =
+        std::env::join_paths([folder.clone()].into_iter().chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())));
+    let mut app = Command::new(env!("CARGO_BIN_EXE_kitesurf"));
+    // The lower half of the screen, where the box is.
+    let Rect { right, bottom, .. } = monitors::all()[0].area;
+    let answers = format!("click 2 \"Plus one\"|draw card rect 0,{} {right},{bottom} red fill red;done ok", bottom / 2);
+    // Next to the user's own Kitesurf, and only ever its own windows.
+    app.env("KITESURF_ALONGSIDE", "1").env("APPDATA", &folder).env("PATH", path.unwrap());
+    let app = Window(app.env("KITESURF_TEST_ANSWERS", answers).spawn().unwrap());
+    let find_box = || {
+        let (mut last, mut process) = (None, 0);
+        while let Ok(next) = unsafe { FindWindowExW(None, last, PCWSTR::null(), w!("Kitesurf")) } {
+            unsafe { GetWindowThreadProcessId(next, Some(&mut process)) };
+            if process == app.0.id() && unsafe { IsWindowVisible(next) }.as_bool() {
+                return Some(next);
+            }
+            last = Some(next);
+        }
+        None
+    };
+    let becomes = |what: &str, is_so: &dyn Fn() -> bool| {
+        let waited = (0..100).any(|_| {
+            sleep(Duration::from_millis(50));
+            is_so()
+        });
+        assert!(waited, "{what}");
+    };
+    becomes("the box opens", &|| find_box().is_some());
+    sleep(Duration::from_millis(1000)); // Until it's painted, and in its place.
+    let ours = find_box().unwrap();
+    let (x, y) = windows_list::bounds(ours).center();
+    hands::press(Press::Click, x, y).unwrap();
+    sleep(Duration::from_millis(300));
+    assert_eq!(unsafe { GetForegroundWindow() }, ours, "or this would be typed somewhere else");
+    hands::type_text("press it\n", || true).unwrap();
+    becomes("it presses the button", &|| windows_list::title(window) == "Pressed plus");
+
+    let shortcut = || hands::chord(Chord::parse("ctrl+alt+shift+f11").unwrap()).unwrap();
+    sleep(Duration::from_millis(1500));
+    assert!(is_there(), "its cursor stays once it's done");
+    let on_top = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    assert_eq!(on_top, find_box().unwrap(), "its buttons can be clicked, also when a drawing is there");
+    // The box doesn't have the keyboard after a request, so the first time only gives it back.
+    for _ in 0..2 {
+        if find_box().is_some() {
+            shortcut();
+            sleep(Duration::from_millis(700));
+        }
+    }
+    becomes("the box closes", &|| find_box().is_none());
+    becomes("and takes the cursor with it", &|| !is_there());
+    shortcut();
+    becomes("the box opens again", &|| find_box().is_some());
+    becomes("and the cursor is back", &is_there);
+    drop(app);
+    let gone = (0..100).any(|_| {
+        sleep(Duration::from_millis(50));
+        std::fs::remove_dir_all(&folder).is_ok()
+    });
+    assert!(gone, "the stand-in closes with Kitesurf");
 }
 
 /// One for each of them, as nearly everyone with two monitors would do it. Without a second one, there's nothing to
@@ -205,7 +316,7 @@ fn works_on_another_monitor() {
     assert!(shade < 40, "its cursor is there too: {shade}");
 
     // Borrowed for a moment, and then the user has theirs back.
-    let keys = Action::Key(kitesurf::action::Chord::parse("ctrl+a").unwrap());
+    let keys = Action::Key(Chord::parse("ctrl+a").unwrap());
     assert_eq!(desk.needs(&keys, &seen), Needs::Moment);
     desk.target(&keys, &seen);
     desk.perform(&keys, &seen).unwrap();

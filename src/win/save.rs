@@ -1,6 +1,6 @@
 //! Changes a setting for good, and right away where Windows has to know about it.
 
-use super::{clock, shell, startup};
+use super::{clock, overlay, shell, startup};
 use crate::action::Chord;
 use crate::memory;
 use crate::runner::STARTUP;
@@ -38,6 +38,12 @@ fn try_save(name: &str, value: &str) -> Result<(), String> {
         && let Some(memory) = settings::memory()
     {
         memory::forget(&memory);
+    }
+    if matches!(name, "own_mouse" | "cursor_stays") && !Settings::load().keeps_cursor() {
+        overlay::forget_cursor();
+    }
+    if name == "drawing_touch" {
+        overlay::set_touchable(Settings::load().drawing_touch);
     }
     Ok(())
 }
