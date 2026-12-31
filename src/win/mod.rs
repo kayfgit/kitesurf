@@ -7,6 +7,7 @@ pub mod guard;
 pub mod hands;
 pub mod keys;
 pub mod menu;
+pub mod monitors;
 pub mod overlay;
 pub mod own;
 pub mod paint;

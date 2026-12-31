@@ -93,8 +93,8 @@ impl Desk for FakeDesk {
             Action::Wait(seconds) => {
                 watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), || self.small(), || false);
             }
-            Action::Open(_) => return Err("no installed app has that name".into()),
-            Action::Switch(_) => return Err("there's no window with that number".into()),
+            Action::Open(..) => return Err("no installed app has that name".into()),
+            Action::Switch(_) | Action::Place(..) => return Err("there's no window with that number".into()),
             _ => {}
         }
         // As on the real desk.

@@ -49,6 +49,8 @@ pub struct Settings {
     pub off_limits: Vec<String>,
     /// Works with a cursor of its own where that's possible.
     pub own_mouse: bool,
+    /// What Claude opens goes to a monitor the user isn't on.
+    pub other_monitor: bool,
     pub mouse_trail: bool,
     pub mouse_trail_color: String,
     pub mouse_trail_size: u32,
@@ -96,6 +98,7 @@ impl Default for Settings {
             ask_before: risk::ALL.to_vec(),
             off_limits: Vec::new(),
             own_mouse: false,
+            other_monitor: false,
             mouse_trail: true,
             mouse_trail_color: "white".into(),
             mouse_trail_size: 16,
@@ -334,6 +337,13 @@ pub const ALL: &[Setting] = &[
     ),
     setting(
         Page::Mouse,
+        "other_monitor",
+        Kind::Switch,
+        "Open apps on the other monitor",
+        "If you have more than one, what Claude opens goes to one you're not using.",
+    ),
+    setting(
+        Page::Mouse,
         "mouse_trail",
         Kind::Switch,
         "Mouse trail",
@@ -564,6 +574,7 @@ impl Settings {
             }
             "off_limits" => self.off_limits = list(value).map(str::to_owned).collect(),
             "own_mouse" => self.own_mouse = is_on(value)?,
+            "other_monitor" => self.other_monitor = is_on(value)?,
             "mouse_trail" => self.mouse_trail = is_on(value)?,
             "mouse_trail_color" => {
                 ink::color(value)?;
@@ -624,6 +635,7 @@ impl Settings {
             "ask_before" => self.ask_before.iter().map(|risk| risk.name()).collect::<Vec<_>>().join(", "),
             "off_limits" => self.off_limits.join(", "),
             "own_mouse" => on_off(self.own_mouse),
+            "other_monitor" => on_off(self.other_monitor),
             "mouse_trail" => on_off(self.mouse_trail),
             "mouse_trail_color" => self.mouse_trail_color.clone(),
             "mouse_trail_size" => self.mouse_trail_size.to_string(),
@@ -875,6 +887,7 @@ mod tests {
             ask_before: vec![Risk::Deleting, Risk::Money],
             off_limits: vec!["bank.exe".into(), "notes.exe".into()],
             own_mouse: true,
+            other_monitor: true,
             mouse_trail: false,
             mouse_trail_color: "#00aaff".into(),
             mouse_trail_size: 30,
