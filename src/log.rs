@@ -113,13 +113,19 @@ pub fn event(root: &Path, now: &str, text: &str) {
     }
 }
 
-/// Deletes the oldest requests until the rest fit, but never the newest one. Whatever else is in there stays.
-pub fn clean(root: &Path, most: u64) {
-    let Ok(all) = std::fs::read_dir(root) else { return };
-    let ours = all.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+/// The folders of all requests, oldest first.
+pub fn requests(root: &Path) -> Vec<PathBuf> {
+    let all = std::fs::read_dir(root).into_iter().flatten().flatten();
+    let ours = all.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
     let mut ours = ours.map(|entry| entry.path()).filter(|path| is_request(path)).collect::<Vec<_>>();
     // Their names start with when they were made.
     ours.sort_unstable();
+    ours
+}
+
+/// Deletes the oldest requests until the rest fit, but never the newest one. Whatever else is in there stays.
+pub fn clean(root: &Path, most: u64) {
+    let ours = requests(root);
     let mut left = 0;
     for (age, folder) in ours.iter().rev().enumerate() {
         let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
