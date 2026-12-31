@@ -18,10 +18,10 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, mouse_event};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
-    WM_APP, WM_CANCELMODE, WM_RBUTTONUP,
+    FindWindowExW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_APP,
+    WM_CANCELMODE, WM_RBUTTONUP,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 /// Kitesurf with settings of its own, closed at the end whatever happens.
 struct Running(Child, PathBuf);
@@ -32,6 +32,8 @@ impl Running {
         let path =
             std::env::join_paths([folder.into()].into_iter().chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())));
         let mut app = Command::new(env!("CARGO_BIN_EXE_kitesurf"));
+        // Or it would open the box of the user's own Kitesurf.
+        app.env("KITESURF_ALONGSIDE", "1");
         app.env("APPDATA", folder).env("PATH", path.unwrap()).env("KITESURF_TEST_ANSWERS", "set box_width 700;done It's wide");
         let app = app.spawn().expect("Kitesurf starts");
         Self(app, folder.join("Kitesurf").join("kitesurf.ini"))
@@ -39,15 +41,19 @@ impl Running {
 
     fn window(&self) -> HWND {
         for _ in 0..200 {
-            if let Ok(window) = unsafe { FindWindowW(None, w!("Kitesurf")) }
-                && unsafe { IsWindowVisible(window) }.as_bool()
-            {
+            if let Some(window) = self.visible(w!("Kitesurf")) {
                 sleep(Duration::from_millis(1000)); // Until it's painted, and in its place.
                 return window;
             }
             sleep(Duration::from_millis(50));
         }
         panic!("the box opens");
+    }
+
+    /// A window of this Kitesurf. The user's own may be open too, and nothing here may click or type there.
+    fn visible(&self, title: PCWSTR) -> Option<HWND> {
+        let is_there = |window: &HWND| unsafe { IsWindowVisible(*window) }.as_bool();
+        windows_of(&self.0, PCWSTR::null(), title).into_iter().find(is_there)
     }
 
     fn setting(&self, name: &str) -> String {
@@ -153,18 +159,22 @@ fn is_round_and_stays_where_it_is_dragged() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-/// The window that Kitesurf's icon by the clock talks to. The user's own Kitesurf may have one too.
-fn shell(of: &Child) -> HWND {
-    let mut window = None;
-    while let Ok(next) = unsafe { FindWindowExW(None, window, w!("KitesurfShell"), None) } {
+fn windows_of(app: &Child, class: PCWSTR, title: PCWSTR) -> Vec<HWND> {
+    let (mut found, mut window) = (Vec::new(), None);
+    while let Ok(next) = unsafe { FindWindowExW(None, window, class, title) } {
         let mut process = 0;
         unsafe { GetWindowThreadProcessId(next, Some(&mut process)) };
-        if process == of.id() {
-            return next;
+        if process == app.id() {
+            found.push(next);
         }
         window = Some(next);
     }
-    panic!("it has an icon");
+    found
+}
+
+/// The window that Kitesurf's icon by the clock talks to.
+fn shell(of: &Child) -> HWND {
+    *windows_of(of, w!("KitesurfShell"), PCWSTR::null()).first().expect("it has an icon")
 }
 
 #[test]
@@ -185,7 +195,7 @@ fn the_menu_of_the_icon_is_black() {
     unsafe { PostMessageW(Some(icon), WM_APP + 1, WPARAM(0), LPARAM(WM_RBUTTONUP as isize)) }.unwrap();
     let open = (0..60).find_map(|_| {
         sleep(Duration::from_millis(50));
-        unsafe { FindWindowW(w!("#32768"), None) }.ok().filter(|menu| unsafe { IsWindowVisible(*menu) }.as_bool())
+        windows_of(&app.0, w!("#32768"), PCWSTR::null()).into_iter().find(|menu| unsafe { IsWindowVisible(*menu) }.as_bool())
     });
     let menu = open.expect("the menu is open");
     sleep(Duration::from_millis(400)); // Until it has faded in.
@@ -265,7 +275,6 @@ fn commands_open_their_windows() {
         kitesurf::note!("did", "Drag on the window: worked");
         kitesurf::note!("end", "Done(\"The aim turned, but it didn't shoot.\")");
     }
-    let visible = |title| unsafe { FindWindowW(None, title) }.ok().filter(|window| unsafe { IsWindowVisible(*window) }.as_bool());
     let within_seconds = |is_so: &dyn Fn() -> bool| {
         (0..100).any(|_| {
             sleep(Duration::from_millis(50));
@@ -283,9 +292,9 @@ fn commands_open_their_windows() {
         type_text(&typed[1..], || true).unwrap();
         sleep(Duration::from_millis(100));
         type_text("\n", || true).unwrap();
-        assert!(within_seconds(&|| visible(title).is_some()), "{typed} opens its window");
-        let opened = visible(title).unwrap();
-        assert!(within_seconds(&|| visible(w!("Kitesurf")).is_none()), "and closes the box");
+        assert!(within_seconds(&|| app.visible(title).is_some()), "{typed} opens its window");
+        let opened = app.visible(title).unwrap();
+        assert!(within_seconds(&|| app.visible(w!("Kitesurf")).is_none()), "and closes the box");
         sleep(Duration::from_millis(800)); // Until it's painted.
         let area = place(opened);
         let seen = Seen::now();
@@ -296,7 +305,7 @@ fn commands_open_their_windows() {
         assert!(all.iter().filter(|pixel| pixel.iter().all(|part| *part > 0xe0)).count() > 300, "with white text");
         assert_eq!(unsafe { GetForegroundWindow() }, opened, "it has the keyboard");
         chord(Chord::parse("escape").unwrap()).unwrap();
-        assert!(within_seconds(&|| visible(title).is_none()), "Escape closes it");
+        assert!(within_seconds(&|| app.visible(title).is_none()), "Escape closes it");
     }
     std::fs::remove_dir_all(folder).unwrap();
 }
