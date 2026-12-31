@@ -188,8 +188,8 @@ fn main() {
                     "enter" if self.focus.starts_with("Message") => self.sent.push(std::mem::take(&mut self.typed)),
                     _ => {}
                 },
-                Action::Open(name) if name.to_lowercase().contains("discord") => self.page = Page::Channel,
-                Action::Open(_) => return Err("no installed app has that name".into()),
+                Action::Open(name, _) if name.to_lowercase().contains("discord") => self.page = Page::Channel,
+                Action::Open(..) => return Err("no installed app has that name".into()),
                 _ => {}
             }
             Ok(())

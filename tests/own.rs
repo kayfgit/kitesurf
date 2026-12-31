@@ -19,7 +19,7 @@ use kitesurf::runner::{Check, Desk, Needs, Outcome, Person, Runner};
 use kitesurf::screen::Rect;
 use kitesurf::settings::Settings;
 use kitesurf::win::picture::pixels;
-use kitesurf::win::{Com, desk::WinDesk, guard, hands, windows_list};
+use kitesurf::win::{Com, desk::WinDesk, guard, hands, monitors, windows_list};
 
 /// Set as an argument, this test's own exe shows this window, because Kitesurf never touches its own.
 const SHOW: &str = "KITESURF_TEST_WINDOW";
@@ -169,6 +169,57 @@ fn works_behind_the_users_window() {
     let answer = format!("look|click {},{} \"nothing\"|done ok", 400, 200);
     let (needs, _) = work(&answer, window, theirs);
     assert_eq!((needs, windows_list::title(window).as_str()), (vec![Needs::Nothing], "Pressed the empty part"));
+}
+
+/// One for each of them, as nearly everyone with two monitors would do it. Without a second one, there's nothing to
+/// test: CI has none.
+#[test]
+#[ignore = "uses the screen"]
+fn works_on_another_monitor() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return show_window(&title);
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let all = monitors::all();
+    let [main, second, ..] = all.as_slice() else { return eprintln!("there's only one monitor here") };
+    println!("{all:?}");
+    let (_claudes, window) = Window::open("Claudes", "works_on_another_monitor");
+    let (_theirs, theirs) = Window::open("Theirs", "works_on_another_monitor");
+
+    assert_eq!(monitors::of(window), *main);
+    let answers = r#"place W2 M2|click 1;type "there";click 2 "Plus one"|look|done ok"#;
+    let (needs, mut desk) = work(answers, window, theirs);
+    assert_eq!(needs, [Needs::Nothing; 4]);
+    let seen = desk.observe(true).unwrap();
+    assert_eq!((seen.title.as_str(), monitors::of(window)), ("Pressed plus", second.clone()));
+    assert_eq!((seen.monitors.front, seen.monitors.all.len()), (1, all.len()));
+    assert!(seen.describe().contains("on M2"), "{}", seen.describe());
+    let area = seen.picture.as_ref().unwrap().area;
+    assert_eq!(area.overlap(second.area), area, "all of it is on that monitor");
+    let (x, y) = seen.control(2).unwrap().rect.center();
+    let around = Rect { left: x - 60, top: y - 40, right: x + 60, bottom: y + 40 };
+    let on_screen = pixels(around, 120, 80).unwrap();
+    let (dx, dy) = (3 * second.percent / 100, 12 * second.percent / 100);
+    let shade = on_screen[(((40 + dy) * 120 + 60 + dx) * 4) as usize];
+    assert!(shade < 40, "its cursor is there too: {shade}");
+
+    // Borrowed for a moment, and then the user has theirs back.
+    let keys = Action::Key(kitesurf::action::Chord::parse("ctrl+a").unwrap());
+    assert_eq!(desk.needs(&keys, &seen), Needs::Hands);
+    desk.target(&keys, &seen);
+    desk.perform(&keys, &seen).unwrap();
+    assert_eq!(windows_list::front(), Some(window));
+    desk.observe(false).unwrap();
+    assert_eq!(windows_list::front(), Some(theirs));
+    drop(desk);
+
+    // One that fills its monitor fills the other one too.
+    unsafe { _ = ShowWindow(window, SW_MAXIMIZE) };
+    sleep(Duration::from_millis(400));
+    monitors::put(window, main).unwrap();
+    sleep(Duration::from_millis(400));
+    assert_eq!((windows_list::bounds(window).width(), monitors::of(window)), (main.room.width(), main.clone()));
 }
 
 /// Most apps are one of these inside. They stop updating once nothing of them can be seen.

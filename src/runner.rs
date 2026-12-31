@@ -139,7 +139,7 @@ impl Typing {
                 // Any other key can change what's there in ways that aren't known here.
                 *self = Self { text: String::new(), in_run_box: opens || (self.in_run_box && !ends) };
             }
-            Action::Open(_) | Action::Switch(_) => *self = Self::default(),
+            Action::Open(..) | Action::Switch(_) | Action::Place(..) => *self = Self::default(),
             Action::Press(..) | Action::Drag(_) => self.text.clear(),
             _ => {}
         }
@@ -576,7 +576,7 @@ fn change(action: &Action, seen: &Observation, focus: &str, before: &str, matter
             let was = control.map(|control| format!("{}, which was {}", summarize(action, seen), quoted(&control.value)));
             was.or_else(|| matters.cloned())
         }
-        Action::Open(_) | Action::Drag(_) => Some(summarize(action, seen)),
+        Action::Open(..) | Action::Drag(_) => Some(summarize(action, seen)),
         _ => matters.cloned(),
     }
 }
@@ -601,7 +601,8 @@ fn simplify(action: &Action, seen: &Observation) -> String {
     let summary = summarize(action, seen);
     let after = |verb: &str| summary.strip_prefix(verb).unwrap_or_default().to_owned();
     match action {
-        Action::Open(_) => format!("Opening{}", after("Open")),
+        Action::Open(..) => format!("Opening{}", after("Open")),
+        Action::Place(..) => format!("Moving{}", after("Move")),
         Action::Switch(_) => format!("Switching{}", after("Switch")),
         Action::Press(..) => {
             let name = ["Click", "Double-click", "Right-click"].iter().find_map(|verb| summary.strip_prefix(verb));
@@ -619,14 +620,12 @@ fn simplify(action: &Action, seen: &Observation) -> String {
 
 /// An action in words, for the person.
 pub fn summarize(action: &Action, seen: &Observation) -> String {
+    let window =
+        |number: usize| number.checked_sub(1).and_then(|i| seen.windows.get(i)).map_or("a window".into(), |title| short(title));
     match action {
-        Action::Open(name) => format!("Open {}", short(name)),
-        Action::Switch(number) => {
-            format!(
-                "Switch to {}",
-                number.checked_sub(1).and_then(|i| seen.windows.get(i)).map_or("a window".into(), |title| short(title))
-            )
-        }
+        Action::Open(name, _) => format!("Open {}", short(name)),
+        Action::Switch(number) => format!("Switch to {}", window(*number)),
+        Action::Place(number, _) => format!("Move {} to another monitor", window(*number)),
         Action::Press(press, spot) => {
             let verb = match press {
                 Press::Click => "Click",

@@ -34,10 +34,12 @@ pub enum Direction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// Start an app by name, or open a web address.
-    Open(String),
+    /// Start an app by name, or open a web address, maybe on a certain monitor.
+    Open(String, Option<usize>),
     /// Bring an open window to the front.
     Switch(usize),
+    /// Move an open window to a monitor.
+    Place(usize, usize),
     Press(Press, Spot),
     /// Hold the left button at the first of these, and let go at the last.
     Drag(Vec<Stop>),
@@ -171,6 +173,11 @@ fn key_code(name: &str) -> Option<u16> {
     (1..=24).contains(&number).then(|| 0x6F + number)
 }
 
+/// "W2" or "w2", but not "2": that could be a control.
+fn numbered(text: &str, letter: char) -> Option<usize> {
+    text.trim().strip_prefix([letter, letter.to_ascii_lowercase()])?.parse().ok()
+}
+
 /// Reads one line. Err holds what to tell Claude about a line that makes no sense; None is a blank line.
 pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
     let line = line.trim();
@@ -187,8 +194,16 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
         Some(Action::Press(press, spot))
     };
     let action = match verb.to_ascii_lowercase().as_str() {
-        "open" => text(argument).map(Action::Open),
+        "open" => {
+            let there = argument.rsplit_once(" on ").and_then(|(name, monitor)| Some((name, numbered(monitor, 'M')?)));
+            let (name, monitor) = there.map_or((argument, None), |(name, monitor)| (name.trim(), Some(monitor)));
+            text(name).map(|name| Action::Open(name, monitor))
+        }
         "switch" => argument.trim_start_matches(['W', 'w']).parse().ok().map(Action::Switch),
+        "place" => argument.split_once(char::is_whitespace).and_then(|(window, monitor)| {
+            let monitor = monitor.trim().trim_start_matches("on ").trim_start_matches("to ");
+            Some(Action::Place(numbered(window, 'W')?, numbered(monitor, 'M')?))
+        }),
         "click" => press(Press::Click),
         "doubleclick" => press(Press::Double),
         "rightclick" => press(Press::Right),
@@ -374,7 +389,12 @@ mod tests {
 
     #[test]
     fn reads_every_action() {
-        assert_eq!(action("open notepad"), Action::Open("notepad".into()));
+        assert_eq!(action("open notepad"), Action::Open("notepad".into(), None));
+        assert_eq!(action("open notepad on M2"), Action::Open("notepad".into(), Some(2)));
+        assert_eq!(action("open Hands on Math"), Action::Open("Hands on Math".into(), None));
+        assert_eq!(action("place W2 M1"), Action::Place(2, 1));
+        assert_eq!(action("place w2 on m3"), Action::Place(2, 3));
+        assert!(parse_line("place 2 1").unwrap().is_err() && parse_line("place W2").unwrap().is_err());
         assert_eq!(action("switch W2"), Action::Switch(2));
         assert_eq!(action("click 12"), Action::Press(Press::Click, Spot::Control(12)));
         assert_eq!(action("doubleclick 3"), Action::Press(Press::Double, Spot::Control(3)));

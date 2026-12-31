@@ -113,12 +113,94 @@ impl Picture {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Monitor {
+    pub area: Rect,
+    /// Without the taskbar.
+    pub room: Rect,
+    pub is_main: bool,
+    /// How large things are shown there.
+    pub percent: i32,
+}
+
+impl Monitor {
+    /// The same place here as a window has on another monitor, with all of it in sight.
+    pub fn moved(&self, window: Rect, from: &Self) -> Rect {
+        let sized = |size: i32| (i64::from(size) * i64::from(self.percent) / i64::from(from.percent.max(1))) as i32;
+        let (width, height) = (sized(window.width()).min(self.room.width()), sized(window.height()).min(self.room.height()));
+        // What's in the middle stays there, and what's at an edge stays at it.
+        let along = |at: i32, size: i32, start: i32, room: i32, new_size: i32, new_start: i32, new_room: i32| {
+            let (free, new_free) = (i64::from(room - size), i64::from(new_room - new_size));
+            let part = i64::from(at - start).clamp(0, free.max(0));
+            new_start + if free > 0 { (new_free * part / free) as i32 } else { 0 }
+        };
+        let (old, new) = (from.room, self.room);
+        let left = along(window.left, window.width(), old.left, old.width(), width, new.left, new.width());
+        let top = along(window.top, window.height(), old.top, old.height(), height, new.top, new.height());
+        Rect { left, top, right: left + width, bottom: top + height }
+    }
+}
+
+/// What's where, for someone with more than one monitor. Empty for everyone else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Monitors {
+    pub all: Vec<Monitor>,
+    /// Which one each open window is on, counted from 0.
+    pub windows: Vec<usize>,
+    pub front: usize,
+    /// The one the user's mouse is on.
+    pub user: usize,
+}
+
+impl Monitors {
+    /// Claude knows them as M1, M2 and so on.
+    pub fn get(&self, number: usize) -> Result<&Monitor, String> {
+        let monitor = number.checked_sub(1).and_then(|index| self.all.get(index));
+        monitor.ok_or_else(|| match self.all.len() {
+            0 | 1 => "there's only one monitor".into(),
+            count => format!("there's no monitor M{number}, only M1 to M{count}"),
+        })
+    }
+
+    /// One that the user isn't on.
+    pub fn other(&self) -> Option<&Monitor> {
+        self.all.iter().enumerate().find(|(index, _)| *index != self.user).map(|(_, monitor)| monitor)
+    }
+
+    fn on(&self, monitor: Option<&usize>) -> String {
+        monitor.filter(|_| self.all.len() > 1).map_or_else(String::new, |index| format!(" on M{}", index + 1))
+    }
+
+    fn describe(&self) -> String {
+        let [main, others @ ..] = self.all.as_slice() else { return String::new() };
+        if others.is_empty() {
+            return String::new();
+        }
+        let mut out = format!("Monitors: M1 {}x{}, the main one", main.area.width(), main.area.height());
+        for (index, Monitor { area, .. }) in others.iter().enumerate() {
+            let side = match () {
+                () if area.left >= main.area.right => "right of",
+                () if area.right <= main.area.left => "left of",
+                () if area.bottom <= main.area.top => "above",
+                () => "below",
+            };
+            _ = write!(out, "; M{} {}x{}, {side} M1", index + 2, area.width(), area.height());
+        }
+        _ = writeln!(out, ". The user is on M{}.", self.user + 1);
+        out.push_str(
+            "Also possible with these, if the user wants something on a certain monitor: place W1 M2 moves an open window to one, and goes on with that window; open NAME on M2 opens something there. Tell the user left, right or main, and not M2.\n",
+        );
+        out
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Observation {
     pub app: String,
     pub title: String,
     pub controls: Vec<Control>,
     /// Titles of the open windows, front to back.
     pub windows: Vec<String>,
+    pub monitors: Monitors,
     pub picture: Option<Picture>,
     /// Another from a moment earlier, if the screen keeps changing, so that Claude can see how.
     pub earlier: Option<Picture>,
@@ -240,7 +322,8 @@ impl Observation {
             out.push_str("The window in front is off limits: you can't see or use it. Switch to another window, or stop.\n");
             return out;
         }
-        _ = writeln!(out, "In front: \"{}\" ({})", one_line(&self.title), self.app);
+        let here = self.monitors.on(Some(&self.monitors.front));
+        _ = writeln!(out, "In front: \"{}\" ({}){here}", one_line(&self.title), self.app);
         for (index, control) in self.controls.iter().enumerate() {
             _ = write!(out, "[{}] {} \"{}\"", index + 1, control.role.word(), control.name);
             if !control.value.is_empty() {
@@ -255,13 +338,15 @@ impl Observation {
         } else if !self.controls.iter().any(|control| control.focused) {
             out.push_str("Nothing in the list has the keyboard, so typing may go nowhere: click a field first.\n");
         }
-        if self.windows.len() > 1 {
+        if self.windows.len() > 1 || self.monitors.all.len() > 1 && !self.windows.is_empty() {
             out.push_str("Open windows:");
             for (index, title) in self.windows.iter().enumerate() {
-                _ = write!(out, " W{} \"{}\"", index + 1, one_line(title));
+                let there = self.monitors.on(self.monitors.windows.get(index));
+                _ = write!(out, " W{} \"{}\"{there}", index + 1, one_line(title));
             }
             out.push('\n');
         }
+        out.push_str(&self.monitors.describe());
         out
     }
 }
@@ -275,6 +360,47 @@ mod tests {
     fn control(role: Role, name: &str, left: i32) -> Control {
         let rect = Rect { left, top: 10, right: left + 50, bottom: 30 };
         Control { role, name: name.into(), value: String::new(), rect, focused: false, source: 0 }
+    }
+
+    fn monitor(left: i32, top: i32, width: i32, height: i32) -> Monitor {
+        let area = Rect { left, top, right: left + width, bottom: top + height };
+        Monitor { area, room: Rect { bottom: area.bottom - 40, ..area }, is_main: (left, top) == (0, 0), percent: 100 }
+    }
+
+    #[test]
+    fn windows_keep_their_place_on_another_monitor() {
+        let (main, small) = (monitor(0, 0, 1920, 1080), monitor(-1280, 100, 1280, 720));
+        let window = |left, top, right, bottom| Rect { left, top, right, bottom };
+        assert_eq!(small.moved(window(0, 0, 640, 400), &main), window(-1280, 100, -640, 500), "in the corner");
+        assert_eq!(small.moved(window(1280, 640, 1920, 1040), &main), window(-640, 380, 0, 780), "in the other corner");
+        assert_eq!(small.moved(window(640, 320, 1280, 720), &main), window(-960, 240, -320, 640), "in the middle");
+        assert_eq!(small.moved(window(0, 0, 1920, 1040), &main), small.room, "as large as there's room for");
+        assert_eq!(small.moved(window(-300, -50, 340, 350), &main).left, -1280, "all of it in sight");
+        let sharp = Monitor { percent: 200, ..monitor(1920, 0, 3840, 2160) };
+        assert_eq!(sharp.moved(window(0, 0, 640, 400), &main), window(1920, 0, 3200, 800), "looks as large as before");
+        assert_eq!(main.moved(sharp.moved(window(0, 0, 640, 400), &main), &sharp), window(0, 0, 640, 400), "and back");
+    }
+
+    #[test]
+    fn only_several_monitors_are_mentioned() {
+        let mut seen = Observation { title: "Page".into(), app: "a.exe".into(), ..Observation::default() };
+        seen.windows = vec!["Page".into(), "Notes".into()];
+        seen.monitors = Monitors { all: vec![monitor(0, 0, 1920, 1080)], windows: vec![0, 0], ..Monitors::default() };
+        let alone = Observation { monitors: Monitors::default(), ..seen.clone() }.describe();
+        assert_eq!(seen.describe(), alone);
+        assert!(seen.monitors.get(2).is_err() && seen.monitors.other().is_none());
+
+        seen.monitors.all.extend([monitor(-1280, 0, 1280, 720), monitor(0, -1080, 1920, 1080)]);
+        seen.monitors.windows = vec![1, 0];
+        seen.monitors.front = 1;
+        let text = seen.describe();
+        assert!(text.contains("In front: \"Page\" (a.exe) on M2\n"), "{text}");
+        assert!(text.contains("W1 \"Page\" on M2 W2 \"Notes\" on M1\n"), "{text}");
+        let monitors = "M1 1920x1080, the main one; M2 1280x720, left of M1; M3 1920x1080, above M1. The user is on M1.";
+        assert!(text.contains(monitors), "{text}");
+        assert_eq!(seen.monitors.other(), Some(&seen.monitors.all[1]));
+        assert_eq!(seen.monitors.get(3), Ok(&seen.monitors.all[2]));
+        assert!(seen.monitors.get(4).is_err() && seen.monitors.get(0).is_err());
     }
 
     #[test]

@@ -16,6 +16,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
+use super::monitors;
 use super::paint::{paint, prepare};
 use super::windows_list::whole_screen;
 use crate::ink::{Bounds, Change, Clock, Draft, Kind, Mark, Point, Shape, Stage};
@@ -167,7 +168,7 @@ fn run(ready: impl FnOnce(bool)) {
     ready(true);
     let mut show = Show { drawing, cross, surface: None, was_moving: false, hovered: None };
     let mut streaks = trails.map(|window| Streak { window, surface: None, run: None });
-    let mut pointer = Pointer { window: pointer, is_painted: false, way: None };
+    let mut pointer = Pointer { window: pointer, painted_for: 0, way: None };
     let mut has_drawn = false;
     let mut message = MSG::default();
     unsafe {
@@ -354,16 +355,20 @@ fn present(window: HWND, surface: &Surface, place: POINT) {
 /// Kitesurf's own cursor: black with a white edge, so that nobody takes it for theirs.
 struct Pointer {
     window: HWND,
-    is_painted: bool,
+    /// For how large things are shown where it is, in percent.
+    painted_for: i32,
     way: Option<Path>,
 }
 
 impl Pointer {
     fn start(&mut self, way: Option<Path>) {
-        if way.is_none() {
+        if let Some(way) = way {
+            let percent = monitors::at(way.at(1.0)).percent;
+            if percent != self.painted_for {
+                self.paint(way, percent);
+            }
+        } else {
             unsafe { _ = ShowWindow(self.window, SW_HIDE) };
-        } else if !self.is_painted {
-            self.paint(way);
         }
         self.way = way;
         unsafe {
@@ -373,9 +378,8 @@ impl Pointer {
         self.tick();
     }
 
-    fn paint(&mut self, way: Option<Path>) {
-        // As tall as the drawing needs on a normal screen, and larger on larger ones.
-        let large = (whole_screen().height() as f32 / 1080.0).max(1.0);
+    fn paint(&mut self, way: Path, percent: i32) {
+        let large = percent as f32 / 100.0;
         // An arrow like everyone's, with its tip in the corner.
         const ARROW: [(f32, f32); 7] =
             [(2.0, 2.0), (2.0, 25.0), (7.6, 19.8), (11.6, 28.6), (15.8, 26.7), (11.9, 18.2), (19.6, 18.2)];
@@ -393,9 +397,9 @@ impl Pointer {
         let part = Rect { left: 0, top: 0, right: (23.0 * large) as i32, bottom: (32.0 * large) as i32 };
         let Some(mut surface) = Surface::new(part.width(), part.height()) else { return };
         paint(&[Mark { shape, drawn: 1.0, solid: 1.0 }], part, surface.pixels());
-        let (x, y) = way.map_or((0, 0), |way| way.at(0.0));
+        let (x, y) = way.at(0.0);
         present(self.window, &surface, POINT { x: x - 2, y: y - 2 });
-        self.is_painted = true;
+        self.painted_for = percent;
     }
 
     fn tick(&mut self) {

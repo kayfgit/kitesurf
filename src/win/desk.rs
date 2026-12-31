@@ -16,14 +16,14 @@ use super::own::{self, Offer};
 use super::picture::Source;
 use super::reader::{Reader, place};
 use super::windows_list as open_windows;
-use super::{hands, overlay, picture};
+use super::{hands, monitors, overlay, picture};
 use crate::action::{Action, Chord, Direction, Press, Spot, Stop};
 use crate::apps::{find, web_address};
 use crate::ink::Change;
 use crate::note;
 use crate::risk::{Target, off_limits, pressed};
 use crate::runner::{Desk, Needs};
-use crate::screen::{Observation, Picture, Rect, Role, tidy};
+use crate::screen::{Monitors, Observation, Picture, Rect, Role, tidy};
 use crate::settings::Settings;
 use crate::trail::{Path, Style};
 use crate::watch::{self, SMALL};
@@ -51,13 +51,19 @@ pub struct WinDesk {
     puts_mouse_back: bool,
     /// None if it only uses the user's mouse.
     own: Option<Own>,
+    monitors: Monitors,
+    /// Whether what it opens goes to a monitor the user isn't on.
+    elsewhere: bool,
+    /// Where the user's mouse was when they asked.
+    user: (i32, i32),
 }
 
 /// What it takes to work next to the user.
 #[derive(Default)]
 struct Own {
-    /// The window Claude works in, wherever the user goes.
+    /// The window Claude works in, wherever the user goes, and its program.
     window: Option<HWND>,
+    process: u32,
     /// The one that was in front before the first action since the last look.
     front: Option<HWND>,
     /// Where Kitesurf's own cursor is.
@@ -68,6 +74,8 @@ struct Own {
     way: Option<Way>,
     /// The user's window, while Claude's had to be in front.
     lent: Option<HWND>,
+    /// Going back to it wouldn't close anything, as it could with a menu that was just opened.
+    can_go_back: bool,
 }
 
 /// How an action gets done.
@@ -106,6 +114,9 @@ impl WinDesk {
             glide: Duration::from_millis(settings.mouse_glide.into()),
             puts_mouse_back: settings.mouse_return,
             own: settings.own_mouse.then(Own::default),
+            monitors: Monitors::default(),
+            elsewhere: settings.other_monitor,
+            user: hands::cursor(),
         })
     }
 
@@ -148,7 +159,22 @@ impl WinDesk {
         let is_gone = own.window.is_none_or(|window| !open_windows::is_open(window));
         let opened = !user_acted && before.is_some() && front != before && front.is_some();
         if is_gone || opened {
-            (own.window, own.field) = (front, None);
+            // Some apps start with a window that soon makes way for another. The user may be in front already.
+            let next = || open_windows::open().into_iter().find(|window| open_windows::process(*window) == own.process);
+            let next = if is_gone && own.process != 0 { next().or(front) } else { front };
+            (own.window, own.field) = (next, None);
+        }
+        own.process = own.window.map_or(0, open_windows::process);
+    }
+
+    /// The user goes on in their window as soon as Claude's doesn't need the keyboard anymore, if both can be seen.
+    fn give_back(&mut self) {
+        let window = self.window();
+        let Some((own, window)) = self.own.as_mut().zip(window) else { return };
+        let Some(theirs) = own.lent.filter(|_| own.can_go_back && open_windows::front() == Some(window)) else { return };
+        if apart(theirs, window) && open_windows::popups(window).is_empty() && open_windows::is_open(theirs) {
+            open_windows::bring_to_front(theirs);
+            own.lent = None;
         }
     }
 
@@ -167,7 +193,7 @@ impl WinDesk {
         let listens = !(browser && open_windows::is_hidden(main));
         let messages = |to: Option<HWND>| to.filter(|_| listens).map(Way::Messages);
         let way = match action {
-            Action::Switch(_) | Action::Wait(_) => Some(Way::Nothing),
+            Action::Switch(_) | Action::Place(..) | Action::Wait(_) => Some(Way::Nothing),
             Action::Press(press, spot) => {
                 let control = if let Spot::Control(number) = spot { seen.control(*number) } else { None };
                 let element = control.and_then(|control| self.elements.get(control.source));
@@ -311,8 +337,49 @@ impl WinDesk {
         off_limits(&open_windows::program(window), &self.off_limits)
     }
 
-    fn open(&mut self, name: &str) -> Result<(), String> {
-        let before = in_front();
+    /// What's where. With a single monitor there's nothing to tell apart.
+    fn look_at_monitors(&self, front: Option<HWND>) -> Monitors {
+        let all = monitors::all();
+        if all.len() < 2 {
+            return Monitors::default();
+        }
+        let index = |monitor| all.iter().position(|other| *other == monitor).unwrap_or(0);
+        let windows = self.windows.iter().map(|window| index(monitors::of(*window))).collect();
+        // Without a cursor of its own, Kitesurf may have moved the user's.
+        let user = index(monitors::at(if self.own.is_some() { hands::cursor() } else { self.user }));
+        Monitors { windows, front: front.map_or(0, |window| index(monitors::of(window))), user, all }
+    }
+
+    fn place(&mut self, number: usize, monitor: usize) -> Result<(), String> {
+        let window = number.checked_sub(1).and_then(|index| self.windows.get(index)).copied();
+        let window = window.ok_or("there's no window with that number")?;
+        let monitor = self.monitors.get(monitor)?.clone();
+        if self.is_off_limits(window) {
+            return Err("that window is off limits".into());
+        }
+        let theirs = open_windows::front();
+        monitors::put(window, &monitor)?;
+        self.go_on_in(window, theirs)
+    }
+
+    /// Works in this window from now on. With a cursor of its own, the user keeps the one they had in front.
+    fn go_on_in(&mut self, window: HWND, theirs: Option<HWND>) -> Result<(), String> {
+        let Some(own) = &mut self.own else {
+            let came = open_windows::front() == Some(window) || open_windows::bring_to_front(window);
+            return if came { Ok(()) } else { Err("Windows didn't let it come to the front".into()) };
+        };
+        (own.window, own.process, own.field, own.front) = (Some(window), open_windows::process(window), None, None);
+        // On top of each other, theirs would hide what Claude works in.
+        let left = |theirs: &HWND| *theirs != window && open_windows::front() != Some(*theirs) && apart(*theirs, window);
+        if let Some(theirs) = theirs.filter(left) {
+            open_windows::bring_to_front(theirs);
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, name: &str, monitor: Option<usize>) -> Result<(), String> {
+        let chosen = monitor.map(|number| self.monitors.get(number)).transpose()?.cloned();
+        let (before, theirs, known) = (in_front(), open_windows::front(), open_windows::open());
         if let Some(address) = web_address(name) {
             note!("open", "the web address {address}");
             run(&address)?;
@@ -323,8 +390,19 @@ impl WinDesk {
             installed.open(index)?;
         }
         // It may already be in front with the same title, so not finding a change isn't a failure.
-        wait_for(Duration::from_secs(6), || in_front() != before);
-        Ok(())
+        let changed = wait_for(Duration::from_secs(6), || in_front() != before);
+        let Some(window) = open_windows::front() else { return Ok(()) };
+        let is_new = changed && !known.contains(&window);
+        let goal = chosen.clone().or_else(|| self.monitors.other().filter(|_| self.elsewhere && is_new).cloned());
+        let Some(goal) = goal else {
+            return if is_new && self.own.is_some() { self.go_on_in(window, theirs) } else { Ok(()) };
+        };
+        if !changed {
+            return Err("nothing new came to the front, so nothing was moved to that monitor".into());
+        }
+        sleep(Duration::from_millis(150)); // Many go back to where they were last, right after they open.
+        monitors::put(window, &goal)?;
+        self.go_on_in(window, theirs)
     }
 
     fn press(&mut self, press: Press, spot: Spot, seen: &Observation) -> Result<(), String> {
@@ -511,19 +589,23 @@ impl Desk for WinDesk {
 
     fn observe(&mut self, picture: bool) -> Result<Observation, String> {
         self.choose_window();
+        self.give_back();
         // Before `forget`, because the user may go on with something until then.
         self.uncover()?;
         guard::forget();
         self.windows = open_windows::open();
         self.elements.clear();
         self.expected = self.window();
+        self.monitors = self.look_at_monitors(self.expected);
+        let monitors = self.monitors.clone();
         let drawing = overlay::describe(self.expected);
         let Some(window) = self.expected else {
-            return Ok(Observation { title: "nothing, only the desktop".into(), drawing, ..Observation::default() });
+            return Ok(Observation { title: "nothing, only the desktop".into(), drawing, monitors, ..Observation::default() });
         };
         // An off limits window's title can say a lot too.
         let shown = |window: &HWND| if self.is_off_limits(*window) { "(private)".into() } else { open_windows::title(*window) };
-        let mut seen = Observation { drawing, windows: self.windows.iter().map(shown).collect(), ..Observation::default() };
+        let mut seen =
+            Observation { drawing, monitors, windows: self.windows.iter().map(shown).collect(), ..Observation::default() };
         if self.is_off_limits(window) {
             seen.off_limits = true;
             return Ok(seen);
@@ -598,6 +680,7 @@ impl Desk for WinDesk {
                 overlay::cursor(None);
                 if let Some(own) = &mut self.own {
                     (own.at, own.field) = (None, None);
+                    own.can_go_back = !matches!(action, Action::Press(..));
                 }
             }
             _ => {}
@@ -610,7 +693,8 @@ impl Desk for WinDesk {
         }
         let go_on = || !STOP.load(SeqCst);
         let result = match action {
-            Action::Open(name) => self.open(name),
+            Action::Open(name, monitor) => self.open(name, *monitor),
+            Action::Place(window, monitor) => self.place(*window, *monitor),
             Action::Switch(number) => {
                 let window = number
                     .checked_sub(1)
@@ -726,6 +810,11 @@ fn takes_picture(chord: Chord) -> bool {
 /// A window, for the log.
 fn about(window: HWND) -> String {
     format!("\"{}\" ({}, {})", open_windows::title(window), open_windows::program(window), open_windows::class(window))
+}
+
+/// Neither of them covers any of the other.
+fn apart(one: HWND, other: HWND) -> bool {
+    open_windows::bounds(one).overlap(open_windows::bounds(other)).is_empty()
 }
 
 fn in_front() -> Option<(usize, String)> {
