@@ -1,0 +1,245 @@
+//! Working next to the user on a real screen: while their window stays in front and covers everything, Kitesurf
+//! presses, types and looks in the one behind it. It opens windows for a few seconds, so it only runs when asked
+//! for: `cargo test --test own -- --ignored --test-threads=1`.
+#![cfg(windows)]
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, w};
+
+use kitesurf::action::{Action, Press, Spot};
+use kitesurf::brain::{ClaudeCode, Launch};
+use kitesurf::runner::{Check, Desk, Needs, Outcome, Person, Runner};
+use kitesurf::screen::Rect;
+use kitesurf::settings::Settings;
+use kitesurf::win::picture::pixels;
+use kitesurf::win::{Com, desk::WinDesk, guard, hands, windows_list};
+
+/// Set as an argument, this test's own exe shows this window, because Kitesurf never touches its own.
+const SHOW: &str = "KITESURF_TEST_WINDOW";
+/// Starts like the class of a window that listens to messages.
+const CLASS: PCWSTR = w!("WindowsForms10.Kitesurf");
+const PLUS: usize = 1;
+
+unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match message {
+            WM_COMMAND if (wparam.0 & 0xFFFF) == PLUS => _ = SetWindowTextW(window, w!("Pressed plus")),
+            WM_LBUTTONDOWN => _ = SetWindowTextW(window, w!("Pressed the empty part")),
+            WM_DESTROY => PostQuitMessage(0),
+            _ => return DefWindowProcW(window, message, wparam, lparam),
+        }
+    }
+    LRESULT(0)
+}
+
+fn show_window(title: &str) {
+    unsafe {
+        _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), lpszClassName: CLASS, ..Default::default() });
+        // The user's window covers the other one.
+        let (at, width, height) = if title == "Theirs" { (40, 900, 700) } else { (100, 460, 290) };
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let window =
+            CreateWindowExW(WS_EX_TOPMOST, CLASS, &HSTRING::from(title), style, at, at, width, height, None, None, None, None)
+                .unwrap();
+        let child = |class: PCWSTR, name: PCWSTR, y: i32, id: usize| {
+            let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
+            let menu = Some(HMENU(id as *mut _));
+            _ = CreateWindowExW(WS_EX_CLIENTEDGE, class, name, style, 20, y, 300, 40, Some(window), menu, None, None);
+        };
+        child(w!("EDIT"), w!(""), 20, 9);
+        if title != "Theirs" {
+            child(w!("BUTTON"), w!("Plus one"), 70, PLUS);
+        }
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+struct Window(Child);
+
+impl Window {
+    fn open(title: &str, test: &str) -> (Self, HWND) {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--ignored", "--exact", test, "--nocapture"]).env(SHOW, title).stdout(Stdio::null());
+        (Self(command.spawn().unwrap()), find(title))
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        _ = self.0.kill();
+        _ = self.0.wait();
+    }
+}
+
+fn find(title: &str) -> HWND {
+    let window = (0..150).find_map(|_| {
+        sleep(Duration::from_millis(100));
+        windows_list::open().into_iter().find(|window| windows_list::title(*window).starts_with(title))
+    });
+    window.unwrap_or_else(|| panic!("{title} opens"))
+}
+
+/// Never touches the PC, and remembers when that would have been needed.
+#[derive(Default)]
+struct Busy(Vec<Needs>);
+
+impl Person for Busy {
+    fn show(&mut self, _: &str, _: &str) {}
+    fn confirm(&mut self, _: &Check) -> bool {
+        true
+    }
+    fn step_aside(&mut self, needs: Needs) -> bool {
+        self.0.push(needs);
+        false
+    }
+}
+
+/// What the stand-in for Claude answers is done in `window` while `theirs` is in front.
+fn work(answers: &str, window: HWND, theirs: HWND) -> (Vec<Needs>, WinDesk) {
+    assert!(windows_list::bring_to_front(window), "Claude's window is in front first");
+    let mut desk = WinDesk::new(&Settings { own_mouse: true, mouse_trail_recorded: true, ..Settings::default() }, None).unwrap();
+    desk.observe(false).unwrap();
+    assert!(windows_list::bring_to_front(theirs), "and then the user goes elsewhere");
+    unsafe { std::env::set_var("KITESURF_TEST_ANSWERS", answers) };
+    let program = PathBuf::from(env!("CARGO_BIN_EXE_kitesurf")).with_file_name("examples").join("fake-claude.exe");
+    let mut brain = ClaudeCode::start(&Launch { program: program.into(), model: "m".into(), system: "s".into() }).unwrap();
+    let (mut person, before) = (Busy::default(), hands::cursor());
+    let outcome =
+        Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &guard::STOP, ask_before: &[] }.run("test");
+    assert_eq!(outcome, Outcome::Done("ok".into()));
+    sleep(Duration::from_millis(300));
+    assert_eq!(hands::cursor(), before, "the user's mouse wasn't touched");
+    assert_eq!(windows_list::front(), Some(theirs), "and neither was their window");
+    (person.0, desk)
+}
+
+/// As a BMP, which needs nothing but its header, to look at it.
+fn keep(pixels: &[u8], width: u32, height: i32) {
+    let mut file = b"BM".to_vec();
+    for number in [54 + pixels.len() as u32, 0, 54, 40, width, -height as u32, 0x20_0001, 0, 0, 0, 0, 0, 0] {
+        file.extend(number.to_le_bytes());
+    }
+    file.extend(pixels);
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("screen");
+    _ = std::fs::create_dir_all(&folder);
+    _ = std::fs::write(folder.join("own-cursor.bmp"), file);
+}
+
+#[test]
+#[ignore = "uses the screen"]
+fn works_behind_the_users_window() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return show_window(&title);
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let (_claudes, window) = Window::open("Claudes", "works_behind_the_users_window");
+    let (_theirs, theirs) = Window::open("Theirs", "works_behind_the_users_window");
+    let (needs, mut desk) = work(r#"click 1;type "olá, 100% ok";click 2 "Plus one"|look|done ok"#, window, theirs);
+    assert_eq!(needs, [Needs::Nothing; 3]);
+    let seen = desk.observe(true).unwrap();
+    assert_eq!(seen.title, "Pressed plus");
+    // Its cursor stands on the button, black with a white edge, over the user's window.
+    let (x, y) = seen.control(2).unwrap().rect.center();
+    let around = Rect { left: x - 60, top: y - 40, right: x + 60, bottom: y + 40 };
+    let on_screen = pixels(around, 120, 80).unwrap();
+    let at = |dx: i32, dy: i32| on_screen[(((40 + dy) * 120 + 60 + dx) * 4) as usize];
+    keep(&on_screen, 120, 80);
+    assert!(at(3, 12) < 40, "black inside: {}", at(3, 12));
+    assert!((-2..4).any(|dx| at(dx, 12) > 200), "and white around it");
+    assert_eq!(seen.control(1).unwrap().value, "olá, 100% ok", "{}", seen.describe());
+    let picture = seen.picture.as_ref().expect("a picture of the covered window");
+    assert!(picture.width < 500, "of that window, and not of theirs: {}", picture.width);
+    let field = &seen.control(1).unwrap().rect;
+    let (x, y) = (field.left - picture.area.left + 200, field.top - picture.area.top + 20);
+    assert!(picture.light[(y * picture.width + x) as usize] > 200, "with its white field in it");
+    // An empty part is only known by its place.
+    let answer = format!("look|click {},{} \"nothing\"|done ok", 400, 200);
+    let (needs, _) = work(&answer, window, theirs);
+    assert_eq!((needs, windows_list::title(window).as_str()), (vec![Needs::Nothing], "Pressed the empty part"));
+}
+
+/// Most apps are one of these inside. They stop updating once nothing of them can be seen.
+#[test]
+#[ignore = "uses the screen"]
+fn works_in_a_browser_behind() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return show_window(&title);
+    }
+    let edge = std::env::var("ProgramFiles(x86)").unwrap() + r"\Microsoft\Edge\Application\msedge.exe";
+    if !std::path::Path::new(&edge).exists() {
+        return eprintln!("there's no Edge here");
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let folder = std::env::temp_dir().join(format!("kitesurf-own-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let page = folder.join("page.html");
+    let html = "<!doctype html><title>Page</title><body style='background:#fff'><button id=b>Press me</button><button id=n>count 0</button>
+        <form onsubmit='s++;show();return false'><input id=t aria-label=Name></form><script>let c=0,s=0;const at=i=>document.getElementById(i);
+        function show(){at('n').textContent='count '+c;document.title=`Page ${c} ${s} ${at('t').value}`}at('b').onclick=()=>{c++;show()};at('t').oninput=show</script>";
+    std::fs::write(&page, html).unwrap();
+    let mut command = Command::new(edge);
+    command.arg(format!("--user-data-dir={}", folder.join("profile").display()));
+    command.args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--window-position=600,60"]);
+    let address = page.display().to_string().replace('\\', "/");
+    let mut edge = command.args(["--window-size=700,400".into(), format!("--app=file:///{address}")]).spawn().unwrap();
+    let window = find("Page");
+    let (_theirs, theirs) = Window::open("Theirs", "works_in_a_browser_behind");
+    sleep(Duration::from_millis(1500));
+
+    let answers = r#"click 1 "Press me";click 3 "Name";type "olá you";key enter|done ok"#;
+    let partly = std::panic::catch_unwind(|| work(answers, window, theirs).0);
+    let title = windows_list::title(window);
+    // And now all of it. The user's window is an ordinary one here, so that the other can come in front of it.
+    let area = windows_list::bounds(window);
+    unsafe {
+        let (left, top) = (area.left - 60, area.top - 50);
+        _ = SetWindowPos(theirs, Some(HWND_NOTOPMOST), left, top, area.width() + 150, area.height() + 120, SWP_NOACTIVATE);
+    }
+    let wholly = std::panic::catch_unwind(|| {
+        assert!(windows_list::bring_to_front(window));
+        let mut desk = WinDesk::new(&Settings { own_mouse: true, ..Settings::default() }, None).unwrap();
+        let seen = desk.observe(false).unwrap();
+        assert!(windows_list::bring_to_front(theirs));
+        sleep(Duration::from_millis(1200));
+        assert!(windows_list::is_hidden(window));
+        let button = seen.controls.iter().position(|control| control.name == "Press me").unwrap() + 1;
+        let press = Action::Press(Press::Click, Spot::Control(button));
+        assert_eq!(desk.needs(&press, &seen), Needs::Nothing);
+        desk.perform(&press, &seen).unwrap();
+        sleep(Duration::from_millis(300));
+        assert_eq!(windows_list::front(), Some(theirs), "pressing it leaves the user's window in front");
+        // It has to come to the front to be read, and then the user gets theirs back.
+        let names = desk.observe(false).unwrap().controls.into_iter().map(|control| control.name).collect::<Vec<_>>();
+        assert!(names.contains(&"count 2".to_owned()), "the list isn't an old one: {names:?}");
+        assert_eq!(windows_list::front(), Some(window));
+        drop(desk);
+        sleep(Duration::from_millis(300));
+        assert_eq!(windows_list::front(), Some(theirs));
+    });
+    let then = windows_list::title(window);
+    _ = edge.kill();
+    _ = edge.wait();
+    for _ in 0..40 {
+        sleep(Duration::from_millis(100));
+        if std::fs::remove_dir_all(&folder).is_ok() {
+            break;
+        }
+    }
+    assert_eq!((title.as_str(), partly.unwrap()), ("Page 1 1 olá you", vec![Needs::Nothing; 4]));
+    wholly.unwrap();
+    assert_eq!(then, "Page 2 1 olá you");
+}
