@@ -206,7 +206,7 @@ fn works_on_another_monitor() {
 
     // Borrowed for a moment, and then the user has theirs back.
     let keys = Action::Key(kitesurf::action::Chord::parse("ctrl+a").unwrap());
-    assert_eq!(desk.needs(&keys, &seen), Needs::Hands);
+    assert_eq!(desk.needs(&keys, &seen), Needs::Moment);
     desk.target(&keys, &seen);
     desk.perform(&keys, &seen).unwrap();
     assert_eq!(windows_list::front(), Some(window));

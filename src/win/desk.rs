@@ -576,6 +576,7 @@ impl Desk for WinDesk {
         let way = self.way(action, seen);
         let is_theirs = self.window().is_some_and(|window| window == unsafe { GetForegroundWindow() });
         let needs = match way {
+            Way::Hands if self.own.is_some() && !is_theirs => Needs::Moment,
             Way::Hands => Needs::Hands,
             Way::Nothing => Needs::Nothing,
             _ if is_theirs => Needs::Window,

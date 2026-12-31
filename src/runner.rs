@@ -20,7 +20,9 @@ pub enum Needs {
     Nothing,
     /// The window they're in. They may move the mouse, but not click or type.
     Window,
-    /// Their mouse and keyboard.
+    /// Their mouse and keyboard, for a moment. They're in another window, so nothing they did there matters here.
+    Moment,
+    /// Their mouse and keyboard, in the window they're in.
     Hands,
 }
 
@@ -424,7 +426,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             }
         }
         let needs = self.desk.needs(&step.action, seen);
-        if self.person.step_aside(needs) {
+        let was_used = self.person.step_aside(needs);
+        // They may have come over to this window while Claude waited.
+        if was_used || needs == Needs::Moment && self.desk.needs(&step.action, seen) == Needs::Hands {
             note!("paused", "the user used the PC, so this wasn't done");
             turn.broken = true;
             turn.news.push(format!("The user used the PC themselves, so \"{line}\" and what followed wasn't done."));
@@ -724,6 +728,8 @@ mod tests {
         shades: VecDeque<u8>,
         /// Has a hand of its own for everything but typing.
         own_hand: bool,
+        /// Before that, these one after another.
+        needs: VecDeque<Needs>,
     }
 
     impl FakeDesk {
@@ -734,6 +740,9 @@ mod tests {
 
     impl Desk for FakeDesk {
         fn needs(&mut self, action: &Action, _: &Observation) -> Needs {
+            if let Some(needs) = self.needs.pop_front() {
+                return needs;
+            }
             if self.own_hand && !matches!(action, Action::Type(_)) { Needs::Nothing } else { Needs::Hands }
         }
 
@@ -1054,6 +1063,17 @@ mod tests {
             run(&mut Script::new(&["click 1\ntype hi", "done"]), &mut desk, &mut person);
             assert_eq!(person.needs, [click, Needs::Hands]);
             assert_eq!(desk.done.len(), 2);
+        }
+    }
+
+    #[test]
+    fn someone_in_another_window_only_has_to_pause() {
+        for (then, done) in [(Needs::Moment, 1), (Needs::Hands, 0)] {
+            let mut desk = FakeDesk { needs: [Needs::Moment, then].into(), ..FakeDesk::default() };
+            let mut brain = Script::new(&["click 1", "done"]);
+            run(&mut brain, &mut desk, &mut FakePerson::default());
+            assert_eq!(desk.done.len(), done, "they were in {then:?} after the wait");
+            assert_eq!(brain.sent[1].0.contains("The user used the PC themselves"), done == 0);
         }
     }
 

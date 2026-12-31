@@ -229,9 +229,14 @@ impl Person for Box<'_> {
         let pause = match needs {
             Needs::Nothing => return false,
             Needs::Window => Pause { moving: false, ..self.pause },
-            Needs::Hands => self.pause,
+            Needs::Hands | Needs::Moment => self.pause,
         };
-        guard::step_aside(pause, || ui::working("Paused while you use the PC".into(), true))
+        let was_used = guard::step_aside(pause, || ui::working("Paused while you use the PC".into(), true));
+        if needs == Needs::Moment {
+            guard::forget();
+            return false;
+        }
+        was_used
     }
 
     fn settings(&self) -> Settings {
