@@ -57,6 +57,8 @@ impl Reader {
             if let Ok(newer) = automation.cast::<IUIAutomation2>() {
                 _ = newer.SetConnectionTimeout(PATIENCE);
                 _ = newer.SetTransactionTimeout(PATIENCE);
+                // Pressing a control would otherwise bring its window to the front.
+                _ = newer.SetAutoSetFocus(false);
             }
             let kinds = ROLES
                 .iter()
@@ -122,21 +124,29 @@ impl Reader {
     }
 
     pub fn focus(&self) -> Focus {
-        let element = unsafe { self.automation.GetFocusedElementBuildCache(&self.details) };
-        element.map_or_else(
-            |_| Focus::default(),
-            |element| unsafe {
-                // Not knowing counts as a password here, so that none is ever shown.
-                let hidden = element.CachedIsPassword().map_or(true, |is| is.as_bool());
-                let value = element.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().filter(|_| !hidden);
-                Focus {
-                    name: text(element.CachedName()),
-                    password: element.CachedIsPassword().is_ok_and(|is| is.as_bool()),
-                    text: value.map_or_else(String::new, |value| written(&value)),
-                }
-            },
-        )
+        described(unsafe { self.automation.GetFocusedElementBuildCache(&self.details) })
     }
+
+    /// The same for a field that has the keyboard only within its own window.
+    pub fn focus_on(&self, field: &IUIAutomationElement) -> Focus {
+        described(unsafe { field.BuildUpdatedCache(&self.details) })
+    }
+}
+
+fn described(element: Result<IUIAutomationElement>) -> Focus {
+    element.map_or_else(
+        |_| Focus::default(),
+        |element| unsafe {
+            // Not knowing counts as a password here, so that none is ever shown.
+            let hidden = element.CachedIsPassword().map_or(true, |is| is.as_bool());
+            let value = element.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().filter(|_| !hidden);
+            Focus {
+                name: text(element.CachedName()),
+                password: element.CachedIsPassword().is_ok_and(|is| is.as_bool()),
+                text: value.map_or_else(String::new, |value| written(&value)),
+            }
+        },
+    )
 }
 
 /// Where to click a control right now; it may have moved since it was read.

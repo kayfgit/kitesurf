@@ -4,10 +4,13 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+};
 
 use super::overlay;
 use super::windows_list::bounds;
@@ -19,13 +22,30 @@ const WIDEST: i32 = 1280;
 const TALLEST: i32 = 800;
 const QUALITY: u8 = 75;
 
-/// `ours` is Kitesurf's own box, which stays out of the picture.
-pub fn take(area: Rect, ours: Option<HWND>) -> Option<Picture> {
+/// Where a picture comes from.
+#[derive(Clone, Debug)]
+pub enum Source {
+    /// The screen, without Kitesurf's own box.
+    Screen(Option<HWND>),
+    /// These windows, front to back, as they'd look if nothing covered them.
+    Windows(Vec<HWND>),
+}
+
+impl Source {
+    fn pixels(&self, area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
+        match self {
+            Self::Screen(ours) => without(*ours, area, width, height),
+            Self::Windows(windows) => printed(windows, area, width, height),
+        }
+    }
+}
+
+pub fn take(area: Rect, source: &Source) -> Option<Picture> {
     if area.is_empty() {
         return None;
     }
     let (width, height) = fit(area.width(), area.height());
-    let pixels = without(ours, area, width, height)?;
+    let pixels = source.pixels(area, width, height)?;
     let mut jpeg = Vec::with_capacity(128 * 1024);
     let encoder = jpeg_encoder::Encoder::new(&mut jpeg, QUALITY);
     encoder.encode(&pixels, width as u16, height as u16, jpeg_encoder::ColorType::Bgra).ok()?;
@@ -33,8 +53,8 @@ pub fn take(area: Rect, ours: Option<HWND>) -> Option<Picture> {
 }
 
 /// How bright a picture would be if it were taken now.
-pub fn light_now(picture: &Picture, ours: Option<HWND>) -> Option<Vec<u8>> {
-    without(ours, picture.area, picture.width, picture.height).map(|pixels| light(&pixels))
+pub fn light_now(picture: &Picture, source: &Source) -> Option<Vec<u8>> {
+    source.pixels(picture.area, picture.width, picture.height).map(|pixels| light(&pixels))
 }
 
 /// Leaves a window out of every picture of the screen, or lets it back in.
@@ -68,6 +88,62 @@ fn fit(width: i32, height: i32) -> (i32, i32) {
 
 /// Part of the screen at another size, as blue, green, red and an unused byte.
 pub fn pixels(area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
+    unsafe {
+        let screen = GetDC(None);
+        let pixels = shrunk(screen, area, width, height);
+        ReleaseDC(None, screen);
+        pixels
+    }
+}
+
+/// The same from windows that something else covers. Each app draws its own again for this.
+pub fn printed(windows: &[HWND], area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
+    /// Also what the graphics card draws, as in browsers.
+    const EVERYTHING: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
+    if area.is_empty() {
+        return None;
+    }
+    let whole = Canvas::new(area.width(), area.height())?;
+    for window in windows.iter().rev() {
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(*window, &mut rect) }.ok()?;
+        let place = Rect::from(rect);
+        let one = Canvas::new(place.width(), place.height())?;
+        unsafe {
+            if PrintWindow(*window, one.0, EVERYTHING).as_bool() {
+                let (x, y) = (place.left - area.left, place.top - area.top);
+                _ = BitBlt(whole.0, x, y, place.width(), place.height(), Some(one.0), 0, 0, SRCCOPY);
+            }
+        }
+    }
+    shrunk(whole.0, Rect { left: 0, top: 0, right: area.width(), bottom: area.height() }, width, height)
+}
+
+struct Canvas(HDC, HBITMAP);
+
+impl Canvas {
+    fn new(width: i32, height: i32) -> Option<Self> {
+        unsafe {
+            let screen = GetDC(None);
+            let (memory, bitmap) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, width, height));
+            ReleaseDC(None, screen);
+            let canvas = Self(memory, bitmap);
+            SelectObject(memory, bitmap.into());
+            (!bitmap.is_invalid()).then_some(canvas)
+        }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            _ = DeleteDC(self.0);
+            _ = DeleteObject(self.1.into());
+        }
+    }
+}
+
+fn shrunk(from: HDC, area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -82,8 +158,7 @@ pub fn pixels(area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
         ..Default::default()
     };
     unsafe {
-        let screen = GetDC(None);
-        let memory = CreateCompatibleDC(Some(screen));
+        let memory = CreateCompatibleDC(Some(from));
         let mut bits: *mut c_void = std::ptr::null_mut();
         let bitmap = CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok();
         let pixels = bitmap.and_then(|bitmap| {
@@ -93,7 +168,7 @@ pub fn pixels(area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
             _ = SetBrushOrgEx(memory, 0, 0, None);
             let (left, top) = (area.left, area.top);
             let copied =
-                StretchBlt(memory, 0, 0, width, height, Some(screen), left, top, area.width(), area.height(), SRCCOPY).as_bool();
+                StretchBlt(memory, 0, 0, width, height, Some(from), left, top, area.width(), area.height(), SRCCOPY).as_bool();
             _ = GdiFlush();
             let pixels = copied.then(|| std::slice::from_raw_parts(bits.cast::<u8>(), (width * height * 4) as usize).to_vec());
             SelectObject(memory, before);
@@ -101,7 +176,6 @@ pub fn pixels(area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
             pixels
         });
         _ = DeleteDC(memory);
-        ReleaseDC(None, screen);
         pixels
     }
 }

@@ -13,8 +13,23 @@ use crate::screen::{Control, Observation, Picture, Role};
 use crate::settings::{ALL, Settings, Steps};
 use crate::watch;
 
+/// What the person can't use for something else while an action is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    /// Kitesurf has a hand of its own there.
+    Nothing,
+    /// The window they're in. They may move the mouse, but not click or type.
+    Window,
+    /// Their mouse and keyboard.
+    Hands,
+}
+
 /// The PC, as the runner needs it.
 pub trait Desk {
+    /// Asked right before each action.
+    fn needs(&mut self, _action: &Action, _seen: &Observation) -> Needs {
+        Needs::Hands
+    }
     /// With a picture if asked for, and also whenever the list of controls says too little.
     fn observe(&mut self, picture: bool) -> Result<Observation, String>;
     /// What an action would touch right now, for the safety rules.
@@ -48,8 +63,8 @@ pub trait Person {
     fn show(&mut self, simply: &str, exactly: &str);
     /// Asks for a yes or no, and waits for it. No if they stopped everything instead.
     fn confirm(&mut self, check: &Check) -> bool;
-    /// If they're using the mouse or keyboard, waits until they've finished. True if they were.
-    fn step_aside(&mut self) -> bool;
+    /// If they're using what an action needs, waits until they've finished. True if they were.
+    fn step_aside(&mut self, needs: Needs) -> bool;
     /// How they've set up Kitesurf.
     fn settings(&self) -> Settings {
         Settings::default()
@@ -391,16 +406,6 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
     }
 
     fn act(&mut self, step: &Step, line: &str, seen: &Observation, turn: &mut Turn) {
-        if self.person.step_aside() {
-            note!("paused", "the user used the PC, so this wasn't done");
-            turn.broken = true;
-            turn.news.push(format!("The user used the PC themselves, so \"{line}\" and what followed wasn't done."));
-            return;
-        }
-        if self.stopped() {
-            turn.outcome = Some(Outcome::Stopped);
-            return;
-        }
         let mut step = step.clone();
         let spots = match &mut step.action {
             Action::Press(_, spot) => vec![(spot, &step.name)],
@@ -417,6 +422,17 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                     return;
                 }
             }
+        }
+        let needs = self.desk.needs(&step.action, seen);
+        if self.person.step_aside(needs) {
+            note!("paused", "the user used the PC, so this wasn't done");
+            turn.broken = true;
+            turn.news.push(format!("The user used the PC themselves, so \"{line}\" and what followed wasn't done."));
+            return;
+        }
+        if self.stopped() {
+            turn.outcome = Some(Outcome::Stopped);
+            return;
         }
         if self.is_outdated(&step, seen, turn) {
             return hold_back(line, turn);
@@ -707,6 +723,8 @@ mod tests {
         loose: &'static str,
         /// How bright the screen is, one after another; it stays at the last.
         shades: VecDeque<u8>,
+        /// Has a hand of its own for everything but typing.
+        own_hand: bool,
     }
 
     impl FakeDesk {
@@ -716,6 +734,10 @@ mod tests {
     }
 
     impl Desk for FakeDesk {
+        fn needs(&mut self, action: &Action, _: &Observation) -> Needs {
+            if self.own_hand && !matches!(action, Action::Type(_)) { Needs::Nothing } else { Needs::Hands }
+        }
+
         fn observe(&mut self, picture: bool) -> Result<Observation, String> {
             let control = |name: &str| Control {
                 role: Role::Button,
@@ -784,6 +806,7 @@ mod tests {
         checks: Vec<Check>,
         says_yes: bool,
         busy: VecDeque<bool>,
+        needs: Vec<Needs>,
         changed: Vec<String>,
         forgot: u32,
     }
@@ -812,7 +835,8 @@ mod tests {
             self.says_yes
         }
 
-        fn step_aside(&mut self) -> bool {
+        fn step_aside(&mut self, needs: Needs) -> bool {
+            self.needs.push(needs);
             self.busy.pop_front().unwrap_or(false)
         }
 
@@ -1025,6 +1049,16 @@ mod tests {
     }
 
     #[test]
+    fn the_person_only_waits_for_what_needs_them() {
+        for (own_hand, click) in [(false, Needs::Hands), (true, Needs::Nothing)] {
+            let (mut desk, mut person) = (FakeDesk { own_hand, ..FakeDesk::default() }, FakePerson::default());
+            run(&mut Script::new(&["click 1\ntype hi", "done"]), &mut desk, &mut person);
+            assert_eq!(person.needs, [click, Needs::Hands]);
+            assert_eq!(desk.done.len(), 2);
+        }
+    }
+
+    #[test]
     fn a_picture_comes_only_when_asked_for() {
         let mut brain = Script::new(&["look\nclick 1", "click 1", "done"]);
         let mut desk = FakeDesk::default();
@@ -1221,7 +1255,7 @@ mod tests {
             fn confirm(&mut self, _: &Check) -> bool {
                 true
             }
-            fn step_aside(&mut self) -> bool {
+            fn step_aside(&mut self, _: Needs) -> bool {
                 false
             }
         }

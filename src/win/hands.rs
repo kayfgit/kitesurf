@@ -93,20 +93,23 @@ pub fn scroll(direction: Direction, steps: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// The class of the text area described below.
+pub const SLOW_FIELD: &str = "RichEditD2DPT";
+
 /// The text area of Windows 11's Notepad takes two frames for every letter, and garbles what's typed any
 /// faster. It does take a whole text at once.
 fn slow_field() -> Option<HWND> {
     let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(GetForegroundWindow(), None), &mut info).ok()? };
     let read_only = unsafe { GetWindowLongW(info.hwndFocus, GWL_STYLE) } & ES_READONLY != 0;
-    (class(info.hwndFocus) == "RichEditD2DPT" && !read_only).then_some(info.hwndFocus)
+    (class(info.hwndFocus) == SLOW_FIELD && !read_only).then_some(info.hwndFocus)
 }
 
 /// `EM_REPLACESEL`; not worth a whole feature of the `windows` crate.
 const REPLACE_SELECTION: u32 = 0xC2;
 
 /// Puts text where the cursor is, in place of what's selected. Ctrl+Z undoes it, like typing.
-fn insert(field: HWND, text: &str) -> Result<(), String> {
+pub fn insert(field: HWND, text: &str) -> Result<(), String> {
     // This gets there right away, so let the keys pressed before it arrive first.
     sleep(Duration::from_millis(80));
     let text = text.replace('\r', "").replace('\n', "\r\n").encode_utf16().chain([0]).collect::<Vec<_>>();

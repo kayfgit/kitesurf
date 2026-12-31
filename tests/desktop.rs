@@ -119,7 +119,7 @@ impl Person for SaysNo {
         self.0.push(check.what.clone());
         false
     }
-    fn step_aside(&mut self) -> bool {
+    fn step_aside(&mut self, _: kitesurf::runner::Needs) -> bool {
         false
     }
 }

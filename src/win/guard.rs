@@ -44,18 +44,21 @@ fn now() -> u64 {
 /// What the user did with the mouse or with the keyboard.
 struct Touches {
     last: AtomicU64,
+    /// Of those that weren't only moving the mouse.
+    pressed: AtomicU64,
     /// Clicks, keys and scrolling since `forget`. Moving the mouse changes nothing on the screen.
     presses: AtomicU32,
 }
 
 impl Touches {
     const fn new() -> Self {
-        Self { last: AtomicU64::new(0), presses: AtomicU32::new(0) }
+        Self { last: AtomicU64::new(0), pressed: AtomicU64::new(0), presses: AtomicU32::new(0) }
     }
 
     fn touched(&self, pressed: bool, now: u64) {
         self.last.store(now, SeqCst);
         if pressed {
+            self.pressed.store(now, SeqCst);
             self.presses.fetch_add(1, SeqCst);
         }
     }
@@ -64,12 +67,19 @@ impl Touches {
     fn is_recent(&self, now: u64, quiet: u64) -> bool {
         now.saturating_sub(self.last.load(SeqCst)) < quiet
     }
+
+    /// The same for the last click or key.
+    fn was_pressed(&self, now: u64, quiet: u64) -> bool {
+        now.saturating_sub(self.pressed.load(SeqCst)) < quiet
+    }
 }
 
 /// What Claude waits for, from the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pause {
     pub mouse: bool,
+    /// Moving it is enough, without a click.
+    pub moving: bool,
     pub keyboard: bool,
     /// How long after the last touch it goes on.
     pub quiet: Duration,
@@ -83,7 +93,8 @@ impl Pause {
 
     fn must_wait(self, mouse: &Touches, keyboard: &Touches, now: u64) -> bool {
         let quiet = self.quiet.as_millis() as u64;
-        self.counts(mouse, keyboard).any(|touches| touches.is_recent(now, quiet))
+        self.counts(mouse, keyboard)
+            .any(|touches| if self.moving { touches.is_recent(now, quiet) } else { touches.was_pressed(now, quiet) })
     }
 
     fn may_have_changed(self, mouse: &Touches, keyboard: &Touches) -> bool {
@@ -138,6 +149,11 @@ pub fn in_use() -> bool {
     MOUSE.is_recent(now, QUIET) || KEYBOARD.is_recent(now, QUIET)
 }
 
+/// Whether the user clicked or typed since `forget`.
+pub fn has_pressed() -> bool {
+    MOUSE.presses.load(SeqCst) + KEYBOARD.presses.load(SeqCst) != 0
+}
+
 /// What the user did until now is on the screen that's about to be read.
 pub fn forget() {
     MOUSE.presses.store(0, SeqCst);
@@ -145,8 +161,10 @@ pub fn forget() {
 }
 
 fn nobody_touched() {
-    MOUSE.last.store(0, SeqCst);
-    KEYBOARD.last.store(0, SeqCst);
+    for touches in [&MOUSE, &KEYBOARD] {
+        touches.last.store(0, SeqCst);
+        touches.pressed.store(0, SeqCst);
+    }
     forget();
 }
 
@@ -265,7 +283,7 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 mod tests {
     use super::*;
 
-    const BOTH: Pause = Pause { mouse: true, keyboard: true, quiet: Duration::from_millis(1000) };
+    const BOTH: Pause = Pause { mouse: true, moving: true, keyboard: true, quiet: Duration::from_millis(1000) };
 
     #[test]
     fn waits_until_both_are_quiet() {
@@ -288,6 +306,17 @@ mod tests {
         assert!(only_keyboard.must_wait(&mouse, &keyboard, 50_001));
         let never = Pause { mouse: false, keyboard: false, ..BOTH };
         assert!(!never.must_wait(&mouse, &keyboard, 50_001) && !never.may_have_changed(&mouse, &keyboard));
+    }
+
+    /// With a cursor of its own, only clicking and typing get in its way.
+    #[test]
+    fn moving_the_mouse_can_be_fine() {
+        let (mouse, keyboard) = (Touches::new(), Touches::new());
+        let relaxed = Pause { moving: false, ..BOTH };
+        mouse.touched(false, 50_000);
+        assert!(BOTH.must_wait(&mouse, &keyboard, 50_001) && !relaxed.must_wait(&mouse, &keyboard, 50_001));
+        mouse.touched(true, 50_100);
+        assert!(relaxed.must_wait(&mouse, &keyboard, 50_101) && relaxed.may_have_changed(&mouse, &keyboard));
     }
 
     /// Without any wait, the screen is still read again after a click.

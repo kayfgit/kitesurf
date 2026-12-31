@@ -8,6 +8,7 @@ pub mod hands;
 pub mod keys;
 pub mod menu;
 pub mod overlay;
+pub mod own;
 pub mod paint;
 pub mod picture;
 pub mod reader;

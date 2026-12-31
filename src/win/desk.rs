@@ -5,11 +5,15 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::UI::Accessibility::IUIAutomationElement;
-use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WindowFromPoint};
+use windows::Win32::UI::Accessibility::{IUIAutomationElement, IUIAutomationValuePattern};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GetAncestor, GetForegroundWindow, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WindowFromPoint,
+};
 
 use super::apps::{Installed, run};
 use super::guard::{self, STOP};
+use super::own::{self, Offer};
+use super::picture::Source;
 use super::reader::{Reader, place};
 use super::windows_list as open_windows;
 use super::{hands, overlay, picture};
@@ -18,8 +22,8 @@ use crate::apps::{find, web_address};
 use crate::ink::Change;
 use crate::note;
 use crate::risk::{Target, off_limits, pressed};
-use crate::runner::Desk;
-use crate::screen::{Observation, Picture, Rect, tidy};
+use crate::runner::{Desk, Needs};
+use crate::screen::{Observation, Picture, Rect, Role, tidy};
 use crate::settings::Settings;
 use crate::trail::{Path, Style};
 use crate::watch::{self, SMALL};
@@ -45,6 +49,41 @@ pub struct WinDesk {
     /// How long the mouse takes to cross the screen.
     glide: Duration,
     puts_mouse_back: bool,
+    /// None if it only uses the user's mouse.
+    own: Option<Own>,
+}
+
+/// What it takes to work next to the user.
+#[derive(Default)]
+struct Own {
+    /// The window Claude works in, wherever the user goes.
+    window: Option<HWND>,
+    /// The one that was in front before the first action since the last look.
+    front: Option<HWND>,
+    /// Where Kitesurf's own cursor is.
+    at: Option<(i32, i32)>,
+    /// What gets the text that's typed next.
+    field: Option<IUIAutomationElement>,
+    /// How the next action will be done.
+    way: Option<Way>,
+    /// The user's window, while Claude's had to be in front.
+    lent: Option<HWND>,
+}
+
+/// How an action gets done.
+#[derive(Clone)]
+enum Way {
+    /// It touches nothing the user could be using.
+    Nothing,
+    /// A control is pressed the way screen readers do it.
+    Offer(Offer),
+    /// Only remembers which field is meant, because it takes its text at once.
+    Remember,
+    Fill(IUIAutomationValuePattern),
+    /// Messages to this part of the window.
+    Messages(HWND),
+    /// With the user's mouse and keyboard, in front of everything else.
+    Hands,
 }
 
 impl WinDesk {
@@ -66,6 +105,7 @@ impl WinDesk {
             trail: settings.trail(),
             glide: Duration::from_millis(settings.mouse_glide.into()),
             puts_mouse_back: settings.mouse_return,
+            own: settings.own_mouse.then(Own::default),
         })
     }
 
@@ -91,6 +131,177 @@ impl WinDesk {
             } else {
                 self.pageless.push(window);
             }
+        }
+    }
+
+    /// The window Claude works in: the one in front, or the one it started in if it has a cursor of its own.
+    fn window(&self) -> Option<HWND> {
+        let own = self.own.as_ref().and_then(|own| own.window).filter(|window| open_windows::is_open(*window));
+        own.or_else(open_windows::front)
+    }
+
+    /// Goes along when an action opened another window, but not when the user did.
+    fn choose_window(&mut self) {
+        let user_acted = guard::has_pressed();
+        let Some(own) = &mut self.own else { return };
+        let (front, before) = (open_windows::front(), own.front.take());
+        let is_gone = own.window.is_none_or(|window| !open_windows::is_open(window));
+        let opened = !user_acted && before.is_some() && front != before && front.is_some();
+        if is_gone || opened {
+            (own.window, own.field) = (front, None);
+        }
+    }
+
+    /// Where pictures of the window come from.
+    fn source(&self) -> Source {
+        match self.window().filter(|window| self.own.is_some() && open_windows::is_covered(*window)) {
+            Some(window) => Source::Windows(open_windows::popups(window).into_iter().chain([window]).collect()),
+            None => Source::Screen(self.ours),
+        }
+    }
+
+    fn way(&self, action: &Action, seen: &Observation) -> Way {
+        let Some((own, main)) = self.own.as_ref().zip(self.window()) else { return Way::Hands };
+        let browser = own::is_browser(main);
+        // Only messages need that: what's offered to screen readers also works unseen.
+        let listens = !(browser && open_windows::is_hidden(main));
+        let messages = |to: Option<HWND>| to.filter(|_| listens).map(Way::Messages);
+        let way = match action {
+            Action::Switch(_) | Action::Wait(_) => Some(Way::Nothing),
+            Action::Press(press, spot) => {
+                let control = if let Spot::Control(number) = spot { seen.control(*number) } else { None };
+                let element = control.and_then(|control| self.elements.get(control.source));
+                let is_field = control.is_some_and(|control| control.role == Role::Edit);
+                let offer = element.filter(|_| *press == Press::Click && !is_field);
+                let at = self.spot(*spot, seen).ok();
+                offer
+                    .and_then(|element| Offer::of(element, browser).map(Way::Offer))
+                    .or_else(|| messages(at.and_then(|at| own::listener(main, at))))
+                    .or_else(|| element.filter(|_| is_field).and_then(own::fillable).map(|_| Way::Remember))
+            }
+            Action::Scroll(..) => messages(own::listener(main, open_windows::bounds(main).center())),
+            // Without knowing what gets it, it could be a password field.
+            Action::Type(text) => own.field.as_ref().and_then(|field| {
+                let fill = || own::fillable(field).filter(|_| !text.contains(['\n', '\t'])).map(Way::Fill);
+                messages(own::typing_in(main)).or_else(fill)
+            }),
+            Action::Key(chord) if own.field.is_some() && own::is_plain(*chord) && !takes_picture(*chord) => {
+                messages(own::typing_in(main))
+            }
+            // Browsers let Windows do the dragging, and that looks at the real mouse.
+            _ => None,
+        };
+        way.unwrap_or(Way::Hands)
+    }
+
+    /// Brings Claude's window to the front, for what only works there.
+    fn come_forward(&mut self) -> Result<(), String> {
+        let Some(window) = self.window().filter(|_| self.own.is_some()) else { return Ok(()) };
+        let front = open_windows::front();
+        if front == Some(window) {
+            return Ok(());
+        }
+        if !open_windows::bring_to_front(window) {
+            return Err("Windows didn't let its window come to the front".into());
+        }
+        if let Some(own) = &mut self.own {
+            own.lent = own.lent.or(front);
+        }
+        sleep(Duration::from_millis(80));
+        Ok(())
+    }
+
+    /// A browser stops updating a page that nobody can see, so both the list and the picture would be old ones. It
+    /// comes to the front before it's read, once the user has a moment.
+    fn uncover(&mut self) -> Result<(), String> {
+        let is_old = |window: &HWND| own::is_browser(*window) && open_windows::is_hidden(*window);
+        let shown = |window: &HWND| !self.is_off_limits(*window);
+        if self.own.is_none() || self.window().filter(shown).filter(is_old).is_none() {
+            return Ok(());
+        }
+        while guard::in_use() && !STOP.load(SeqCst) {
+            sleep(Duration::from_millis(40));
+        }
+        if STOP.load(SeqCst) {
+            return Ok(());
+        }
+        note!("own", "comes to the front, because a page that's covered isn't updated");
+        self.come_forward()?;
+        sleep(Duration::from_millis(250)); // Until it's painted.
+        Ok(())
+    }
+
+    /// Kitesurf's own cursor goes there, out of its box the first time.
+    fn go(&mut self, to: (i32, i32)) -> Result<(), String> {
+        let glide =
+            if self.window().is_some_and(|main| !open_windows::popups(main).is_empty()) { Duration::ZERO } else { self.glide };
+        let start = self.ours.map_or_else(hands::cursor, |ours| open_windows::bounds(ours).center());
+        let Some(own) = &mut self.own else { return Ok(()) };
+        let path = Path::new(own.at.replace(to).unwrap_or(start), to, glide);
+        if let Some(style) = self.trail {
+            overlay::trail(path, style);
+        }
+        overlay::cursor(Some(path));
+        while path.done(Instant::now()) < 1.0 {
+            if STOP.load(SeqCst) {
+                return Err("it was interrupted partway".into());
+            }
+            sleep(Duration::from_millis(7));
+        }
+        Ok(())
+    }
+
+    /// The field at this place, if that's what it is.
+    fn field_at(&self, spot: Spot, seen: &Observation) -> Option<IUIAutomationElement> {
+        let control = match spot {
+            Spot::Control(number) => seen.control(number),
+            Spot::Point(x, y) => seen.at(x, y),
+        };
+        let control = control.filter(|control| control.role == Role::Edit)?;
+        self.elements.get(control.source).cloned()
+    }
+
+    fn perform_alone(&mut self, way: Way, action: &Action, seen: &Observation) -> Result<(), String> {
+        let go_on = || !STOP.load(SeqCst);
+        note!(
+            "own",
+            "{}",
+            match &way {
+                Way::Messages(to) => format!("messages to {}", about(*to)),
+                Way::Offer(_) => "pressed the way screen readers do".into(),
+                Way::Fill(_) | Way::Remember => "filled in at once".into(),
+                Way::Nothing | Way::Hands => "nothing".into(),
+            }
+        );
+        match (action, way) {
+            (Action::Press(press, spot), way) => {
+                let (at, field) = (self.spot(*spot, seen)?, self.field_at(*spot, seen));
+                self.go(at)?;
+                match way {
+                    Way::Offer(offer) => offer.take()?,
+                    Way::Messages(to) => own::press(to, *press, at)?,
+                    _ => {}
+                }
+                if let Some(own) = &mut self.own {
+                    own.field = field;
+                }
+                Ok(())
+            }
+            (Action::Scroll(direction, steps), Way::Messages(to)) => {
+                let at = self.window().map(|main| open_windows::bounds(main).center()).ok_or("no window is open")?;
+                self.go(at)?;
+                own::scroll(to, at, *direction, *steps)
+            }
+            (Action::Type(text), Way::Messages(to)) => own::type_text(to, text, go_on),
+            (Action::Type(text), Way::Fill(field)) => own::fill(&field, text),
+            (Action::Key(chord), Way::Messages(to)) => {
+                const TAB: u16 = 0x09;
+                if let Some(own) = self.own.as_mut().filter(|_| chord.key == TAB) {
+                    own.field = None;
+                }
+                own::press_key(to, chord.key)
+            }
+            _ => Err("that can't be done this way".into()),
         }
     }
 
@@ -270,15 +481,40 @@ impl Drop for WinDesk {
         {
             _ = self.travel(first, Duration::ZERO);
         }
+        if let Some(own) = &self.own {
+            overlay::cursor(None);
+            // The user gets their window back too, unless they've gone elsewhere since.
+            if let Some(lent) = own.lent.filter(|_| self.puts_mouse_back && own.window == open_windows::front()) {
+                open_windows::bring_to_front(lent);
+            }
+        }
     }
 }
 
 impl Desk for WinDesk {
+    fn needs(&mut self, action: &Action, seen: &Observation) -> Needs {
+        let way = self.way(action, seen);
+        let is_theirs = self.window().is_some_and(|window| window == unsafe { GetForegroundWindow() });
+        let needs = match way {
+            Way::Hands => Needs::Hands,
+            Way::Nothing => Needs::Nothing,
+            _ if is_theirs => Needs::Window,
+            _ => Needs::Nothing,
+        };
+        if let Some(own) = &mut self.own {
+            own.way = Some(way);
+        }
+        needs
+    }
+
     fn observe(&mut self, picture: bool) -> Result<Observation, String> {
+        self.choose_window();
+        // Before `forget`, because the user may go on with something until then.
+        self.uncover()?;
         guard::forget();
         self.windows = open_windows::open();
         self.elements.clear();
-        self.expected = open_windows::front();
+        self.expected = self.window();
         let drawing = overlay::describe(self.expected);
         let Some(window) = self.expected else {
             return Ok(Observation { title: "nothing, only the desktop".into(), drawing, ..Observation::default() });
@@ -299,7 +535,7 @@ impl Desk for WinDesk {
         self.elements = elements;
         seen.controls = tidy(controls, area);
         if picture || seen.is_bare() {
-            seen.picture = picture::take(area, self.ours);
+            seen.picture = picture::take(area, &self.source());
         }
         note!("window", "{}, from {},{} to {},{}", about(window), area.left, area.top, area.right, area.bottom);
         for popup in popups {
@@ -309,9 +545,15 @@ impl Desk for WinDesk {
     }
 
     fn target(&mut self, action: &Action, seen: &Observation) -> Target {
-        let window = open_windows::front().unwrap_or_default();
+        let way = self.own.as_ref().and_then(|own| own.way.clone()).unwrap_or(Way::Hands);
+        if matches!(way, Way::Hands) && uses_window(action) {
+            // What has the keyboard is only known there. If it doesn't work, `perform` says so.
+            _ = self.come_forward();
+        }
+        let window = self.window().unwrap_or_default();
+        let field = self.own.as_ref().and_then(|own| own.field.as_ref()).filter(|_| !matches!(way, Way::Hands));
         let focus = match action {
-            Action::Type(_) | Action::Key(_) => self.reader.focus(),
+            Action::Type(_) | Action::Key(_) => field.map_or_else(|| self.reader.focus(), |field| self.reader.focus_on(field)),
             _ => Default::default(),
         };
         // Where something is dropped decides what happens to it.
@@ -323,17 +565,7 @@ impl Desk for WinDesk {
         let control = match spot {
             Some(Spot::Control(number)) => seen.control(number).and_then(pressed),
             // On a picture, whatever is listed at that point says what it is.
-            Some(Spot::Point(x, y)) => seen
-                .picture
-                .as_ref()
-                .and_then(|picture| picture.to_screen(x, y))
-                .and_then(|(x, y)| {
-                    let at = |c: &&crate::screen::Control| {
-                        (c.rect.left..c.rect.right).contains(&x) && (c.rect.top..c.rect.bottom).contains(&y)
-                    };
-                    seen.controls.iter().filter(at).min_by_key(|c| i64::from(c.rect.width()) * i64::from(c.rect.height()))
-                })
-                .and_then(pressed),
+            Some(Spot::Point(x, y)) => seen.at(x, y).and_then(pressed),
             None => None,
         };
         Target {
@@ -349,9 +581,26 @@ impl Desk for WinDesk {
     }
 
     fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String> {
-        let uses_window =
-            matches!(action, Action::Press(..) | Action::Drag(_) | Action::Type(_) | Action::Key(_) | Action::Scroll(..));
-        if uses_window && self.expected.is_some_and(|expected| open_windows::front() != Some(expected)) {
+        let way = self.own.as_mut().and_then(|own| own.way.take());
+        if let Some(own) = &mut self.own {
+            own.front = own.front.or_else(open_windows::front);
+        }
+        match way {
+            Some(way @ (Way::Offer(_) | Way::Remember | Way::Fill(_) | Way::Messages(_))) => {
+                let done = self.perform_alone(way, action, seen);
+                sleep(Duration::from_millis(40));
+                return done;
+            }
+            Some(Way::Hands) if uses_window(action) => {
+                self.come_forward()?;
+                overlay::cursor(None);
+                if let Some(own) = &mut self.own {
+                    (own.at, own.field) = (None, None);
+                }
+            }
+            _ => {}
+        }
+        if uses_window(action) && self.expected.is_some_and(|expected| open_windows::front() != Some(expected)) {
             return Err("another window came to the front".into());
         }
         if matches!(action, Action::Type(_) | Action::Key(_)) {
@@ -365,6 +614,16 @@ impl Desk for WinDesk {
                     .checked_sub(1)
                     .and_then(|index| self.windows.get(index))
                     .ok_or("there's no window with that number")?;
+                if let Some(own) = &mut self.own {
+                    // Nothing has to come to the front for that.
+                    (own.window, own.field) = (Some(*window), None);
+                    if open_windows::is_minimized(*window) {
+                        unsafe { _ = ShowWindow(*window, SW_SHOWNOACTIVATE) };
+                    }
+                    own.front = None;
+                    self.expected = None;
+                    return Ok(());
+                }
                 if open_windows::bring_to_front(*window) { Ok(()) } else { Err("Windows didn't let it come to the front".into()) }
             }
             Action::Press(press, spot) => self.press(*press, *spot, seen),
@@ -374,7 +633,8 @@ impl Desk for WinDesk {
             Action::Key(chord) => hands::chord(*chord),
             Action::Scroll(direction, steps) => self.scroll(*direction, *steps),
             Action::Wait(seconds) => {
-                let look = || small(self.ours);
+                let (window, source) = (self.window(), self.source());
+                let look = || small(window, self.ours, &source);
                 watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), look, || !go_on());
                 return Ok(());
             }
@@ -407,8 +667,9 @@ impl Desk for WinDesk {
 
     fn settle(&mut self) -> bool {
         let mut last = Vec::new();
+        let (window, source) = (self.window(), self.source());
         let look = || {
-            last = small(self.ours);
+            last = small(window, self.ours, &source);
             last.clone()
         };
         let still = watch::settle(look, || STOP.load(SeqCst));
@@ -417,17 +678,22 @@ impl Desk for WinDesk {
     }
 
     fn light(&mut self, picture: &Picture) -> Option<Vec<u8>> {
-        picture::light_now(picture, self.ours)
+        picture::light_now(picture, &self.source())
     }
 }
 
 /// The window in front in small, to see whether anything changes. Kitesurf's own box is left out, because it
 /// says something new all the time.
-fn small(ours: Option<HWND>) -> Vec<u8> {
-    let Some(window) = open_windows::front() else { return Vec::new() };
+fn small(window: Option<HWND>, ours: Option<HWND>, source: &Source) -> Vec<u8> {
+    let Some(window) = window else { return Vec::new() };
     let (area, (width, height)) = (open_windows::bounds(window), SMALL);
-    let Some(mut pixels) = picture::pixels(area, width, height) else { return Vec::new() };
-    let covered = ours.map(|ours| open_windows::bounds(ours).overlap(area)).unwrap_or_default();
+    let from_screen = matches!(source, Source::Screen(_));
+    let pixels = match source {
+        Source::Screen(_) => picture::pixels(area, width, height),
+        Source::Windows(windows) => picture::printed(windows, area, width, height),
+    };
+    let Some(mut pixels) = pixels else { return Vec::new() };
+    let covered = ours.filter(|_| from_screen).map(|ours| open_windows::bounds(ours).overlap(area)).unwrap_or_default();
     if !covered.is_empty() {
         for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = (index as i32 % width, index as i32 / width);
@@ -442,6 +708,11 @@ fn small(ours: Option<HWND>) -> Vec<u8> {
     // Two windows can look alike.
     pixels.extend((window.0 as usize).to_le_bytes().iter().flat_map(|byte| [byte & 0xF0, byte << 4]));
     pixels
+}
+
+/// Whether it happens inside the window that was read.
+fn uses_window(action: &Action) -> bool {
+    matches!(action, Action::Press(..) | Action::Drag(_) | Action::Type(_) | Action::Key(_) | Action::Scroll(..))
 }
 
 /// PrintScreen in any form, or Win+Shift+S.
