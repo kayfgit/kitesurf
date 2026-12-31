@@ -11,14 +11,15 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use kitesurf::action::{Action, Spot, Stop};
+use kitesurf::action::{Action, Spot, Stop, parse_line};
 use kitesurf::brain::{ClaudeCode, Launch};
+use kitesurf::held::Held;
 use kitesurf::runner::{Check, Outcome, Person, Runner};
 use kitesurf::win::{Com, desk::WinDesk, guard, windows_list};
 
@@ -36,6 +37,13 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
             // The title says what was pressed, so the test can see it.
             WM_COMMAND if (wparam.0 & 0xFFFF) == PLUS => _ = SetWindowTextW(window, w!("Pressed plus")),
             WM_COMMAND if (wparam.0 & 0xFFFF) == SEND => _ = SetWindowTextW(window, w!("Pressed send")),
+            WM_MBUTTONDOWN => _ = SetWindowTextW(window, w!("Middle down")),
+            WM_MBUTTONUP => {
+                let (x, y) = at(lparam);
+                let shift = if wparam.0 & 4 != 0 { " with shift" } else { "" };
+                _ = SetWindowTextW(window, &HSTRING::from(format!("Middle up at {x},{y}{shift}")));
+            }
+            WM_MOUSEWHEEL if wparam.0 & 8 != 0 => _ = SetWindowTextW(window, w!("Zoomed")),
             WM_LBUTTONDOWN => {
                 SetCapture(window);
                 DRAGGED.with_borrow_mut(|path| *path = vec![at(lparam)]);
@@ -45,8 +53,9 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
                 _ = ReleaseCapture();
                 let path = DRAGGED.take();
                 let ((left, top), (right, bottom)) = (path.first().copied().unwrap_or_default(), at(lparam));
+                let ctrl = if wparam.0 & 8 != 0 { " with ctrl" } else { "" };
                 let steps = if path.len() > 10 { "many" } else { "few" };
-                _ = SetWindowTextW(window, &HSTRING::from(format!("{left},{top} to {right},{bottom} in {steps} steps")));
+                _ = SetWindowTextW(window, &HSTRING::from(format!("{left},{top} to {right},{bottom} in {steps} steps{ctrl}")));
             }
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(window, message, wparam, lparam),
@@ -185,7 +194,7 @@ fn reads_clicks_types_and_asks() {
     assert_eq!(outcome, Outcome::Done("Left out: Click Send".into()));
     // From one empty place to another, and never left hanging when it's stopped halfway.
     let point = |x, y| Stop { spot: Spot::Point(x, y), name: None };
-    let drag = Action::Drag(vec![point(360, 60), point(420, 240)]);
+    let drag = Action::Drag(vec![point(360, 60), point(420, 240)], Held::default());
     desk.perform(&drag, &seen).unwrap();
     thread::sleep(Duration::from_millis(200));
     let dragged = desk.observe(true).unwrap();
@@ -198,6 +207,28 @@ fn reads_clicks_types_and_asks() {
     assert!(desk.perform(&drag, &dragged).is_err());
     guard::STOP.store(false, SeqCst);
     assert!(unsafe { GetAsyncKeyState(1) } >= 0, "the button is let go");
+    let mut give = |line: &str| {
+        let seen = desk.observe(true).unwrap();
+        desk.perform(&parse_line(line).unwrap().unwrap().action, &seen).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        windows_list::title(window)
+    };
+    let clicked = give("click 360,60 \"nothing\" holding ctrl");
+    assert!(clicked.ends_with(" with ctrl"), "{clicked}");
+    let clicked = give("click 360,60 \"nothing\"");
+    assert!(clicked.ends_with(" steps"), "it's let go again: {clicked}");
+    let clicked = give("middleclick 360,60 \"nothing\"");
+    assert!(clicked.starts_with("Middle up at ") && !clicked.contains("shift"), "{clicked}");
+    let orbited = give("drag 360,60 420,240 holding shift+middlebutton");
+    assert!(orbited.starts_with("Middle up at ") && orbited.ends_with(" with shift") && orbited != clicked, "{orbited}");
+    assert_eq!(give("scroll up 2 holding ctrl"), "Zoomed");
+    // Pointing presses nothing, and the mouse stays there.
+    assert_eq!(give("hover 2 \"Plus one\""), "Zoomed");
+    let (x, y) = kitesurf::win::hands::cursor();
+    let mut plus = RECT::default();
+    unsafe { GetWindowRect(FindWindowExW(Some(window), None, w!("BUTTON"), w!("Plus one")).unwrap(), &mut plus) }.unwrap();
+    assert!((plus.left..plus.right).contains(&x) && (plus.top..plus.bottom).contains(&y), "{x},{y} {plus:?}");
+    assert!([1, 4, 0x10, 0x11].into_iter().all(|key| unsafe { GetAsyncKeyState(key) } >= 0), "nothing stays down");
     // Someone who minimized everything wants to be on the desktop.
     assert_eq!(windows_list::first_on_screen(), Some(window));
     unsafe { _ = ShowWindow(window, SW_MINIMIZE) };

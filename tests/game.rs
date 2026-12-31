@@ -7,21 +7,23 @@ use std::cell::Cell;
 use std::mem::size_of;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::Ordering::SeqCst;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState};
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, w};
 
+use kitesurf::action::parse_line;
 use kitesurf::brain::{ClaudeCode, Launch};
-use kitesurf::runner::{Check, Needs, Outcome, Person, Runner};
+use kitesurf::runner::{Check, Desk, Needs, Outcome, Person, Runner};
 use kitesurf::settings::Settings;
 use kitesurf::win::{Com, desk::WinDesk, guard, hands, windows_list};
 
@@ -33,6 +35,9 @@ thread_local! {
     static TURNED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
     static PULLED: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     static SHOT: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    /// Since when W is down, how often it came again, and how it was in the end.
+    static WALKS: Cell<Option<(Instant, u32)>> = const { Cell::new(None) };
+    static WALKED: Cell<(u128, u32, bool)> = const { Cell::new((0, 0, false)) };
 }
 
 fn center(window: HWND) {
@@ -66,10 +71,22 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
             WM_ACTIVATE => center(window),
             WM_LBUTTONDOWN => PULLED.set(Some((0, 0))),
             WM_LBUTTONUP => SHOT.set(PULLED.take().unwrap_or_default()),
+            WM_KEYDOWN if wparam.0 == usize::from(b'W') => {
+                WALKS.set(Some(WALKS.get().map_or((Instant::now(), 0), |(since, again)| (since, again + 1))));
+            }
+            WM_KEYUP if wparam.0 == usize::from(b'W') => {
+                if let Some((since, again)) = WALKS.take() {
+                    WALKED.set((since.elapsed().as_millis(), again, GetKeyState(0x10) < 0));
+                }
+            }
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(window, message, wparam, lparam),
         }
-        let title = format!("turned {:?}, shot {:?}", TURNED.get(), SHOT.get());
+        let mut title = format!("turned {:?}, shot {:?}", TURNED.get(), SHOT.get());
+        let (walked, again, ran) = WALKED.get();
+        if walked != 0 {
+            title += &format!(", walked {walked} {again} {ran}");
+        }
         _ = SetWindowTextW(window, &HSTRING::from(title));
         DefWindowProcW(window, message, wparam, lparam)
     }
@@ -154,4 +171,43 @@ fn aims_and_shoots() {
     drop(desk);
     sleep(Duration::from_millis(200));
     assert_eq!((windows_list::title(window).as_str(), hands::cursor()), (expected, left));
+
+    walks(window);
+}
+
+/// Not a test of its own, because it uses the same game.
+fn walks(window: HWND) {
+    let mut desk = WinDesk::new(&Settings { hold_longest: 1, ..Settings::default() }, None).unwrap();
+    let seen = desk.observe(true).unwrap();
+    let mut give = |line: &str| desk.perform(&parse_line(line).unwrap().unwrap().action, &seen);
+    let is_down = |key: u8| unsafe { GetAsyncKeyState(key.into()) } < 0;
+    let walked = || {
+        let title = windows_list::title(window);
+        let numbers = title.split(", walked ").nth(1).expect("it walked").split(' ').collect::<Vec<_>>();
+        (numbers[0].parse::<u32>().unwrap(), numbers[1].parse::<u32>().unwrap(), numbers[2] == "true")
+    };
+
+    // Runs and looks around at once, and the key comes again like on a keyboard.
+    give("aim 200,0 -50,0 holding shift+w for 0.9").unwrap();
+    let (took, again, ran) = walked();
+    assert!((850..1400).contains(&took) && (3..=20).contains(&again) && ran, "{took} {again} {ran}");
+    assert!(windows_list::title(window).starts_with("turned (270, 10), shot (0, -300)"), "{}", windows_list::title(window));
+    // Only as long as the user allows.
+    let problem = give("hold w 3").unwrap_err();
+    assert!(problem.contains("1 seconds"), "{problem}");
+    let (took, _, ran) = walked();
+    assert!((950..1500).contains(&took) && !ran, "{took} {ran}");
+    // Escape lets go right away.
+    let stopping = std::thread::spawn(|| {
+        sleep(Duration::from_millis(300));
+        guard::STOP.store(true, SeqCst);
+    });
+    assert!(give("hold w+leftbutton 1").is_err());
+    stopping.join().unwrap();
+    guard::STOP.store(false, SeqCst);
+    assert!(walked().0 < 800, "{:?}", walked());
+    assert!(!is_down(b'W') && !is_down(1) && !is_down(0x10), "everything is let go");
+
+    let mut never = WinDesk::new(&Settings { hold_longest: 0, ..Settings::default() }, None).unwrap();
+    assert!(never.perform(&parse_line("hold w 1").unwrap().unwrap().action, &seen).is_err());
 }

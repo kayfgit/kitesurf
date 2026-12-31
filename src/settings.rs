@@ -62,6 +62,8 @@ pub struct Settings {
     pub mouse_trail_recorded: bool,
     pub mouse_glide: u32,
     pub mouse_return: bool,
+    /// The most seconds Claude may hold a key or a button for.
+    pub hold_longest: u32,
     pub pause_mouse: bool,
     pub pause_keyboard: bool,
     pub pause_time: u32,
@@ -116,6 +118,7 @@ impl Default for Settings {
             mouse_trail_recorded: false,
             mouse_glide: 200,
             mouse_return: true,
+            hold_longest: 10,
             pause_mouse: true,
             pause_keyboard: true,
             pause_time: 1000,
@@ -422,6 +425,13 @@ pub const ALL: &[Setting] = &[
         "When Claude is done, the mouse goes back to where you had it.",
     ),
     setting(
+        Page::Mouse,
+        "hold_longest",
+        number(0, 60, (30, 1), "s", "Never"),
+        "Hold keys for up to",
+        "Claude can hold a key or a mouse button, such as to walk in a game. This is the longest it may do that at a time.",
+    ),
+    setting(
         Page::Pausing,
         "pause_mouse",
         Kind::Switch,
@@ -633,6 +643,7 @@ impl Settings {
             "mouse_trail_recorded" => self.mouse_trail_recorded = is_on(value)?,
             "mouse_glide" => self.mouse_glide = number()?,
             "mouse_return" => self.mouse_return = is_on(value)?,
+            "hold_longest" => self.hold_longest = number()?,
             "box_place" => {
                 let known = PLACES.iter().find(|(name, _)| *name == value.to_lowercase()).map(|(_, place)| *place);
                 self.box_place = known.or_else(|| point(value).map(|(x, y)| Place::At(x, y)))?;
@@ -695,6 +706,7 @@ impl Settings {
             "mouse_trail_recorded" => on_off(self.mouse_trail_recorded),
             "mouse_glide" => self.mouse_glide.to_string(),
             "mouse_return" => on_off(self.mouse_return),
+            "hold_longest" => self.hold_longest.to_string(),
             "box_place" => match self.box_place {
                 Place::At(x, y) => format!("{x},{y}"),
                 place => PLACES.iter().find(|(_, known)| *known == place).map_or("", |(name, _)| name).into(),
@@ -973,6 +985,7 @@ mod tests {
             cursor_tail: 250,
             mouse_trail_recorded: true,
             mouse_glide: 0,
+            hold_longest: 3,
             mouse_return: false,
             pause_mouse: false,
             pause_keyboard: false,

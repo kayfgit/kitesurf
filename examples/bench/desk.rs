@@ -73,13 +73,13 @@ impl Desk for FakeDesk {
     fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String> {
         let now = self.now();
         match action {
-            Action::Press(_, Spot::Point(x, y)) => {
+            Action::Press(_, Spot::Point(x, y), _) => {
                 let picture = seen.picture.as_ref().ok_or("points only work right after a look")?;
                 let (x, y) = picture.to_screen(*x, *y).ok_or("that's outside the picture")?;
                 self.app.click(x, y, now);
             }
             Action::Press(..) => return Err("there's no control with that number".into()),
-            Action::Drag(stops) => {
+            Action::Drag(stops, _) => {
                 let picture = seen.picture.as_ref().ok_or("points only work right after a look")?;
                 let place = |stop: &kitesurf::action::Stop| match stop.spot {
                     Spot::Point(x, y) => picture.to_screen(x, y).ok_or("that's outside the picture"),

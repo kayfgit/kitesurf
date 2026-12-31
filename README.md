@@ -70,6 +70,8 @@ The last two are typed into the box. A `/` lists them, and the first letter is e
 | **Find something** | "where do I turn off notifications here? circle it" |
 | **Draw** | "make a little house", "a blue door", "without the windows" |
 | **Drag** | "take a screenshot of the first comment", "move that card to Done" |
+| **Select and open like you do** | "select the invoice and the report", "open that link in a new tab", "what's in that menu? It opens when you point at it" |
+| **Walk in a game** | "run forward for 3 seconds and turn right on the way" |
 | **Aim in a game** | "get any ball in any hole", in games where the mouse turns the view. Tell it how the game is played, such as "hold left click, drag up and let go to shoot" |
 | **Change Kitesurf** | "make your box white", "rounder corners", "use Opus 5.6", "change your shortcut to Alt+C", "back to normal" |
 
@@ -139,6 +141,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `other_monitor` | `off` | With more than one monitor, what Claude opens goes to one you're not using |
 | `mouse_glide` | `200` | How long the mouse takes to cross the screen, in thousandths of a second. `0` makes it jump |
 | `mouse_return` | `on` | Puts the mouse back where you had it, except after aiming in a game |
+| `hold_longest` | `10` | The most seconds Claude may hold a key or a mouse button at a time. `0` turns that off |
 | `pause_mouse`, `pause_keyboard` | `on` | Waits while you use the mouse or the keyboard |
 | `pause_time` | `1000` | How long after your last touch it goes on, in thousandths of a second |
 | `drawing_speed` | `100` | How fast it draws, in percent, from `10` to `1000`. `0` shows everything at once |
@@ -203,7 +206,7 @@ This is an experiment, and off until you turn it on in the settings, on the Mous
 | | |
 | --- | --- |
 | **Works** | Clicking, typing and scrolling in Chromium browsers such as Edge and Chrome, and in classic Windows apps. Apps built on Chromium, such as Discord, should work too, but haven't been tried yet. Most named buttons and fields in other apps too, even when their window is covered |
-| **Still interrupts you** | Games, drawing apps, all dragging, shortcuts such as Ctrl+S, opening apps, and reading a browser window that's completely covered, so leave a part of it visible. Kitesurf waits until you pause, brings its window to the front, and gives yours back when it's done |
+| **Still interrupts you** | Games, drawing apps, all dragging, pointing at something, holding keys, middle clicks, clicks with Ctrl or Shift, shortcuts such as Ctrl+S, opening apps, and reading a browser window that's completely covered, so leave a part of it visible. Kitesurf waits until you pause, brings its window to the front, and gives yours back when it's done |
 
 When it's done, its cursor stays where it was, and goes on from there with your next request. Closing the box with your shortcut hides it, and opening the box brings it back.
 

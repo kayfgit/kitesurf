@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::action::{Action, ENTER, Held, Lines, Press, Spot, Step, Stop, parse_line};
+use crate::action::{Action, ENTER, Lines, Press, Spot, Step, Stop, parse_line};
 use crate::brain::{Brain, Event};
 use crate::ink::{self, Change};
 use crate::note;
@@ -142,7 +142,13 @@ impl Typing {
                 *self = Self { text: String::new(), in_run_box: opens || (self.in_run_box && !ends) };
             }
             Action::Open(..) | Action::Switch(_) | Action::Place(..) => *self = Self::default(),
-            Action::Press(..) | Action::Drag(_) | Action::Aim(_, Some(_)) => self.text.clear(),
+            Action::Press(..) | Action::Drag(..) | Action::Aim(..) => {
+                let held = action.held();
+                held.chords().for_each(|chord| self.did(&Action::Key(chord)));
+                if held.button.is_some() || !matches!(action, Action::Aim(..)) {
+                    self.text.clear();
+                }
+            }
             _ => {}
         }
     }
@@ -248,8 +254,8 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
     /// Whether a click on the picture would land on something other than what Claude saw there.
     fn is_outdated(&mut self, step: &Step, seen: &Observation, turn: &Turn) -> bool {
         let spots = match &step.action {
-            Action::Press(_, spot) => vec![*spot],
-            Action::Drag(stops) => [stops.first(), stops.last()].into_iter().flatten().map(|stop| stop.spot).collect(),
+            Action::Press(_, spot, _) | Action::Hover(spot) => vec![*spot],
+            Action::Drag(stops, _) => [stops.first(), stops.last()].into_iter().flatten().map(|stop| stop.spot).collect(),
             _ => return false,
         };
         let points = spots.iter().filter_map(|spot| if let Spot::Point(x, y) = spot { Some((*x, *y)) } else { None });
@@ -410,8 +416,8 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
     fn act(&mut self, step: &Step, line: &str, seen: &Observation, turn: &mut Turn) {
         let mut step = step.clone();
         let spots = match &mut step.action {
-            Action::Press(_, spot) => vec![(spot, &step.name)],
-            Action::Drag(stops) => stops.iter_mut().map(|stop| (&mut stop.spot, &stop.name)).collect(),
+            Action::Press(_, spot, _) | Action::Hover(spot) => vec![(spot, &step.name)],
+            Action::Drag(stops, _) => stops.iter_mut().map(|stop| (&mut stop.spot, &stop.name)).collect(),
             _ => Vec::new(),
         };
         for (spot, name) in spots {
@@ -452,7 +458,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             _ => {}
         }
         let (mut simply, mut summary) = (simplify(&step.action, seen), summarize(&step.action, seen));
-        if let (Action::Press(_, Spot::Point(..)), Some(name)) = (&step.action, &step.name) {
+        if let (Action::Press(_, Spot::Point(..), _), Some(name)) = (&step.action, &step.name) {
             (simply, summary) = (format!("Clicking {}", short(name)), summary.replace("on the window", &short(name)));
         }
         note!("target", "{target:?}");
@@ -535,7 +541,7 @@ fn check(action: &Action, target: &Target, summary: &str, why: &str, explained: 
     let enters = match action {
         Action::Type(text) => text.contains('\n'),
         Action::Key(chord) => chord.key == ENTER,
-        _ => false,
+        _ => action.held().chords().any(|chord| chord.key == ENTER),
     };
     let text = if enters { target.text.trim().to_owned() } else { String::new() };
     let known = !text.is_empty();
@@ -575,12 +581,12 @@ fn change(action: &Action, seen: &Observation, focus: &str, before: &str, matter
             }
             Some(out)
         }
-        Action::Press(_, Spot::Control(number)) => {
+        Action::Press(_, Spot::Control(number), _) => {
             let control = seen.control(*number).filter(|control| control.role != Role::Edit && !control.value.is_empty());
             let was = control.map(|control| format!("{}, which was {}", summarize(action, seen), quoted(&control.value)));
             was.or_else(|| matters.cloned())
         }
-        Action::Open(..) | Action::Drag(_) => Some(summarize(action, seen)),
+        Action::Open(..) | Action::Drag(..) => Some(summarize(action, seen)),
         _ => matters.cloned(),
     }
 }
@@ -609,10 +615,13 @@ fn simplify(action: &Action, seen: &Observation) -> String {
         Action::Place(..) => format!("Moving{}", after("Move")),
         Action::Switch(_) => format!("Switching{}", after("Switch")),
         Action::Press(..) => {
-            let name = ["Click", "Double-click", "Right-click"].iter().find_map(|verb| summary.strip_prefix(verb));
+            // After "Click", "Double-click" or "Ctrl+click".
+            let name = summary.split_once("lick").map(|(_, name)| name);
             name.filter(|name| *name != " on the window").map_or("Clicking".into(), |name| format!("Clicking{name}"))
         }
-        Action::Drag(_) => format!("Dragging{}", after("Drag").trim_end_matches(" on the window")),
+        Action::Hover(_) => format!("Pointing{}", after("Point").trim_end_matches(" at the window")),
+        Action::Drag(..) => format!("Dragging{}", after("Drag").trim_end_matches(" on the window")),
+        Action::Aim(moves, held, _) if moves.is_empty() => format!("Holding {}", held.name()),
         Action::Aim(..) => "Aiming".into(),
         Action::Type(_) => "Typing".into(),
         Action::Key(_) => "Using the keyboard".into(),
@@ -631,12 +640,14 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
         Action::Open(name, _) => format!("Open {}", short(name)),
         Action::Switch(number) => format!("Switch to {}", window(*number)),
         Action::Place(number, _) => format!("Move {} to another monitor", window(*number)),
-        Action::Press(press, spot) => {
+        Action::Press(press, spot, held) => {
             let verb = match press {
                 Press::Click => "Click",
                 Press::Double => "Double-click",
                 Press::Right => "Right-click",
+                Press::Middle => "Middle-click",
             };
+            let verb = if held.is_empty() { verb.into() } else { format!("{}+{}", held.name(), verb.to_lowercase()) };
             let name = match spot {
                 Spot::Control(number) => {
                     seen.control(*number).map(|control| short(&control.name)).filter(|name| !name.is_empty())
@@ -645,7 +656,11 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
             };
             format!("{verb} {}", name.as_deref().unwrap_or("on the window"))
         }
-        Action::Drag(stops) => {
+        Action::Hover(Spot::Control(number)) => {
+            format!("Point at {}", seen.control(*number).map_or("the window".into(), |control| short(&control.name)))
+        }
+        Action::Hover(Spot::Point(..)) => "Point at the window".into(),
+        Action::Drag(stops, _) => {
             let name = |stop: Option<&Stop>| {
                 let stop = stop?;
                 let listed = if let Spot::Control(number) = stop.spot { seen.control(number) } else { None };
@@ -657,21 +672,13 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
                 _ => "Drag on the window".into(),
             }
         }
-        Action::Aim(_, None) => "Aim with the mouse".into(),
-        Action::Aim(_, Some(held)) => {
-            let held = match held {
-                Held::Left => "the left button",
-                Held::Right => "the right button",
-                Held::Shift => "Shift",
-                Held::Ctrl => "Ctrl",
-                Held::Space => "Space",
-            };
-            format!("Aim with the mouse, holding {held}")
-        }
+        Action::Aim(moves, held, _) if moves.is_empty() => format!("Hold {}", held.name()),
+        Action::Aim(_, held, _) if held.is_empty() => "Aim with the mouse".into(),
+        Action::Aim(_, held, _) => format!("Aim with the mouse, holding {}", held.name()),
         Action::Type(text) if text == "\n" => "Press Enter".into(),
         Action::Type(text) => format!("Type \"{}\"", short(text)),
         Action::Key(chord) => format!("Press {}", chord.name()),
-        Action::Scroll(direction, _) => format!("Scroll {}", format!("{direction:?}").to_lowercase()),
+        Action::Scroll(direction, ..) => format!("Scroll {}", format!("{direction:?}").to_lowercase()),
         Action::Wait(_) => "Wait for the screen".into(),
         Action::Draw(change) => change.summary(),
         Action::Set(name, value) => format!("Change {} to {}", name.replace('_', " "), short(value)),
@@ -685,6 +692,7 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::held::Held;
     use crate::risk;
     use crate::screen::Rect;
     use std::collections::VecDeque;
@@ -777,7 +785,7 @@ mod tests {
 
         fn target(&mut self, action: &Action, seen: &Observation) -> Target {
             let control = match action {
-                Action::Press(_, Spot::Control(number)) => seen.control(*number).map(|control| control.name.clone()),
+                Action::Press(_, Spot::Control(number), _) => seen.control(*number).map(|control| control.name.clone()),
                 _ => None,
             };
             Target {
@@ -874,7 +882,26 @@ mod tests {
     }
 
     fn click(number: usize) -> Action {
-        Action::Press(Press::Click, Spot::Control(number))
+        Action::Press(Press::Click, Spot::Control(number), Held::default())
+    }
+
+    #[test]
+    fn hands_are_put_into_words() {
+        let control = Control { role: Role::Button, name: "Save".into(), ..Control::default() };
+        let seen = Observation { controls: vec![control], ..Observation::default() };
+        for (line, summary, simply) in [
+            ("click 1 \"Save\" holding ctrl", "Ctrl+click Save", "Clicking Save"),
+            ("middleclick 1", "Middle-click Save", "Clicking Save"),
+            ("click 5,5", "Click on the window", "Clicking"),
+            ("hover 1", "Point at Save", "Pointing at Save"),
+            ("hover 5,5", "Point at the window", "Pointing"),
+            ("hold shift+w 2", "Hold Shift+W", "Holding Shift+W"),
+            ("aim 5,0", "Aim with the mouse", "Aiming"),
+            ("aim 5,0 holding left", "Aim with the mouse, holding the left button", "Aiming"),
+        ] {
+            let action = parse_line(line).unwrap().unwrap().action;
+            assert_eq!((summarize(&action, &seen).as_str(), simplify(&action, &seen).as_str()), (summary, simply), "{line}");
+        }
     }
 
     #[test]
@@ -1124,7 +1151,7 @@ mod tests {
         let mut brain = Script::new(&["click 20,20 \"OK\"\ntype hi", "click 20,20 \"OK\"", "done"]);
         let mut person = FakePerson::default();
         run(&mut brain, &mut desk, &mut person);
-        assert_eq!(desk.done, [Action::Press(Press::Click, Spot::Point(20, 20))], "only the second time");
+        assert_eq!(desk.done, [Action::Press(Press::Click, Spot::Point(20, 20), Held::default())], "only the second time");
         assert!(brain.sent[1].0.contains("doesn't look like it did"), "{}", brain.sent[1].0);
         assert_eq!(person.shown, ["Click OK"]);
     }
@@ -1145,7 +1172,7 @@ mod tests {
         let mut desk = FakeDesk { bare: true, moving: true, shades, ..FakeDesk::default() };
         let mut brain = Script::new(&["click 20,20 \"Video\"", "done"]);
         run(&mut brain, &mut desk, &mut FakePerson::default());
-        assert_eq!(desk.done, [Action::Press(Press::Click, Spot::Point(20, 20))]);
+        assert_eq!(desk.done, [Action::Press(Press::Click, Spot::Point(20, 20), Held::default())]);
     }
 
     #[test]

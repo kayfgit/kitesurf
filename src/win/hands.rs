@@ -9,15 +9,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::windows_list::{class, whole_screen};
-use crate::action::{Chord, Direction, Held, Press};
+use crate::action::{Chord, Direction, Press};
+use crate::held::{ALT, Button, CTRL, Held, SHIFT};
 
 pub const MARK: usize = 0x4B49_5445;
 
-const SHIFT: u16 = 0x10;
-const CTRL: u16 = 0x11;
-const ALT: u16 = 0x12;
 const WIN: u16 = 0x5B;
-const SPACE: u16 = 0x20;
 const RETURN: u16 = 0x0D;
 const TAB: u16 = 0x09;
 
@@ -57,6 +54,7 @@ pub fn press(press: Press, x: i32, y: i32) -> Result<(), String> {
     sleep(Duration::from_millis(15));
     let (down, up) = match press {
         Press::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        Press::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
         _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
     };
     let click = [mouse(down, 0, 0, 0), mouse(up, 0, 0, 0)];
@@ -70,32 +68,43 @@ pub fn move_by(x: i32, y: i32) -> Result<(), String> {
     send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)])
 }
 
-/// Holds a button for as long as this exists, so that it's let go whatever happens in between.
-pub struct Holding(INPUT);
+/// Holds keys and a button for as long as this exists, so that they're let go whatever happens in between.
+pub struct Holding(Vec<INPUT>);
 
 impl Holding {
     /// The left mouse button.
     pub fn start() -> Result<Self, String> {
-        Self::of(Held::Left)
+        Self::of(Held::LEFT)
     }
 
     pub fn of(held: Held) -> Result<Self, String> {
-        let button = |flags| mouse(flags, 0, 0, 0);
-        let (down, up) = match held {
-            Held::Left => (button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)),
-            Held::Right => (button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)),
-            Held::Shift => tap(SHIFT).into(),
-            Held::Ctrl => tap(CTRL).into(),
-            Held::Space => tap(SPACE).into(),
-        };
-        send(&[down]).map(|()| Self(up))
+        let button = held.button.map(|button| match button {
+            Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        });
+        let button = button.map(|(down, up)| [mouse(down, 0, 0, 0), mouse(up, 0, 0, 0)]);
+        let (down, up): (Vec<_>, Vec<_>) = held.keys().map(tap).chain(button).map(|[down, up]| (down, up)).unzip();
+        // Exists before anything is pressed, so that it's also let go if only some of it worked.
+        let holding = Self(up);
+        if !down.is_empty() {
+            send(&down)?;
+        }
+        Ok(holding)
     }
 }
 
 impl Drop for Holding {
     fn drop(&mut self) {
-        _ = send(&[self.0]);
+        for up in self.0.iter().rev() {
+            _ = send(&[*up]);
+        }
     }
+}
+
+/// What a keyboard sends over and over while a key stays down.
+pub fn repeat(code: u16) -> Result<(), String> {
+    send(&[real_key(code, false)])
 }
 
 pub fn scroll(direction: Direction, steps: u32) -> Result<(), String> {

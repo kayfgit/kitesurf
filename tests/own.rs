@@ -15,6 +15,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use kitesurf::action::{Action, Chord, Press, Spot};
 use kitesurf::brain::{ClaudeCode, Launch};
+use kitesurf::held::Held;
 use kitesurf::runner::{Check, Desk, Needs, Outcome, Person, Runner};
 use kitesurf::screen::Rect;
 use kitesurf::settings::Settings;
@@ -380,7 +381,7 @@ fn works_in_a_browser_behind() {
         sleep(Duration::from_millis(1200));
         assert!(windows_list::is_hidden(window));
         let button = seen.controls.iter().position(|control| control.name == "Press me").unwrap() + 1;
-        let press = Action::Press(Press::Click, Spot::Control(button));
+        let press = Action::Press(Press::Click, Spot::Control(button), Held::default());
         assert_eq!(desk.needs(&press, &seen), Needs::Nothing);
         desk.perform(&press, &seen).unwrap();
         sleep(Duration::from_millis(300));
