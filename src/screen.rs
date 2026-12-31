@@ -286,7 +286,11 @@ impl Observation {
 
     /// The smallest control at a point of the picture.
     pub fn at(&self, x: i32, y: i32) -> Option<&Control> {
-        let (x, y) = self.picture.as_ref()?.to_screen(x, y)?;
+        self.at_screen(self.picture.as_ref()?.to_screen(x, y)?)
+    }
+
+    /// The smallest control at a point of the whole screen.
+    pub fn at_screen(&self, (x, y): (i32, i32)) -> Option<&Control> {
         let has = |c: &&Control| (c.rect.left..c.rect.right).contains(&x) && (c.rect.top..c.rect.bottom).contains(&y);
         self.controls.iter().filter(has).min_by_key(|c| i64::from(c.rect.width()) * i64::from(c.rect.height()))
     }

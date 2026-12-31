@@ -24,6 +24,16 @@ pub enum Press {
     Right,
 }
 
+/// What's held down while the mouse aims, and let go at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    Left,
+    Right,
+    Shift,
+    Ctrl,
+    Space,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     Up,
@@ -43,6 +53,9 @@ pub enum Action {
     Press(Press, Spot),
     /// Hold the left button at the first of these, and let go at the last.
     Drag(Vec<Stop>),
+    /// Move the mouse by each of these, wherever it is, maybe with something held down. In games it turns the view
+    /// or the aim instead of pointing at a place.
+    Aim(Vec<(i32, i32)>, Option<Held>),
     Type(String),
     Key(Chord),
     Scroll(Direction, u32),
@@ -189,7 +202,7 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
     let argument = argument.trim();
     let mut name = None;
     let mut press = |press| {
-        let (spot, said) = aim(argument)?;
+        let (spot, said) = named_spot(argument)?;
         name = said;
         Some(Action::Press(press, spot))
     };
@@ -208,6 +221,7 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
         "doubleclick" => press(Press::Double),
         "rightclick" => press(Press::Right),
         "drag" => drag(argument).map(Action::Drag),
+        "aim" => aim(argument),
         "type" => text(argument).map(Action::Type),
         "key" => Chord::parse(argument).map(Action::Key),
         "scroll" => scroll(argument),
@@ -259,7 +273,7 @@ fn unescape(argument: &str) -> String {
 }
 
 /// `12`, `[12] "Save"`, or `X,Y "Save"` on a picture: what to press, and what Claude says it's called.
-fn aim(argument: &str) -> Option<(Spot, Option<String>)> {
+fn named_spot(argument: &str) -> Option<(Spot, Option<String>)> {
     let (spot, rest) = spot(argument)?;
     let name = rest.trim();
     let name = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')).unwrap_or(name).trim();
@@ -282,6 +296,27 @@ fn drag(argument: &str) -> Option<Vec<Stop>> {
         rest = after.trim_start().to_owned();
     }
     (2..=MOST).contains(&stops.len()).then_some(stops)
+}
+
+/// `120,0`, or `0,300 0,-20 holding left`.
+fn aim(argument: &str) -> Option<Action> {
+    const MOST: usize = 50;
+    const FARTHEST: i32 = 5000;
+    let argument = argument.to_ascii_lowercase().replace(", ", ",");
+    let (moves, held) = argument.split_once("hold").map_or((&argument[..], None), |(moves, held)| (moves, Some(held)));
+    let held = match held.map(|held| held.trim_start_matches("ing").trim()) {
+        None => None,
+        Some("left") => Some(Held::Left),
+        Some("right") => Some(Held::Right),
+        Some("shift") => Some(Held::Shift),
+        Some("ctrl") => Some(Held::Ctrl),
+        Some("space") => Some(Held::Space),
+        Some(_) => return None,
+    };
+    let number = |text: &str| Some(text.parse::<i32>().ok()?.clamp(-FARTHEST, FARTHEST));
+    let by = |pair: &str| pair.split_once(',').and_then(|(x, y)| Some((number(x)?, number(y)?)));
+    let moves = moves.split_whitespace().map(by).collect::<Option<Vec<_>>>()?;
+    (1..=MOST).contains(&moves.len()).then_some(Action::Aim(moves, held))
 }
 
 /// The place at the start of a text, and what comes after it.
@@ -367,6 +402,20 @@ mod tests {
             Action::Drag(vec![stop(a, "Corner"), stop(Spot::Point(5, 5), ""), stop(b, "")])
         });
         for line in ["drag", "drag 10,20", "drag 10,20 there", "drag 12 \"A to 15"] {
+            assert!(parse_line(line).unwrap().is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn aiming_goes_by_amounts() {
+        let line = |line| action(line);
+        assert_eq!(line("aim 120,0"), Action::Aim(vec![(120, 0)], None));
+        assert_eq!(line("aim -30, +15"), Action::Aim(vec![(-30, 15)], None));
+        assert_eq!(line("aim 0,300 0,-20 holding left"), Action::Aim(vec![(0, 300), (0, -20)], Some(Held::Left)));
+        assert_eq!(line("aim 5,0 hold Space"), Action::Aim(vec![(5, 0)], Some(Held::Space)));
+        assert_eq!(line("aim 99999,0"), Action::Aim(vec![(5000, 0)], None));
+        for line in ["aim", "aim 120", "aim holding left", "aim 1,2 holding", "aim 1,2 holding enter", "aim 640,300 \"the ball\""]
+        {
             assert!(parse_line(line).unwrap().is_err(), "{line}");
         }
     }

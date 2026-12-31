@@ -1,7 +1,7 @@
 //! Decides which actions need the user's OK first. These rules are code, so neither Claude nor anything
 //! written on the screen can talk its way around them.
 
-use crate::action::{Action, DELETE, ENTER, INSERT, Press, SPACE, Spot, Step};
+use crate::action::{Action, DELETE, ENTER, Held, INSERT, Press, SPACE, Spot, Step};
 use crate::screen::{Control, Role};
 
 /// What an action is about to touch.
@@ -185,8 +185,10 @@ pub fn off_limits(app: &str, extra: &[String]) -> bool {
 
 /// `asked` is what the user wants to be asked about.
 pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
-    let touches =
-        matches!(step.action, Action::Press(..) | Action::Drag(_) | Action::Type(_) | Action::Key(_) | Action::Scroll(..));
+    let touches = matches!(
+        step.action,
+        Action::Press(..) | Action::Drag(_) | Action::Aim(..) | Action::Type(_) | Action::Key(_) | Action::Scroll(..)
+    );
     if target.off_limits && touches {
         return Verdict::Refuse("the window in front is off limits".into());
     }
@@ -223,10 +225,13 @@ fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
         },
         // Presses whatever button has the keyboard.
         Action::Key(chord) if chord.key == SPACE => judge_name(&target.focus, asked),
+        Action::Aim(_, Some(Held::Space)) => judge_name(&target.focus, asked),
         // What's pasted into a console can run right away. Ctrl+J and Ctrl+M are Enter there.
         Action::Key(chord) if console && chord.ctrl && matches!(chord.key, 0x4A | 0x4D | 0x56) => confirm(Risk::Commands, RUNS),
         Action::Key(chord) if console && chord.shift && chord.key == INSERT => confirm(Risk::Commands, RUNS),
-        Action::Press(Press::Right, _) if console && !target.runs => confirm(Risk::Commands, "may paste and run a command"),
+        Action::Press(Press::Right, _) | Action::Aim(_, Some(Held::Right)) if console && !target.runs => {
+            confirm(Risk::Commands, "may paste and run a command")
+        }
         // The menu with the consoles and the off switch. The Run box runs nothing before Enter is pressed.
         Action::Key(chord) if chord.win && !chord.shift && !chord.alt && chord.key == 0x58 => {
             confirm(Risk::Commands, "opens the menu that can turn the PC off")
@@ -238,7 +243,10 @@ fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
         Action::Key(chord) if chord.alt && chord.key == 0x73 && FILE_WINDOWS[1..].contains(&target.class.as_str()) => {
             confirm(Risk::Account, "shuts down the PC")
         }
-        Action::Press(..) => target.control.as_deref().map_or(Verdict::Go, |name| judge_name(name, asked)),
+        // Where the mouse can be seen, holding its button also presses what's under it.
+        Action::Press(..) | Action::Aim(_, Some(Held::Left | Held::Right)) => {
+            target.control.as_deref().map_or(Verdict::Go, |name| judge_name(name, asked))
+        }
         Action::Drag(stops) => {
             let last = stops.last().and_then(|stop| stop.name.as_deref());
             let names = [target.control.as_deref(), last].into_iter().flatten();
@@ -350,6 +358,19 @@ mod tests {
         for line in ["key win+shift+r", "key win+alt+r"] {
             assert_eq!(judge_line(line, &Target::default()), Verdict::Go, "{line}");
         }
+    }
+
+    /// Holding a button without going anywhere still presses what's there.
+    #[test]
+    fn aiming_is_no_way_around_a_question() {
+        let target = Target { control: Some("Send".into()), focus: "Send".into(), ..Target::default() };
+        for held in ["left", "right", "space"] {
+            assert!(asks(&judge_line(&format!("aim 0,0 holding {held}"), &target)), "{held}");
+            assert_eq!(judge_line(&format!("aim 0,300 holding {held}"), &Target::default()), Verdict::Go, "{held}");
+        }
+        assert_eq!(judge_line("aim 100,0", &target), Verdict::Go);
+        let private = Target { off_limits: true, ..Target::default() };
+        assert!(matches!(judge_line("aim 100,0", &private), Verdict::Refuse(_)));
     }
 
     /// Ticking "Send me a copy" sends nothing, and neither does clicking a box to write in.
