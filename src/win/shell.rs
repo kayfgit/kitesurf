@@ -179,7 +179,7 @@ fn open_menu(window: HWND, shell: &Shell) {
         entries.push(Entry::new(LOGS, "Open the logs"));
     }
     entries.extend([Entry::line(), Entry::new(EXIT, "Exit")]);
-    match menu::pick(window, &entries) {
+    match menu::pick(window, &entries, TPM_BOTTOMALIGN) {
         OPEN => (shell.actions.open)(),
         STARTUP => startup::set(!startup::is_on()),
         HISTORY => (shell.actions.history)(),

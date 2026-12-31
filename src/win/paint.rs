@@ -6,11 +6,13 @@ use std::sync::OnceLock;
 use windows::Win32::Graphics::GdiPlus::*;
 use windows::core::{HSTRING, w};
 
-use crate::ink::{Color, Kind, LINE_HEIGHT, Mark, Point, is_dark};
+use crate::ink::{Color, Kind, LINE_HEIGHT, Mark, Point, TOUCH, is_dark};
 use crate::screen::Rect;
 
 /// Colors already multiplied by how solid they are, which is what see-through windows need.
 const FORMAT: i32 = 0xE_200B;
+/// Can't be seen, but Windows counts it as painted, so that the mouse can also take hold right next to a line.
+const UNSEEN: u32 = 0x0100_0000;
 /// The thin edge that keeps light ink visible on light windows, and dark ink on dark ones.
 fn edge(color: Color) -> Color {
     if is_dark(color) { [1.0, 1.0, 1.0, 0.6] } else { [0.0, 0.0, 0.0, 0.5] }
@@ -114,6 +116,7 @@ impl Painter {
                 }
             });
         };
+        draw(UNSEEN, shape.size + 2.0 * TOUCH);
         draw(argb(edge(shape.color), mark.solid), shape.size + 3.0);
         if let Some(fill) = shape.fill.filter(|_| mark.filled() > 0.0) {
             // Open lines and arrows have no inside.
@@ -141,10 +144,9 @@ impl Painter {
         unsafe {
             GdipTranslateWorldTransform(self.graphics, at.x - self.left, at.y - self.top, MatrixOrderPrepend);
             GdipRotateWorldTransform(self.graphics, shape.angle, MatrixOrderPrepend);
-            if let Some(fill) = shape.fill {
-                let (wide, high) = (widest + shape.size * 1.1, tall + shape.size * 0.6);
-                self.card(wide, high, shape.size * 0.4, argb(fill, mark.solid * (mark.drawn * 4.0).min(1.0)));
-            }
+            let (wide, high) = (widest + shape.size * 1.1, tall + shape.size * 0.6);
+            let card = shape.fill.map_or(UNSEEN, |fill| argb(fill, mark.solid * (mark.drawn * 4.0).min(1.0)));
+            self.card(wide, high, shape.size * 0.4, card);
             for (index, (path, bounds)) in lines.iter().enumerate() {
                 // It appears from left to right, line after line.
                 let shown = (mark.drawn * count as f32 - index as f32).clamp(0.0, 1.0);
@@ -254,6 +256,45 @@ mod tests {
         assert_eq!(painted(line, SPACE, 10, 10), [0; 4], "clear everywhere else");
         let part = Rect { left: 90, top: 10, right: 160, bottom: 60 };
         assert_eq!(painted(line, part, 100, 20), [0x3A, 0x45, 255, 255], "also when only a part is painted");
+    }
+
+    /// Windows gives the mouse to whatever is painted, even if nobody can see it.
+    #[test]
+    fn the_mouse_can_take_hold_next_to_a_line_but_not_inside() {
+        let line = "a circle 100,50 40 red size 4";
+        assert_eq!(painted(line, SPACE, 100, 18)[3], 1, "next to it");
+        assert_eq!(painted(line, SPACE, 100, 50), [0; 4], "what it's around can be clicked");
+        assert_ne!(painted("a text 100,50 \"I\" white size 60", SPACE, 84, 50)[3], 0, "between letters");
+    }
+
+    /// For looking at it: `KITESURF_PICTURES` says where it goes.
+    #[test]
+    fn a_frame_as_a_picture() {
+        let Some(folder) = std::env::var_os("KITESURF_PICTURES") else { return };
+        let space = Rect { left: 0, top: 0, right: 900, bottom: 1080 };
+        let mut stage = Stage::new(space);
+        for line in [
+            "house.wall rect 200,300 500,500 black fill tan size 4",
+            "house.roof shape 180,300 350,150 520,300 black fill brown size 4",
+            "house.door rect 320,400 380,500 black fill blue size 4",
+            "sun circle 700,200 60 orange fill yellow size 6",
+            "dot circle 700,450 6 red fill red size 2",
+            "note text 350,800 \"Drag me anywhere\" white size 60",
+        ] {
+            let Some(Change::Draw(draft)) = parse("draw", line) else { panic!("{line}") };
+            let shape = stage.place(&draft, |_, _| None, |_, _| Err(String::new())).unwrap();
+            stage.draw(shape, 0.0);
+        }
+        stage.apply(&Change::Turn("sun".into(), 25.0), 50.0).unwrap();
+        stage.apply(&Change::Turn("note".into(), -12.0), 50.0).unwrap();
+        let mut marks = stage.marks(99.0);
+        for name in ["house", "sun", "dot", "note"] {
+            marks.extend(crate::ink::Handles::new(stage.frame(name).unwrap(), space, false).marks());
+        }
+        let mut pixels = vec![0; (space.width() * space.height() * 4) as usize];
+        paint(&marks, space, &mut pixels);
+        let all = pixels.as_chunks::<4>().0.iter().flat_map(|[b, g, r, a]| [*r, *g, *b, *a]).collect::<Vec<_>>();
+        std::fs::write(std::path::Path::new(&folder).join("frames-900x1080.rgba"), all).unwrap();
     }
 
     #[test]

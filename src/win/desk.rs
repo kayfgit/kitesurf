@@ -67,8 +67,8 @@ struct Own {
     process: u32,
     /// The one that was in front before the first action since the last look.
     front: Option<HWND>,
-    /// Where Kitesurf's own cursor is.
-    at: Option<(i32, i32)>,
+    /// Its cursor stays there once it's done.
+    stays: bool,
     /// What gets the text that's typed next.
     field: Option<IUIAutomationElement>,
     /// How the next action will be done.
@@ -100,6 +100,10 @@ impl WinDesk {
         let reader = Reader::new().map_err(|error| format!("Windows doesn't let Kitesurf read the screen: {error}"))?;
         let (elements, windows) = (Vec::new(), Vec::new());
         overlay::set_speed(settings.drawing_speed);
+        overlay::set_touchable(settings.drawing_touch);
+        if !settings.keeps_cursor() {
+            overlay::forget_cursor();
+        }
         Ok(Self {
             reader,
             off_limits: settings.off_limits.clone(),
@@ -114,7 +118,7 @@ impl WinDesk {
             look: settings.cursor(),
             glide: Duration::from_millis(settings.mouse_glide.into()),
             puts_mouse_back: settings.mouse_return,
-            own: settings.own_mouse.then(Own::default),
+            own: settings.own_mouse.then(|| Own { stays: settings.cursor_stays, ..Own::default() }),
             monitors: Monitors::default(),
             elsewhere: settings.other_monitor,
             user: hands::cursor(),
@@ -261,12 +265,11 @@ impl WinDesk {
     }
 
     /// Kitesurf's own cursor goes there, out of its box the first time.
-    fn go(&mut self, to: (i32, i32)) -> Result<(), String> {
+    fn go(&self, to: (i32, i32)) -> Result<(), String> {
         let glide =
             if self.window().is_some_and(|main| !open_windows::popups(main).is_empty()) { Duration::ZERO } else { self.glide };
-        let start = self.ours.map_or_else(hands::cursor, |ours| open_windows::bounds(ours).center());
-        let Some(own) = &mut self.own else { return Ok(()) };
-        let path = Path::new(own.at.replace(to).unwrap_or(start), to, glide);
+        let start = || self.ours.map_or_else(hands::cursor, |ours| open_windows::bounds(ours).center());
+        let path = Path::new(overlay::cursor_at().unwrap_or_else(start), to, glide);
         overlay::cursor(path, self.look);
         while path.done(Instant::now()) < 1.0 {
             if STOP.load(SeqCst) {
@@ -569,7 +572,11 @@ impl Drop for WinDesk {
             _ = self.travel(first, Duration::ZERO);
         }
         if let Some(own) = &self.own {
-            overlay::hide_cursor();
+            if own.stays {
+                overlay::bring_cursor_back();
+            } else {
+                overlay::forget_cursor();
+            }
             // The user gets their window back too, unless they've gone elsewhere since.
             if let Some(lent) = own.lent.filter(|_| self.puts_mouse_back && own.window == open_windows::front()) {
                 open_windows::bring_to_front(lent);
@@ -685,14 +692,16 @@ impl Desk for WinDesk {
             }
             Some(Way::Hands) if uses_window(action) => {
                 self.come_forward()?;
-                overlay::hide_cursor();
+                overlay::put_cursor_away();
                 if let Some(own) = &mut self.own {
-                    (own.at, own.field) = (None, None);
+                    own.field = None;
                     own.can_go_back = !matches!(action, Action::Press(..));
                 }
             }
             _ => {}
         }
+        // Drawings are the user's to touch, and not in Claude's way.
+        let _through = uses_window(action).then(overlay::Through::start);
         if uses_window(action) && self.expected.is_some_and(|expected| open_windows::front() != Some(expected)) {
             return Err("another window came to the front".into());
         }
@@ -750,6 +759,9 @@ impl Desk for WinDesk {
             | Action::Ask(_) => return Ok(()),
         };
         self.expected = None;
+        if self.own.is_some() && matches!(action, Action::Press(..) | Action::Drag(_)) {
+            overlay::leave_cursor_at(hands::cursor(), self.look);
+        }
         // So that the next action in the same answer finds the app ready.
         sleep(Duration::from_millis(40));
         result

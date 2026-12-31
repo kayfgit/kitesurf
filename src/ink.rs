@@ -5,6 +5,9 @@ use std::fmt::Write;
 
 use crate::screen::Rect;
 
+mod touch;
+pub use touch::{Edit, Grip, Handle, Handles, Hold, TOUCH, called, part, whole};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -368,6 +371,11 @@ impl Bounds {
     fn touches(&self, other: Self) -> bool {
         self.from.x <= other.to.x && other.from.x <= self.to.x && self.from.y <= other.to.y && other.from.y <= self.to.y
     }
+    /// In whole pixels.
+    fn outside(&self) -> Rect {
+        let (left, top) = (self.from.x.floor() as i32, self.from.y.floor() as i32);
+        Rect { left, top, right: self.to.x.ceil() as i32, bottom: self.to.y.ceil() as i32 }
+    }
     fn middle(&self) -> Point {
         Point { x: (self.from.x + self.to.x) / 2.0, y: (self.from.y + self.to.y) / 2.0 }
     }
@@ -468,7 +476,11 @@ impl Shape {
 
     fn margin(&self) -> f32 {
         // Text can be wider than it was guessed to be, and may have a card.
-        if let Kind::Text(text) = &self.kind { self.size * (1.0 + text.len().min(60) as f32 * 0.12) } else { self.size + 6.0 }
+        if let Kind::Text(text) = &self.kind {
+            self.size * (1.0 + text.len().min(60) as f32 * 0.12)
+        } else {
+            self.size + TOUCH + 2.0
+        }
     }
 
     fn in_group(&self, group: &str) -> bool {
@@ -516,6 +528,8 @@ const PEN_SPEED: f64 = 2600.0;
 
 struct Live {
     shape: Shape,
+    /// How far it was turned since it was drawn, in degrees.
+    turn: f32,
     /// What it looked like before the last change, and when that was.
     before: Shape,
     changed: f64,
@@ -526,6 +540,13 @@ struct Live {
 }
 
 impl Live {
+    /// Something that isn't being drawn anymore. It still needs its shape.
+    fn done(turn: f32) -> Self {
+        let shape =
+            Shape { name: String::new(), kind: Kind::Line, points: Vec::new(), angle: 0.0, color: WHITE, fill: None, size: 1.0 };
+        Self { before: shape.clone(), shape, turn, changed: f64::MIN, begins: f64::MIN, lasts: FADE, erased: None }
+    }
+
     fn is_moving(&self, now: f64) -> bool {
         self.erased.is_some() || now < self.begins + self.lasts || now < self.changed + CHANGE
     }
@@ -638,6 +659,10 @@ pub struct Stage {
     live: Vec<Live>,
     /// When the pen is free again.
     free: f64,
+    /// How everything was before each of the last things the user did by hand.
+    undo: Vec<Vec<(Shape, f32)>>,
+    /// What the user changed by hand, the last one last.
+    by_hand: Vec<String>,
 }
 
 impl Stage {
@@ -679,6 +704,7 @@ impl Stage {
                 format!("nothing drawn is called \"{group}\". There is: {names}")
             });
         };
+        self.claude_changes(group);
         let (middle, shift, factor) = match change {
             Change::Scale(_, by) => {
                 let (wide, tall) = bounds.size();
@@ -701,24 +727,15 @@ impl Stage {
                 continue;
             }
             (live.before, live.changed) = (live.look(now), now);
+            if let Change::Turn(_, by) = change {
+                live.turn += by;
+            }
             let shape = &mut live.shape;
+            if let Some(map) = touch::map_of(change, middle, shift, factor) {
+                map.shape(shape);
+                continue;
+            }
             match change {
-                Change::Scale(..) | Change::Move(..) | Change::MoveTo(..) => {
-                    for p in &mut shape.points {
-                        *p = Point {
-                            x: middle.x + (p.x - middle.x) * factor + shift.x,
-                            y: middle.y + (p.y - middle.y) * factor + shift.y,
-                        };
-                    }
-                    shape.size *= factor;
-                }
-                Change::Turn(_, by) if matches!(shape.kind, Kind::Rect | Kind::Oval | Kind::Text(_)) => {
-                    let own = shape.middle();
-                    let new = turned(own, middle, *by);
-                    shape.points.iter_mut().for_each(|p| *p = Point { x: p.x + new.x - own.x, y: p.y + new.y - own.y });
-                    shape.angle += by;
-                }
-                Change::Turn(_, by) => shape.points.iter_mut().for_each(|p| *p = turned(*p, middle, *by)),
                 Change::Color(_, color) => {
                     let is_text = matches!(shape.kind, Kind::Text(_));
                     match &mut shape.fill {
@@ -734,7 +751,7 @@ impl Stage {
                 }
                 Change::Outline(_, color) => shape.color = *color,
                 Change::Fill(_, color) => shape.fill = *color,
-                Change::Draw(_) | Change::Erase(_) => {}
+                _ => {}
             }
         }
         Ok(())
@@ -766,7 +783,8 @@ impl Stage {
         };
         let lasts = (long / PEN_SPEED).clamp(0.12, 0.6) / (1.0 + (begins - now) * 3.0);
         self.free = begins + lasts * 0.9;
-        let live = Live { before: shape.clone(), shape, changed: f64::MIN, begins, lasts, erased: None };
+        self.claude_changes(&shape.name);
+        let live = Live { before: shape.clone(), shape, begins, lasts, ..Live::done(0.0) };
         // A new one with the same name takes its place, also in what covers what.
         match self.live.iter().position(|old| old.erased.is_none() && old.shape.name == live.shape.name) {
             Some(index) => {
@@ -804,24 +822,8 @@ impl Stage {
         let needs = |shape: &Shape| shape.bounds().grown(shape.margin());
         let all = self.live.iter().map(|live| needs(&live.shape).union(needs(&live.before))).reduce(Bounds::union)?;
         let whole = Rect { left: 0, top: 0, right: self.space.width(), bottom: self.space.height() };
-        let (left, top) = (all.from.x.floor() as i32, all.from.y.floor() as i32);
-        let part = Rect { left, top, right: all.to.x.ceil() as i32, bottom: all.to.y.ceil() as i32 }.overlap(whole);
+        let part = all.outside().overlap(whole);
         (!part.is_empty()).then_some(part)
-    }
-
-    /// The groups and where they are, the last drawn first.
-    pub fn groups(&self) -> Vec<(String, Bounds)> {
-        let mut groups = Vec::<(String, Bounds)>::new();
-        for shape in self.there() {
-            let name = shape.name.split('.').next().unwrap_or_default();
-            let bounds = shape.bounds().grown(shape.size.min(12.0));
-            match groups.iter_mut().find(|(known, _)| known == name) {
-                Some((_, all)) => *all = all.union(bounds),
-                None => groups.push((name.into(), bounds)),
-            }
-        }
-        groups.reverse();
-        groups
     }
 
     /// For Claude: how much room there is, and what's drawn.
@@ -839,6 +841,7 @@ impl Stage {
         if count > MOST {
             _ = writeln!(out, "(and {} more)", count - MOST);
         }
+        out.push_str(&self.done_by_hand());
         out
     }
 
@@ -1003,7 +1006,8 @@ mod tests {
     ];
 
     fn bounds(stage: &Stage, group: &str) -> Bounds {
-        stage.groups().into_iter().find(|(name, _)| name == group).unwrap().1
+        let shapes = stage.there().filter(|shape| shape.in_group(group));
+        shapes.map(|shape| shape.bounds().grown(shape.size.min(12.0))).reduce(Bounds::union).unwrap()
     }
 
     #[test]

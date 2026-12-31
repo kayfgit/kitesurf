@@ -72,7 +72,18 @@ The last two are typed into the box. A `/` lists them, and the first letter is e
 | **Drag** | "take a screenshot of the first comment", "move that card to Done" |
 | **Change Kitesurf** | "make your box white", "rounder corners", "use Opus 5.6", "change your shortcut to Alt+C", "back to normal" |
 
-Drawings lie on top of your windows, and clicks go through them. To remove one, move the mouse over it and click the X in its corner, or say "clear the screen".
+Drawings lie on top of your windows, and you can change them by hand too, so if the sun is in the wrong place, just drag it to the right one:
+
+| | |
+| --- | --- |
+| **Move** | Drag it |
+| **Resize** | Pull at a corner to keep its proportions, or at a side to stretch it. The frame shows up while your mouse is on the drawing |
+| **Turn** | Drag the knob at its frame, with Shift for steps of 15 degrees |
+| **Delete** | Click the X, or say "clear the screen" |
+| **More** | Right-click it to copy, flip or delete it, bring it to the front or send it to the back, or undo what you did |
+| **Only one part** | Double-click it, such as the door of a house |
+
+Claude knows what you changed, so "make it a little bigger" goes on from there. Clicks next to a drawing, or inside something that's only a line, go to the window below. With `drawing_touch` off, they all do.
 
 In longer tasks the box says what Claude is doing and why, one line at a time and long enough to read it.
 
@@ -123,12 +134,14 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `cursor_color` | `black` | The ball, its tail, and Kitesurf's own cursor |
 | `mouse_trail_recorded` | `off` | Whether screenshots and recordings show the ball and Kitesurf's own cursor |
 | `own_mouse` | `off` | Works with a cursor of its own where that's possible; see [Its own cursor](#its-own-cursor) |
+| `cursor_stays` | `on` | That cursor stays on the screen when Claude is done, until you close the box with your shortcut |
 | `other_monitor` | `off` | With more than one monitor, what Claude opens goes to one you're not using |
 | `mouse_glide` | `200` | How long the mouse takes to cross the screen, in thousandths of a second. `0` makes it jump |
 | `mouse_return` | `on` | Puts the mouse back where you had it |
 | `pause_mouse`, `pause_keyboard` | `on` | Waits while you use the mouse or the keyboard |
 | `pause_time` | `1000` | How long after your last touch it goes on, in thousandths of a second |
 | `drawing_speed` | `100` | How fast it draws, in percent, from `10` to `1000`. `0` shows everything at once |
+| `drawing_touch` | `on` | Lets you move and change drawings with the mouse. `off` lets every click through to what's below |
 | `box_place` | `bottom` | Where the box opens: `top`, `middle`, `bottom`, or a point such as `960,1000` after you've moved it |
 | `box_drag` | `on` | Lets you drag it with the mouse |
 | `box_steps` | `reasons` | What it says while working: `reasons` for what and why, `simple` for only what, or `every` step as fast as it happens |
@@ -190,6 +203,8 @@ This is an experiment, and off until you turn it on in the settings, on the Mous
 | **Works** | Clicking, typing and scrolling in Chromium browsers such as Edge and Chrome, and in classic Windows apps. Apps built on Chromium, such as Discord, should work too, but haven't been tried yet. Most named buttons and fields in other apps too, even when their window is covered |
 | **Still interrupts you** | Games, drawing apps, all dragging, shortcuts such as Ctrl+S, opening apps, and reading a browser window that's completely covered, so leave a part of it visible. Kitesurf waits until you pause, brings its window to the front, and gives yours back when it's done |
 
+When it's done, its cursor stays where it was, and goes on from there with your next request. Closing the box with your shortcut hides it, and opening the box brings it back.
+
 Escape still stops Kitesurf, whichever window you're in. If you click or type in the window Kitesurf is working in, it waits for you.
 
 It's at its best with a second monitor, where nothing covers anything: ask for "open the calculator on the other monitor" or "move this to the other monitor", or let everything Claude opens go there with `other_monitor`. There's still only one keyboard, so opening an app takes it for a moment, once you pause. You get it back right after.
@@ -215,7 +230,7 @@ flowchart LR
 2. `src/brain.rs` sends the list to Claude Code, which runs unchanged and hidden, with its own tools turned off.
 3. Claude answers in short lines such as `click 12 "Save"` (`src/action.rs`). Each runs as soon as its line is complete, after the name has been checked against the list and `src/risk.rs` has checked that it's safe.
 4. `src/watch.rs` keeps an eye on the screen in between, on your PC and without Claude. It compares small pictures to know when a window has finished changing, and looks at the place of a click right before clicking there. If that looks different from the picture Claude saw, Kitesurf doesn't click and shows Claude the new screen.
-5. `src/ink.rs` keeps the drawing as named parts, such as `house.door`. To change it, Claude only writes something like `scale house 1.25`, and your PC works out the rest, so nothing else about the drawing changes. If a solid part Claude just drew touches nothing else of its drawing, such as a door below its house, Kitesurf asks Claude about it once before calling it done. `src/win/paint.rs` paints it with what comes with Windows, and `src/win/overlay.rs` shows it in a see-through window only as large as the drawing.
+5. `src/ink.rs` keeps the drawing as named parts, such as `house.door`. To change it, Claude only writes something like `scale house 1.25`, and your PC works out the rest, so nothing else about the drawing changes. If a solid part Claude just drew touches nothing else of its drawing, such as a door below its house, Kitesurf asks Claude about it once before calling it done. `src/win/paint.rs` paints it with what comes with Windows, and `src/win/overlay.rs` shows it in a see-through window only as large as the drawing. `src/ink/touch.rs` and `src/win/touch.rs` let you take hold of it: Windows sends the mouse to such a window only where something is painted, so nothing has to watch your mouse meanwhile. Claude's own clicks go through.
 6. `src/trail.rs` moves the cursor and paints it: an arrow that becomes a ball with a tail and then an arrow again, in a small window that goes along with it.
 7. `src/runner.rs` repeats that until Claude says it's done.
 8. `src/memory.rs` writes down how it ended, for the next Claude that starts.

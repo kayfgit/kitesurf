@@ -51,6 +51,8 @@ pub struct Settings {
     pub off_limits: Vec<String>,
     /// Works with a cursor of its own where that's possible.
     pub own_mouse: bool,
+    /// That cursor stays on the screen until the box is closed with the shortcut.
+    pub cursor_stays: bool,
     /// What Claude opens goes to a monitor the user isn't on.
     pub other_monitor: bool,
     pub mouse_trail: bool,
@@ -64,6 +66,8 @@ pub struct Settings {
     pub pause_keyboard: bool,
     pub pause_time: u32,
     pub drawing_speed: u32,
+    /// The user can move, turn and resize drawings, instead of clicking through them.
+    pub drawing_touch: bool,
     pub box_place: Place,
     pub box_drag: bool,
     pub box_width: u32,
@@ -101,6 +105,7 @@ impl Default for Settings {
             ask_before: risk::ALL.to_vec(),
             off_limits: Vec::new(),
             own_mouse: false,
+            cursor_stays: true,
             other_monitor: false,
             mouse_trail: true,
             cursor_color: "black".into(),
@@ -113,6 +118,7 @@ impl Default for Settings {
             pause_keyboard: true,
             pause_time: 1000,
             drawing_speed: 100,
+            drawing_touch: true,
             box_place: Place::Bottom,
             box_drag: true,
             box_width: 560,
@@ -311,6 +317,13 @@ pub const ALL: &[Setting] = &[
     ),
     setting(
         Page::General,
+        "drawing_touch",
+        Kind::Switch,
+        "Change drawings by hand",
+        "Drag a drawing to move it, pull at its frame to resize or turn it, and right-click it for more. When it's off, clicks go through to what's below.",
+    ),
+    setting(
+        Page::General,
         "text_size",
         number(80, 140, (140, 5), "%", ""),
         "Text size",
@@ -345,6 +358,14 @@ pub const ALL: &[Setting] = &[
         "Its own cursor (experimental)",
         "Claude clicks and types with a cursor of its own while you use yours. Games, drags and some apps still need your mouse.",
     ),
+    setting(
+        Page::Mouse,
+        "cursor_stays",
+        Kind::Switch,
+        "Keep it on the screen",
+        "Its own cursor stays where it was when Claude is done. Closing the box with your shortcut hides it, and opening the box brings it back.",
+    )
+    .needs("own_mouse"),
     setting(
         Page::Mouse,
         "other_monitor",
@@ -590,6 +611,7 @@ impl Settings {
             }
             "off_limits" => self.off_limits = list(value).map(str::to_owned).collect(),
             "own_mouse" => self.own_mouse = is_on(value)?,
+            "cursor_stays" => self.cursor_stays = is_on(value)?,
             "other_monitor" => self.other_monitor = is_on(value)?,
             "mouse_trail" => self.mouse_trail = is_on(value)?,
             "cursor_color" => {
@@ -613,6 +635,7 @@ impl Settings {
                 let speed = number()?;
                 self.drawing_speed = if speed == 0 { 0 } else { speed.max(10) };
             }
+            "drawing_touch" => self.drawing_touch = is_on(value)?,
             "box_width" => self.box_width = number()?,
             "box_height" => self.box_height = number()?,
             "box_size" => self.box_size = number()?,
@@ -652,6 +675,7 @@ impl Settings {
             "ask_before" => self.ask_before.iter().map(|risk| risk.name()).collect::<Vec<_>>().join(", "),
             "off_limits" => self.off_limits.join(", "),
             "own_mouse" => on_off(self.own_mouse),
+            "cursor_stays" => on_off(self.cursor_stays),
             "other_monitor" => on_off(self.other_monitor),
             "mouse_trail" => on_off(self.mouse_trail),
             "cursor_color" => self.cursor_color.clone(),
@@ -669,6 +693,7 @@ impl Settings {
             "pause_keyboard" => on_off(self.pause_keyboard),
             "pause_time" => self.pause_time.to_string(),
             "drawing_speed" => self.drawing_speed.to_string(),
+            "drawing_touch" => on_off(self.drawing_touch),
             "box_width" => self.box_width.to_string(),
             "box_height" => self.box_height.to_string(),
             "box_size" => self.box_size.to_string(),
@@ -710,6 +735,11 @@ impl Settings {
     pub fn load() -> Self {
         let text = path().and_then(|path| std::fs::read_to_string(path).ok());
         text.map_or_else(Self::default, |text| Self::parse(&text))
+    }
+
+    /// Whether a cursor of its own is there between two requests.
+    pub fn keeps_cursor(&self) -> bool {
+        self.own_mouse && self.cursor_stays
     }
 
     /// What needs the user's yes.
@@ -923,6 +953,7 @@ mod tests {
             ask_before: vec![Risk::Deleting, Risk::Money],
             off_limits: vec!["bank.exe".into(), "notes.exe".into()],
             own_mouse: true,
+            cursor_stays: false,
             other_monitor: true,
             mouse_trail: false,
             cursor_color: "#00aaff".into(),
@@ -935,6 +966,7 @@ mod tests {
             pause_keyboard: false,
             pause_time: 0,
             drawing_speed: 250,
+            drawing_touch: false,
             box_place: Place::At(-400, 1010),
             box_drag: false,
             box_width: 800,
