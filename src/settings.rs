@@ -47,6 +47,8 @@ pub struct Settings {
     pub ask_before: Vec<Risk>,
     /// More programs Claude may never see or touch.
     pub off_limits: Vec<String>,
+    /// Works with a cursor of its own where that's possible.
+    pub own_mouse: bool,
     pub mouse_trail: bool,
     pub mouse_trail_color: String,
     pub mouse_trail_size: u32,
@@ -93,6 +95,7 @@ impl Default for Settings {
             safe_mode: true,
             ask_before: risk::ALL.to_vec(),
             off_limits: Vec::new(),
+            own_mouse: false,
             mouse_trail: true,
             mouse_trail_color: "white".into(),
             mouse_trail_size: 16,
@@ -321,6 +324,13 @@ pub const ALL: &[Setting] = &[
         Kind::Text,
         "Off limits",
         "Programs Claude may never see or use, such as bank.exe. Password managers always are.",
+    ),
+    setting(
+        Page::Mouse,
+        "own_mouse",
+        Kind::Switch,
+        "Its own cursor (experimental)",
+        "Claude clicks and types with a cursor of its own while you use yours. Games, drags and some apps still need your mouse.",
     ),
     setting(
         Page::Mouse,
@@ -553,6 +563,7 @@ impl Settings {
                 self.ask_before = known.unwrap_or_else(|| risk::ALL.to_vec());
             }
             "off_limits" => self.off_limits = list(value).map(str::to_owned).collect(),
+            "own_mouse" => self.own_mouse = is_on(value)?,
             "mouse_trail" => self.mouse_trail = is_on(value)?,
             "mouse_trail_color" => {
                 ink::color(value)?;
@@ -612,6 +623,7 @@ impl Settings {
             "safe_mode" => on_off(self.safe_mode),
             "ask_before" => self.ask_before.iter().map(|risk| risk.name()).collect::<Vec<_>>().join(", "),
             "off_limits" => self.off_limits.join(", "),
+            "own_mouse" => on_off(self.own_mouse),
             "mouse_trail" => on_off(self.mouse_trail),
             "mouse_trail_color" => self.mouse_trail_color.clone(),
             "mouse_trail_size" => self.mouse_trail_size.to_string(),
@@ -757,7 +769,7 @@ impl Settings {
     #[cfg(windows)]
     pub fn pause(&self) -> Pause {
         let quiet = Duration::from_millis(self.pause_time.into());
-        Pause { mouse: self.pause_mouse, keyboard: self.pause_keyboard, quiet }
+        Pause { mouse: self.pause_mouse, moving: true, keyboard: self.pause_keyboard, quiet }
     }
 }
 
@@ -862,6 +874,7 @@ mod tests {
             safe_mode: false,
             ask_before: vec![Risk::Deleting, Risk::Money],
             off_limits: vec!["bank.exe".into(), "notes.exe".into()],
+            own_mouse: true,
             mouse_trail: false,
             mouse_trail_color: "#00aaff".into(),
             mouse_trail_size: 30,

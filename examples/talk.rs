@@ -233,7 +233,7 @@ fn main() {
             println!("    (asked: {} [{}] {})", check.what, check.text, check.why);
             true
         }
-        fn step_aside(&mut self) -> bool {
+        fn step_aside(&mut self, _: kitesurf::runner::Needs) -> bool {
             false
         }
     }

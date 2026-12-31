@@ -202,6 +202,13 @@ impl Observation {
         self.controls.get(number.checked_sub(1)?)
     }
 
+    /// The smallest control at a point of the picture.
+    pub fn at(&self, x: i32, y: i32) -> Option<&Control> {
+        let (x, y) = self.picture.as_ref()?.to_screen(x, y)?;
+        let has = |c: &&Control| (c.rect.left..c.rect.right).contains(&x) && (c.rect.top..c.rect.bottom).contains(&y);
+        self.controls.iter().filter(has).min_by_key(|c| i64::from(c.rect.width()) * i64::from(c.rect.height()))
+    }
+
     /// The control Claude means by a number and a name. When they disagree the name is right: it's copied, while
     /// numbers get mixed up. Err holds what to tell Claude.
     pub fn meant(&self, number: usize, name: &str) -> Result<usize, String> {

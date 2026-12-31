@@ -14,7 +14,7 @@ use kitesurf::log;
 use kitesurf::memory::{self, Task};
 use kitesurf::note;
 use kitesurf::prompt;
-use kitesurf::runner::{Check, Outcome, Person, Runner};
+use kitesurf::runner::{Check, Needs, Outcome, Person, Runner};
 use kitesurf::settings::{self, Settings, Steps};
 use kitesurf::win::desk::WinDesk;
 use kitesurf::win::guard::{self, Guard, Pause, STOP};
@@ -225,8 +225,13 @@ impl Person for Box<'_> {
         yes
     }
 
-    fn step_aside(&mut self) -> bool {
-        guard::step_aside(self.pause, || ui::working("Paused while you use the PC".into(), true))
+    fn step_aside(&mut self, needs: Needs) -> bool {
+        let pause = match needs {
+            Needs::Nothing => return false,
+            Needs::Window => Pause { moving: false, ..self.pause },
+            Needs::Hands => self.pause,
+        };
+        guard::step_aside(pause, || ui::working("Paused while you use the PC".into(), true))
     }
 
     fn settings(&self) -> Settings {

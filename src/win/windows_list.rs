@@ -11,8 +11,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetDlgItem, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -124,6 +125,42 @@ pub fn popups(main: HWND) -> Vec<HWND> {
     let process = process(main);
     let above = all().into_iter().take_while(|window| *window != main);
     above.filter(|window| self::process(*window) == process && !bounds(*window).is_empty()).take(4).collect()
+}
+
+/// What other apps have over a window, without its own menus and Kitesurf's own windows.
+fn over(main: HWND) -> impl Iterator<Item = HWND> {
+    let process = process(main);
+    let above = all().into_iter().take_while(move |window| *window != main);
+    above.filter(move |window| self::process(*window) != process && !is_ours(*window))
+}
+
+/// Whether a picture of the screen would show something else in its place.
+pub fn is_covered(main: HWND) -> bool {
+    let area = bounds(main);
+    is_minimized(main) || over(main).any(|window| !bounds(window).overlap(area).is_empty())
+}
+
+/// Whether nothing at all of it can be seen.
+pub fn is_hidden(main: HWND) -> bool {
+    const STEPS: i32 = 24;
+    let area = bounds(main);
+    // Something see-through may lie over everything, as some recorders do.
+    let see_through = |window: &HWND| {
+        let style = unsafe { GetWindowLongPtrW(*window, GWL_EXSTYLE) } as u32;
+        style & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) != 0
+    };
+    let above = over(main).filter(|window| !see_through(window)).map(bounds).collect::<Vec<_>>();
+    is_minimized(main)
+        || (0..STEPS * STEPS).all(|index| {
+            let part = |start: i32, size: i32, step: i32| start + (size * step + size / 2) / STEPS;
+            let (x, y) = (part(area.left, area.width(), index % STEPS), part(area.top, area.height(), index / STEPS));
+            above.iter().any(|over| (over.left..over.right).contains(&x) && (over.top..over.bottom).contains(&y))
+        })
+}
+
+/// Whether it's still there.
+pub fn is_open(window: HWND) -> bool {
+    unsafe { IsWindow(Some(window)) }.as_bool() && is_shown(window)
 }
 
 /// The window the user would say they're in. Kitesurf's own box doesn't count.

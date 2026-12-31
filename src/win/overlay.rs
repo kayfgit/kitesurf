@@ -29,17 +29,20 @@ static CLOCK: LazyLock<Mutex<Clock>> = LazyLock::new(|| {
     clock.set_speed(100, real_now());
     Mutex::new(clock)
 });
-/// The drawing, the little cross that erases it, and the streaks behind the mouse.
-static WINDOWS: [AtomicIsize; 2 + TRAILS] = [const { AtomicIsize::new(0) }; 2 + TRAILS];
+/// The drawing, the little cross that erases it, the streaks behind the mouse, and Kitesurf's own cursor.
+static WINDOWS: [AtomicIsize; 3 + TRAILS] = [const { AtomicIsize::new(0) }; 3 + TRAILS];
 /// The next click may come before a streak has faded.
 const TRAILS: usize = 3;
 /// Streaks that have yet to be shown.
 static NEW_TRAILS: Mutex<Vec<(Path, Style)>> = Mutex::new(Vec::new());
+/// Where Kitesurf's own cursor goes next. None hides it.
+static NEW_WAY: Mutex<Option<Path>> = Mutex::new(None);
 /// Whether pictures of the screen have the streaks in them.
 static RECORDED: AtomicBool = AtomicBool::new(false);
 
 const CHANGED: u32 = WM_APP + 1;
 const TRAIL: u32 = WM_APP + 2;
+const CURSOR: u32 = WM_APP + 3;
 const TICK: usize = 1;
 /// How often the mouse is looked at while nothing moves, in milliseconds.
 const RESTING: u32 = 150;
@@ -109,6 +112,14 @@ pub fn trail(path: Path, style: Style) {
     _ = wake(TRAIL);
 }
 
+/// Moves Kitesurf's own cursor, or hides it.
+pub fn cursor(way: Option<Path>) {
+    *NEW_WAY.lock().unwrap_or_else(PoisonError::into_inner) = way;
+    if way.is_some() || WINDOWS[0].load(SeqCst) != 0 {
+        _ = wake(CURSOR);
+    }
+}
+
 /// Kitesurf's own windows that would be in the way of a picture. Streaks usually are never in one.
 pub fn windows() -> impl Iterator<Item = HWND> {
     let count = if RECORDED.load(SeqCst) { WINDOWS.len() } else { 2 };
@@ -147,26 +158,28 @@ fn run(ready: impl FnOnce(bool)) {
             CreateWindowExW(style, class.lpszClassName, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, instance, None)
         };
         let trails = [(); TRAILS].map(|()| make(WS_EX_TRANSPARENT).unwrap_or_default());
-        (make(WS_EX_TRANSPARENT), make(WINDOW_EX_STYLE(0)), trails)
+        (make(WS_EX_TRANSPARENT), make(WINDOW_EX_STYLE(0)), trails, make(WS_EX_TRANSPARENT).unwrap_or_default())
     };
-    let (Ok(drawing), Ok(cross), trails) = made else { return ready(false) };
-    for (place, window) in WINDOWS.iter().zip([drawing, cross].into_iter().chain(trails)) {
+    let (Ok(drawing), Ok(cross), trails, pointer) = made else { return ready(false) };
+    for (place, window) in WINDOWS.iter().zip([drawing, cross].into_iter().chain(trails).chain([pointer])) {
         place.store(window.0 as isize, SeqCst);
     }
     ready(true);
     let mut show = Show { drawing, cross, surface: None, was_moving: false, hovered: None };
     let mut streaks = trails.map(|window| Streak { window, surface: None, run: None });
+    let mut pointer = Pointer { window: pointer, is_painted: false, way: None };
     let mut has_drawn = false;
     let mut message = MSG::default();
     unsafe {
         loop {
             let streaking = streaks.iter().any(|streak| streak.run.is_some());
-            if show.was_moving || streaking {
+            if show.was_moving || streaking || pointer.way.is_some() {
                 let began = Instant::now();
                 if show.was_moving {
                     show.tick();
                 }
                 streaks.iter_mut().for_each(Streak::tick);
+                pointer.tick();
                 // Along with the screen, which is smoother than a timer.
                 while began.elapsed() < FRAME {
                     if DwmFlush().is_err() {
@@ -197,6 +210,7 @@ fn run(ready: impl FnOnce(bool)) {
                         next.into_iter().for_each(|streak| streak.start(path, style));
                     }
                 }
+                CURSOR => pointer.start(*NEW_WAY.lock().unwrap_or_else(PoisonError::into_inner)),
                 WM_TIMER => show.tick(),
                 WM_LBUTTONUP if message.hwnd == cross => show.erase_hovered(),
                 _ => _ = DispatchMessageW(&message),
@@ -333,6 +347,65 @@ fn present(window: HWND, surface: &Surface, place: POINT) {
         );
         if !IsWindowVisible(window).as_bool() {
             _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+/// Kitesurf's own cursor: black with a white edge, so that nobody takes it for theirs.
+struct Pointer {
+    window: HWND,
+    is_painted: bool,
+    way: Option<Path>,
+}
+
+impl Pointer {
+    fn start(&mut self, way: Option<Path>) {
+        if way.is_none() {
+            unsafe { _ = ShowWindow(self.window, SW_HIDE) };
+        } else if !self.is_painted {
+            self.paint(way);
+        }
+        self.way = way;
+        unsafe {
+            let affinity = if RECORDED.load(SeqCst) { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+            _ = SetWindowDisplayAffinity(self.window, affinity);
+        }
+        self.tick();
+    }
+
+    fn paint(&mut self, way: Option<Path>) {
+        // As tall as the drawing needs on a normal screen, and larger on larger ones.
+        let large = (whole_screen().height() as f32 / 1080.0).max(1.0);
+        // An arrow like everyone's, with its tip in the corner.
+        const ARROW: [(f32, f32); 7] =
+            [(2.0, 2.0), (2.0, 25.0), (7.6, 19.8), (11.6, 28.6), (15.8, 26.7), (11.9, 18.2), (19.6, 18.2)];
+        let points = ARROW.map(|(x, y)| Point { x: x * large, y: y * large }).to_vec();
+        let (black, white) = ([0.0, 0.0, 0.0, 1.0], [0.96, 0.96, 0.96, 1.0]);
+        let shape = Shape {
+            name: String::new(),
+            kind: Kind::Shape,
+            points,
+            angle: 0.0,
+            color: white,
+            fill: Some(black),
+            size: 2.0 * large,
+        };
+        let part = Rect { left: 0, top: 0, right: (23.0 * large) as i32, bottom: (32.0 * large) as i32 };
+        let Some(mut surface) = Surface::new(part.width(), part.height()) else { return };
+        paint(&[Mark { shape, drawn: 1.0, solid: 1.0 }], part, surface.pixels());
+        let (x, y) = way.map_or((0, 0), |way| way.at(0.0));
+        present(self.window, &surface, POINT { x: x - 2, y: y - 2 });
+        self.is_painted = true;
+    }
+
+    fn tick(&mut self) {
+        let Some(way) = self.way else { return };
+        let done = way.done(Instant::now());
+        let (x, y) = way.at(done);
+        let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        unsafe { _ = SetWindowPos(self.window, Some(HWND_TOPMOST), x - 2, y - 2, 0, 0, flags) };
+        if done >= 1.0 {
+            self.way = None;
         }
     }
 }

@@ -53,14 +53,14 @@ fn draws_over_everything_and_stays_out_of_the_way() {
     unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     hands::move_to(5, 5).unwrap();
     assert!(overlay::describe(None).contains("draw"), "Claude is told how much room there is");
-    let before = (on_screen(700, 450), picture::take(AREA, None).unwrap());
+    let before = (on_screen(700, 450), picture::take(AREA, &picture::Source::Screen(None)).unwrap());
 
     give("draw box rect 620,420 780,480 #ff0000 fill #ff0000");
     becomes("the box shows", || on_screen(700, 450) == RED);
     assert_ne!(on_screen(595, 395), RED, "nothing around it");
     assert!(!is_ours(700, 450), "clicks go through it");
 
-    let picture = picture::take(AREA, None).unwrap();
+    let picture = picture::take(AREA, &picture::Source::Screen(None)).unwrap();
     assert_eq!(picture.light, before.1.light, "pictures for Claude leave it out");
     becomes("the box is still there after a picture", || on_screen(700, 450) == RED);
 

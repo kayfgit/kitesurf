@@ -121,6 +121,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `mouse_trail` | `on` | The soft streak that shows where the mouse went |
 | `mouse_trail_color`, `mouse_trail_size`, `mouse_trail_fade` | `white`, `16`, `600` | How it looks, and how long it takes to disappear in thousandths of a second |
 | `mouse_trail_recorded` | `off` | Whether screenshots and recordings show it |
+| `own_mouse` | `off` | Works with a cursor of its own where that's possible; see [Its own cursor](#its-own-cursor) |
 | `mouse_glide` | `200` | How long the mouse takes to cross the screen, in thousandths of a second. `0` makes it jump |
 | `mouse_return` | `on` | Puts the mouse back where you had it |
 | `pause_mouse`, `pause_keyboard` | `on` | Waits while you use the mouse or the keyboard |
@@ -176,6 +177,17 @@ A request that seems to hold a password, a code, a key or a card number isn't wr
 For every request, Kitesurf writes down what it saw, what Claude answered, what it did, what it asked you and how long everything took, with the pictures Claude got. That makes it easy to find out why something went wrong. Each request has a folder of its own in `%APPDATA%\Kitesurf\logs`; right-click the icon by the clock and pick **Open the logs**. The [history](#history) is read from them.
 
 The logs stay on your PC, but they hold whatever was on the screen and what you typed into the box, so look through one before you give it to someone. You can turn them off, or only the pictures, on the Logs page of the settings.
+
+### Its own cursor
+
+This is an experiment, and off until you turn it on in the settings, on the Mouse page. Kitesurf then gets a black cursor of its own and stays in the window it started in, while you use another one with your mouse and keyboard.
+
+| | |
+| --- | --- |
+| **Works** | Clicking, typing and scrolling in Chromium browsers such as Edge and Chrome, and in classic Windows apps. Apps built on Chromium, such as Discord, should work too, but haven't been tried yet. Most named buttons and fields in other apps too, even when their window is covered |
+| **Still interrupts you** | Games, drawing apps, all dragging, shortcuts such as Ctrl+S, opening apps, and reading a browser window that's completely covered, so leave a part of it visible. Kitesurf waits until you pause, brings its window to the front, and gives yours back when it's done |
+
+Escape still stops Kitesurf, whichever window you're in. If you click or type in the window Kitesurf is working in, it waits for you.
 
 ## How it works
 

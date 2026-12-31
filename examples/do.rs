@@ -33,7 +33,7 @@ fn main() {
             println!("{:6.2} s  would ask: {check:?}; answering no", self.0.elapsed().as_secs_f64());
             false
         }
-        fn step_aside(&mut self) -> bool {
+        fn step_aside(&mut self, _: kitesurf::runner::Needs) -> bool {
             guard::step_aside(self.1, || println!("        paused: you're using the PC"))
         }
     }

@@ -125,7 +125,7 @@ impl Person for Agrees {
     fn confirm(&mut self, _: &Check) -> bool {
         true
     }
-    fn step_aside(&mut self) -> bool {
+    fn step_aside(&mut self, _: kitesurf::runner::Needs) -> bool {
         false
     }
 }
