@@ -26,6 +26,8 @@
 - Drawings can be changed by hand: drag one to move it, pull at its frame to resize or turn it, and right-click it to copy, flip, delete or undo. A double click takes only one part of it, such as the door of a house. Claude knows what you changed. "Change drawings by hand" on the General page turns this off, and clicks go through drawings again
 - The X of a drawing only shows while the mouse is on the drawing itself, no longer anywhere near it
 - Kitesurf's own cursor stays on the screen when it's done. Closing the box with the shortcut hides it, and opening the box brings it back. "Keep it on the screen" on the Mouse page turns that off
+- Claude can aim in games where the mouse turns the view, and hold a button meanwhile, such as to pull back a cue and shoot. Before, it could only go to places on the screen, which turned the aim every time. The mouse also isn't put back afterwards there
+- The box still shows its last message when you close and open it again, for 30 minutes or until Kitesurf restarts. "Keep the last message" on the Box page makes that longer, shorter, or turns it off
 
 ## 0.1.0 (2026-12-30)
 
