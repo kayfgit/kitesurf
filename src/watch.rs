@@ -9,6 +9,15 @@ use crate::screen::{Picture, Rect};
 
 /// The size of the pictures that only serve to see whether anything changed. Four bytes for each pixel.
 pub const SMALL: (i32, i32) = (64, 36);
+/// And of those that show small things too, such as the balls on a table seen from above.
+pub const FINE: (i32, i32) = (192, 108);
+
+/// One look at the screen, at both sizes.
+#[derive(Clone, Debug, Default)]
+pub struct Look {
+    pub small: Vec<u8>,
+    pub fine: Vec<u8>,
+}
 
 /// How many shades a pixel of those has to differ. Less is noise, or a blinking cursor.
 const FAINT: u8 = 3;
@@ -81,7 +90,43 @@ impl Restless {
     }
 }
 
-fn is_apart(a: &[u8; 4], b: &[u8; 4], shades: u8) -> bool {
+/// How many shades a pixel of a fine picture has to differ, and how many of them make something that moves.
+pub const FINE_SHADES: u8 = 20;
+const TINY: usize = 3;
+
+/// Notices tiny things that go somewhere. Someone who sways or blinks only comes back to where they've been.
+#[derive(Default)]
+struct Paths {
+    been: Vec<bool>,
+    /// How many new places were reached at each of the last looks.
+    reached: VecDeque<usize>,
+}
+
+impl Paths {
+    fn follow(&mut self, before: &[u8], now: &[u8]) {
+        const LOOKS: usize = 3;
+        if self.been.len() != now.len() / 4 || before.len() != now.len() {
+            *self = Self { been: vec![false; now.len() / 4], ..Self::default() };
+        }
+        let mut count = 0;
+        for ((a, b), been) in before.as_chunks::<4>().0.iter().zip(now.as_chunks::<4>().0).zip(&mut self.been) {
+            if !*been && is_apart(a, b, FINE_SHADES) {
+                *been = true;
+                count += 1;
+            }
+        }
+        if self.reached.len() == LOOKS {
+            self.reached.pop_front();
+        }
+        self.reached.push_back(count);
+    }
+
+    fn lead_somewhere(&self) -> bool {
+        self.reached.iter().sum::<usize>() >= TINY
+    }
+}
+
+pub fn is_apart(a: &[u8; 4], b: &[u8; 4], shades: u8) -> bool {
     a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > shades)
 }
 
@@ -114,12 +159,14 @@ pub fn settle(mut look: impl FnMut() -> Vec<u8>, stopped: impl Fn() -> bool) -> 
 /// Waits until something has happened, or `longest` has passed. That's when the screen is different from `known` and
 /// has come to rest, when what was moving has stopped even though something else never does, or when something new
 /// stays there.
-pub fn wait_for_news(known: &[u8], longest: Duration, mut look: impl FnMut() -> Vec<u8>, stopped: impl Fn() -> bool) {
+pub fn wait_for_news(known: &[u8], longest: Duration, mut look: impl FnMut() -> Look, stopped: impl Fn() -> bool) {
     const REST: Duration = Duration::from_millis(450);
     /// Longer than a ball that turns, or a player who thinks for a moment.
     const CALM: Duration = Duration::from_millis(1200);
     /// For something new next to what never stops. A bar that slowly fills up is no news each time it grows.
     const STAYS: Duration = Duration::from_millis(2500);
+    /// Where new things never stop coming, it's over after this long without anything large.
+    const UNSURE: Duration = Duration::from_millis(8000);
     const NEW: usize = 8;
     /// Enough to tell a ball that ended up elsewhere from a loading sign.
     const LEAST_NEW: usize = 3;
@@ -129,28 +176,42 @@ pub fn wait_for_news(known: &[u8], longest: Duration, mut look: impl FnMut() -> 
     let began = Instant::now();
     let first = look();
     let mut looks = VecDeque::from([first.clone()]);
+    let first = first.small;
+    let mut paths = Paths::default();
     let (mut resting, mut calm, mut quiet, mut grew) = (began, began, began, began);
     let (mut has_moved, mut little_moved, mut most_new) = (false, false, 0);
     let mut restless = Restless::default();
     while began.elapsed() < longest && !stopped() {
         sleep(Duration::from_millis(120));
-        let now = look();
-        if looks.back().is_none_or(|before| differs(before, &now)) {
+        let Look { small: now, fine } = look();
+        let Look { small: before, fine: fine_before } = &looks[0];
+        let is_far = moved(before, &now) > FEW;
+        if is_far {
+            // The whole view is another, so nothing has been anywhere in it yet.
+            paths = Paths::default();
+        } else {
+            paths.follow(fine_before, &fine);
+        }
+        if looks.back().is_none_or(|before| differs(&before.small, &now)) {
             resting = Instant::now();
-        } else if resting.elapsed() >= REST && differs(known, &now) {
+        } else if resting.elapsed() >= REST && differs(known, &now) && !paths.lead_somewhere() {
             return;
         }
-        let before = &looks[0];
         restless.learn(before, &now);
-        if moved(before, &now) > FEW {
+        if is_far {
             (has_moved, calm) = (true, Instant::now());
         }
         if restless.moved(before, &now) > LITTLE {
             quiet = Instant::now();
             little_moved |= restless.of > KNOWN_AFTER;
         }
+        if paths.lead_somewhere() {
+            quiet = Instant::now();
+        }
         // Until then, anything could have been a leaf. What went somewhere meanwhile isn't where it was.
         little_moved |= restless.of == KNOWN_AFTER && restless.moved(&first, &now) > LITTLE;
+        // Where much always moves a little, it takes longer to be sure.
+        let is_over = quiet.elapsed() >= CALM || calm.elapsed() >= UNSURE;
         let mut new = 0;
         if known.len() == now.len() && before.len() == now.len() {
             let pixels = known.as_chunks::<4>().0.iter().zip(before.as_chunks::<4>().0).zip(now.as_chunks::<4>().0);
@@ -160,12 +221,10 @@ pub fn wait_for_news(known: &[u8], longest: Duration, mut look: impl FnMut() -> 
             if new > most_new {
                 (most_new, grew) = (new, Instant::now());
             }
-            if new >= NEW && grew.elapsed() >= STAYS && calm.elapsed() >= CALM {
+            if new >= NEW && grew.elapsed() >= STAYS && calm.elapsed() >= CALM && (is_over || !has_moved) {
                 return;
             }
         }
-        // With light and shadow that always change, it takes longer to be sure.
-        let is_over = quiet.elapsed() >= CALM || calm.elapsed() >= STAYS;
         if has_moved && calm.elapsed() >= CALM && is_over {
             return;
         }
@@ -175,7 +234,7 @@ pub fn wait_for_news(known: &[u8], longest: Duration, mut look: impl FnMut() -> 
         if looks.len() == APART {
             looks.pop_front();
         }
-        looks.push_back(now);
+        looks.push_back(Look { small: now, fine });
     }
 }
 
@@ -242,6 +301,7 @@ fn changed_cells(then: &[u8], now: &[u8], width: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::film::Shot;
 
     const WIDTH: i32 = 1280;
     const HEIGHT: i32 = 200;
@@ -327,7 +387,9 @@ mod tests {
     fn waits_for_something_new_that_has_come_to_rest() {
         let time = |known: u8, frames: &[u8], longest: u64| {
             let began = Instant::now();
-            wait_for_news(&[known; 8], Duration::from_millis(longest), film(frames), || false);
+            let mut film = film(frames);
+            let look = || Look { small: film(), ..Look::default() };
+            wait_for_news(&[known; 8], Duration::from_millis(longest), look, || false);
             began.elapsed().as_millis()
         };
         let loading = time(0, &[0, 0, 0, 20, 40, 60, 80, 100], 5000);
@@ -353,7 +415,7 @@ mod tests {
         let known = draw(0);
         let look = || {
             look += 1;
-            draw(look)
+            Look { small: draw(look), ..Look::default() }
         };
         wait_for_news(&known, Duration::from_secs(8), look, || false);
         began.elapsed().as_millis()
@@ -387,6 +449,43 @@ mod tests {
         assert!(idles >= 8000, "nothing happened: {idles} ms");
         assert!((2200..4000).contains(&comes_up), "{comes_up} ms");
         assert!(fills_up >= 8000, "{fills_up} ms");
+    }
+
+    /// As in a game of pool: the view goes up over the table, where the balls are tiny, and comes back down at the end.
+    /// Someone at the side always sways. `rolls` is for how many looks the ball does.
+    fn pool(look: usize, rolls: usize) -> Shot {
+        const UP: usize = 8;
+        let (width, height) = (384_usize, 216);
+        let mut pixels = vec![60; width * height * 4];
+        let mut fill = |left: usize, top: usize, size: usize, shade: u8| {
+            for y in top..top + size {
+                pixels[(y * width + left) * 4..(y * width + left + size) * 4].fill(shade);
+            }
+        };
+        if look < UP || look > UP + rolls + 6 {
+            let turned = look.min(UP) * 9 + if look < UP { 0 } else { 60 };
+            fill(20 + turned, 20, 150, 200);
+        } else {
+            fill(100, 120, 60, 20);
+            fill(40 + (look - UP).min(rolls) * 4, 60, 4, 250);
+        }
+        fill(330 + [0, 1, 2, 3, 2, 1][look % 6], 150, 14, 130);
+        Shot { width: width as i32, height: height as i32, pixels }
+    }
+
+    #[test]
+    fn tiny_balls_are_waited_for() {
+        let began = Instant::now();
+        let mut look = 0;
+        let known = pool(0, 30).look().small;
+        let draw = || {
+            look += 1;
+            pool(look, 30).look()
+        };
+        wait_for_news(&known, Duration::from_secs(20), draw, || false);
+        // It rolls until look 38, and the view is back at 45.
+        assert!(look > 45, "woken up at look {look}, after {:?}", began.elapsed());
+        assert!(look < 70, "{look}");
     }
 
     #[test]

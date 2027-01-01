@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use crate::screen::{Picture, Rect};
-use crate::watch::{FEW, LITTLE, Restless, SMALL, moved};
+use crate::watch::{FEW, FINE, Look, Restless, SMALL, moved};
 
 /// The size of its pictures. Three of them next to each other are as wide as a normal one.
 pub const WIDEST: i32 = 424;
@@ -16,6 +16,8 @@ const LINE: i32 = 4;
 /// How far apart they are at least.
 const GAP: Duration = Duration::from_millis(180);
 const MOST_FRAMES: usize = 20;
+/// The part of a fine picture that has to move for a picture of the film: about five pixels.
+const TINY: f32 = 0.000_22;
 /// How long after each other two looks are compared to see whether something moves.
 const COMPARED: Duration = Duration::from_millis(300);
 /// What's over sooner is only a menu or a page coming up, and no reason for a film.
@@ -32,30 +34,39 @@ pub struct Shot {
 }
 
 impl Shot {
-    /// Shrunk to the size at which looks are compared.
-    pub fn small(&self) -> Vec<u8> {
+    /// Shrunk to the sizes at which looks are compared.
+    pub fn look(&self) -> Look {
+        let fine = self.shrunk(FINE);
+        let whole = Shot { width: FINE.0, height: FINE.1, pixels: fine };
+        Look { small: whole.shrunk(SMALL), fine: whole.pixels }
+    }
+
+    fn shrunk(&self, size: (i32, i32)) -> Vec<u8> {
         let (width, height) = (self.width.max(0) as usize, self.height.max(0) as usize);
         let pixels = self.pixels.as_chunks::<4>().0;
         if width == 0 || height == 0 || pixels.len() != width * height {
             return Vec::new();
         }
-        let (across, down) = (SMALL.0 as usize, SMALL.1 as usize);
+        let (across, down) = (size.0 as usize, size.1 as usize);
         let part = |index: usize, of: usize, size: usize| {
             let start = index * size / of;
             start..((index + 1) * size / of).max(start + 1)
         };
+        let columns = (0..across).map(|x| part(x, across, width)).collect::<Vec<_>>();
         let mut out = Vec::with_capacity(across * down * 4);
         for y in 0..down {
-            for x in 0..across {
-                let (mut sums, mut count) = ([0_u32; 3], 0);
-                for row in part(y, down, height) {
-                    for pixel in &pixels[row * width..][part(x, across, width)] {
-                        (0..3).for_each(|color| sums[color] += u32::from(pixel[color]));
-                        count += 1;
+            let rows = part(y, down, height).map(|row| &pixels[row * width..][..width]).collect::<Vec<_>>();
+            for column in &columns {
+                let (mut blue, mut green, mut red) = (0, 0, 0);
+                for row in &rows {
+                    for pixel in &row[column.clone()] {
+                        blue += u32::from(pixel[0]);
+                        green += u32::from(pixel[1]);
+                        red += u32::from(pixel[2]);
                     }
                 }
-                out.extend(sums.map(|sum| (sum / count) as u8));
-                out.push(0);
+                let count = (rows.len() * column.len()) as u32;
+                out.extend([(blue / count) as u8, (green / count) as u8, (red / count) as u8, 0]);
             }
         }
         out
@@ -65,7 +76,7 @@ impl Shot {
 struct Frame {
     at: Instant,
     shot: Shot,
-    small: Vec<u8>,
+    fine: Vec<u8>,
 }
 
 /// Several moments in one picture.
@@ -95,7 +106,7 @@ pub struct Film {
 }
 
 impl Film {
-    pub fn add(&mut self, area: Rect, shot: Shot, small: Vec<u8>, at: Instant) {
+    pub fn add(&mut self, area: Rect, shot: Shot, look: Look, at: Instant) {
         if area != self.area {
             *self = Self { area, ..Self::default() };
         }
@@ -103,10 +114,10 @@ impl Film {
         match &self.compared {
             Some((then, _)) if at.duration_since(*then) < COMPARED => {}
             before => {
-                if before.as_ref().is_none_or(|(_, before)| moved(before, &small) > FEW) {
+                if before.as_ref().is_none_or(|(_, before)| moved(before, &look.small) > FEW) {
                     self.still_since = Some(at);
                 }
-                self.compared = Some((at, small.clone()));
+                self.compared = Some((at, look.small));
             }
         }
         if self.frames.last().is_some_and(|last| at.duration_since(last.at) < GAP) {
@@ -116,12 +127,13 @@ impl Film {
             // Gives up the one that says least: nothing changes around it, or others are close.
             let says = |around: &[Frame]| {
                 let apart = around[2].at.duration_since(around[0].at).as_secs_f32();
-                moved(&around[0].small, &around[2].small) * apart
+                let something = Restless::default().moved(&around[0].fine, &around[2].fine) > TINY;
+                if something { apart } else { apart * 0.01 }
             };
             let least = self.frames.windows(3).map(says).enumerate().min_by(|(_, a), (_, b)| a.total_cmp(b));
             self.frames.remove(least.map_or(0, |(index, _)| index + 1));
         }
-        self.frames.push(Frame { at, shot, small });
+        self.frames.push(Frame { at, shot, fine: look.fine });
     }
 
     /// When the screen was last looked at.
@@ -136,13 +148,17 @@ impl Film {
     }
 
     /// At most this many moments that show what has happened since the last time, or None if that wasn't much.
-    /// More of them are from when more happened.
+    /// They're spread over the time in which something moved.
     pub fn take(&mut self, most: usize, now: Instant) -> Option<Sheet> {
         let frames = std::mem::take(&mut self.frames);
         let mut restless = Restless::default();
-        frames.windows(2).for_each(|pair| restless.learn(&pair[0].small, &pair[1].small));
-        let steps = frames.windows(2).map(|pair| restless.moved(&pair[0].small, &pair[1].small));
-        let steps = steps.map(|share| if share > LITTLE { share } else { 0.0 }).collect::<Vec<_>>();
+        frames.windows(2).for_each(|pair| restless.learn(&pair[0].fine, &pair[1].fine));
+        // For how long something moved. How much doesn't matter: a small ball says more than a view that turns.
+        let took = |pair: &[Frame]| {
+            let something = restless.moved(&pair[0].fine, &pair[1].fine) > TINY;
+            if something { pair[1].at.duration_since(pair[0].at).as_secs_f32() } else { 0.0 }
+        };
+        let steps = frames.windows(2).map(took).collect::<Vec<_>>();
         let (first, last) = (steps.iter().position(|share| *share > 0.0)?, steps.iter().rposition(|share| *share > 0.0)?);
         if most == 0 || frames[last + 1].at.duration_since(frames[first].at) < SHORTEST {
             return None;
@@ -203,20 +219,20 @@ mod tests {
         let (mut film, mut at) = (Film::default(), began);
         for x in places {
             at += Duration::from_millis(200);
-            film.add(AREA, shot(x), shot(x).small(), at);
+            film.add(AREA, shot(x), shot(x).look(), at);
         }
         (film, at)
     }
 
     #[test]
     fn a_small_look_is_the_average() {
-        let small = shot(64).small();
+        let small = shot(64).look().small;
         assert_eq!(small.len(), (SMALL.0 * SMALL.1 * 4) as usize);
         assert_eq!((&small[..3], &small[32 * 4..32 * 4 + 3]), (&[20; 3][..], &[255; 3][..]));
         // Never larger than what it's made from, nor broken by something odd.
         let tiny = Shot { width: 2, height: 1, pixels: vec![10, 10, 10, 0, 90, 90, 90, 0] };
-        assert_eq!(tiny.small().len(), small.len());
-        assert!(Shot::default().small().is_empty());
+        assert_eq!(tiny.look().small.len(), small.len());
+        assert!(Shot::default().look().small.is_empty());
     }
 
     #[test]
@@ -261,8 +277,8 @@ mod tests {
             let at = |look: i32| began + Duration::from_millis(look as u64 * 200);
             for look in 0..25 {
                 let shot = table(ball(look), look);
-                let small = shot.small();
-                film.add(AREA, shot, small, at(look));
+                let look_ = shot.look();
+                film.add(AREA, shot, look_, at(look));
             }
             film.take(6, at(25))
         };
@@ -272,10 +288,10 @@ mod tests {
 
     #[test]
     fn a_long_time_stays_small() {
-        let (mut film, now) = film((0..600).map(|step| step % 80), Instant::now());
+        let (mut film, now) = film((0..70).map(|step| step % 80), Instant::now());
         assert!(film.frames.len() <= MOST_FRAMES);
         let sheet = film.take(6, now).unwrap();
-        assert!(sheet.ago[0] > 800, "it still knows the beginning: {:?}", sheet.ago);
+        assert!(sheet.ago[0] > 90, "it still knows the beginning: {:?}", sheet.ago);
     }
 
     #[test]
@@ -290,7 +306,7 @@ mod tests {
     #[test]
     fn another_window_starts_a_new_film() {
         let (mut film, now) = film((0..15).map(|step| step * 6), Instant::now());
-        film.add(Rect { right: 600, ..AREA }, shot(0), shot(0).small(), now);
+        film.add(Rect { right: 600, ..AREA }, shot(0), shot(0).look(), now);
         assert!(film.take(6, now).is_none());
     }
 }

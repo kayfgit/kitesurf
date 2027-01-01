@@ -4,10 +4,11 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use kitesurf::action::{Action, Spot};
+use kitesurf::film::Shot;
 use kitesurf::risk::Target;
 use kitesurf::runner::{Check, Desk, Person};
 use kitesurf::screen::{Observation, Picture, Rect};
-use kitesurf::watch::{self, SMALL};
+use kitesurf::watch::{self, Look};
 
 use crate::apps::{App, background};
 use crate::canvas::{Canvas, HEIGHT, WIDTH};
@@ -37,19 +38,8 @@ impl FakeDesk {
         self.canvas.pixels()
     }
 
-    /// Averages, like the way the real screen is shrunk.
-    fn small(&self) -> Vec<u8> {
-        let (across, down) = SMALL;
-        let mut cells = vec![0u32; (across * down * 4) as usize];
-        for (index, pixel) in self.draw().as_chunks::<4>().0.iter().enumerate() {
-            let (x, y) = (index as i32 % WIDTH, index as i32 / WIDTH);
-            let cell = ((y * down / HEIGHT) * across + x * across / WIDTH) as usize;
-            for part in 0..3 {
-                cells[cell * 4 + part] += u32::from(pixel[part]);
-            }
-        }
-        let each = (WIDTH * HEIGHT / (across * down)) as u32;
-        cells.iter().map(|sum| (sum / each).min(255) as u8).collect()
+    fn look(&self) -> Look {
+        Shot { width: WIDTH, height: HEIGHT, pixels: self.draw().to_vec() }.look()
     }
 }
 
@@ -91,7 +81,7 @@ impl Desk for FakeDesk {
             Action::Type(text) => self.app.typed(text, now),
             Action::Key(chord) => self.app.key(&chord.name(), now),
             Action::Wait(seconds) => {
-                watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), || self.small(), || false);
+                watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), || self.look(), || false);
             }
             Action::Open(..) => return Err("no installed app has that name".into()),
             Action::Switch(_) | Action::Place(..) => return Err("there's no window with that number".into()),
@@ -105,7 +95,7 @@ impl Desk for FakeDesk {
     fn settle(&mut self) -> bool {
         let mut last = Vec::new();
         let look = || {
-            last = self.small();
+            last = self.look().small;
             last.clone()
         };
         let still = watch::settle(look, || false);

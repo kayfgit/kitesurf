@@ -64,7 +64,8 @@ fn paint(window: HWND) {
     };
     let ball = 20 + (part(ROLLS.get(), ROLLS_FOR) * 350.0) as i32;
     let walked = (part(WALKS.get().map(|(since, _)| since), TO_THE_WALL) * 300.0) as i32;
-    LEAF.set((LEAF.get() + 3) % 12);
+    // Never the same after a fixed time, or it would look frozen.
+    LEAF.set((LEAF.get() * 5 + 7) % 16);
     unsafe {
         let mut info = PAINTSTRUCT::default();
         let screen = BeginPaint(window, &mut info);
@@ -278,7 +279,7 @@ fn sees_what_happens(window: HWND) {
     // It's ready as soon as the ball lies still, and not only when the time is up.
     give(&mut desk, "aim 0,100 holding left");
     let took = give(&mut desk, "wait 15");
-    assert!((2500..6000).contains(&took.as_millis()), "{took:?}");
+    assert!((2500..10_000).contains(&took.as_millis()), "{took:?}");
     let began = Instant::now();
     assert!(!desk.settle());
     assert!(began.elapsed() < Duration::from_millis(1300), "{:?}", began.elapsed());
@@ -305,7 +306,7 @@ fn sees_what_happens(window: HWND) {
     off.observe(true).unwrap();
     give(&mut off, "aim 0,100 holding left");
     let took = give(&mut off, "wait 15");
-    assert!(took < Duration::from_secs(6) && off.missed().is_none(), "{took:?}");
+    assert!(took < Duration::from_secs(10) && off.missed().is_none(), "{took:?}");
     assert!(unsafe { IsWindow(Some(window)) }.as_bool());
 }
 
