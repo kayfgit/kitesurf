@@ -32,6 +32,7 @@
 - Knows the keys of the number pad, and those for the volume and for music and videos
 - Kitesurf keeps its eyes open. It watches the window all the time, also while Claude thinks, and shows Claude a small film of what happened in between, such as where a ball went. That takes the place of a large picture, so it costs no more of your plan. "Keep watching" on the General page sets how many pictures the film has, or turns it off
 - Claude no longer waits until its time is up in games and other windows where something always moves. It's woken up as soon as what was moving has stopped, or something new stays on the screen
+- Tiny things count too, such as balls on a table seen from above, so Claude isn't woken up while they still roll
 - "Walk until something is in the way" works: a held key is let go when nothing moves anymore
 - With its own cursor, Kitesurf scrolls what that cursor is over, and no longer always the middle of the window
 

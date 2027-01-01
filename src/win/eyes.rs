@@ -10,6 +10,7 @@ use windows::Win32::Foundation::HWND;
 use super::picture::{self, Source};
 use super::windows_list::{bounds, front, is_covered, process};
 use crate::film::{Film, Missed, Shot, TALLEST, WIDEST};
+use crate::watch::Look;
 
 /// Five times a second is enough to see where something goes, and takes about a hundredth of the processor.
 const PAUSE: Duration = Duration::from_millis(200);
@@ -61,13 +62,13 @@ impl Eyes {
         *open(&self.shared.window) = window.map(|window| window.0 as isize);
     }
 
-    /// The window in small, to see whether anything changes. It only becomes part of the film if it may.
-    pub fn look(&self, window: Option<HWND>, source: &Source, may_remember: bool) -> Vec<u8> {
-        let Some(window) = window else { return Vec::new() };
-        let mut small = look(&self.shared, window, self.ours, source, may_remember && self.most > 0);
+    /// To see whether anything changes. It only becomes part of the film if it may.
+    pub fn look(&self, window: Option<HWND>, source: &Source, may_remember: bool) -> Look {
+        let Some(window) = window else { return Look::default() };
+        let mut seen = look(&self.shared, window, self.ours, source, may_remember && self.most > 0);
         // Two windows can look alike.
-        small.extend((window.0 as usize).to_le_bytes().iter().flat_map(|byte| [byte & 0xF0, byte << 4]));
-        small
+        seen.small.extend((window.0 as usize).to_le_bytes().iter().flat_map(|byte| [byte & 0xF0, byte << 4]));
+        seen
     }
 
     pub fn still_for(&self) -> Option<Duration> {
@@ -96,7 +97,7 @@ fn is_alone(window: HWND) -> bool {
     front().is_some_and(|front| process(front) == process(window)) || !is_covered(window)
 }
 
-fn look(shared: &Shared, window: HWND, ours: Option<HWND>, source: &Source, remember: bool) -> Vec<u8> {
+fn look(shared: &Shared, window: HWND, ours: Option<HWND>, source: &Source, remember: bool) -> Look {
     let area = bounds(window);
     let remember = remember && (!matches!(source, Source::Screen(_)) || is_alone(window));
     let (width, height) = picture::fit(area.width(), area.height(), WIDEST, TALLEST);
@@ -108,7 +109,7 @@ fn look(shared: &Shared, window: HWND, ours: Option<HWND>, source: &Source, reme
     };
     // It may have come up just now.
     let remember = remember && (!from_screen || is_alone(window));
-    let Some(mut pixels) = pixels else { return Vec::new() };
+    let Some(mut pixels) = pixels else { return Look::default() };
     let covered = ours.filter(|_| from_screen).map(|ours| bounds(ours).overlap(area)).unwrap_or_default();
     if !covered.is_empty() {
         let part = |at: i32, size: i32, whole: i32| (at * size).div_euclid(whole);
@@ -120,9 +121,9 @@ fn look(shared: &Shared, window: HWND, ours: Option<HWND>, source: &Source, reme
         }
     }
     let shot = Shot { width, height, pixels };
-    let small = shot.small();
+    let look = shot.look();
     if remember {
-        open(&shared.film).add(area, shot, small.clone(), Instant::now());
+        open(&shared.film).add(area, shot, look.clone(), Instant::now());
     }
-    small
+    look
 }

@@ -946,7 +946,7 @@ impl Desk for WinDesk {
         let (window, source) = (self.window(), self.source());
         let may_remember = window.is_some_and(|window| !self.is_off_limits(window));
         let look = || {
-            last = self.eyes.look(window, &source, may_remember);
+            last = self.eyes.look(window, &source, may_remember).small;
             last.clone()
         };
         let still = watch::settle(look, || STOP.load(SeqCst));
