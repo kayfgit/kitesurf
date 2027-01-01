@@ -110,7 +110,7 @@ impl Default for Settings {
             hotkey: "alt+w".into(),
             model: "claude-sonnet-5-6".into(),
             text_size: 100,
-            safe_mode: true,
+            safe_mode: false,
             ask_before: risk::ALL.to_vec(),
             off_limits: Vec::new(),
             own_mouse: false,
@@ -1014,7 +1014,7 @@ mod tests {
             hotkey: "win+shift+k".into(),
             model: "claude-haiku-5-5".into(),
             text_size: 125,
-            safe_mode: false,
+            safe_mode: true,
             ask_before: vec![Risk::Deleting, Risk::Money],
             off_limits: vec!["bank.exe".into(), "notes.exe".into()],
             own_mouse: true,
@@ -1127,7 +1127,10 @@ mod tests {
         change(&path, "box_width", " 700 ").unwrap();
         assert_eq!(Settings::parse(&std::fs::read_to_string(&path).unwrap()), Settings { box_width: 700, ..Settings::default() });
 
-        let mine = Settings::default().to_text().replace('\n', "\r\n").replace("safe_mode = on", "  safe_mode=on\r\n; mine: box");
+        let mine = Settings { safe_mode: true, ..Settings::default() }
+            .to_text()
+            .replace('\n', "\r\n")
+            .replace("safe_mode = on", "  safe_mode=on\r\n; mine: box");
         std::fs::write(&path, format!("\u{FEFF}{mine}")).unwrap();
         change(&path, "safe_mode", "off").unwrap();
         let expected = format!("\u{FEFF}{}", mine.replace("  safe_mode=on", "safe_mode = off"));
@@ -1200,7 +1203,7 @@ mod tests {
 
     #[test]
     fn knows_when_the_user_would_be_less_safe() {
-        let now = Settings { off_limits: vec!["bank.exe".into()], ..Settings::default() };
+        let now = Settings { safe_mode: true, off_limits: vec!["bank.exe".into()], ..Settings::default() };
         let with = |name: &str, value: &str| now.with(name, value).unwrap();
         for (name, value) in [
             ("safe_mode", "off"),
@@ -1223,9 +1226,10 @@ mod tests {
 
     #[test]
     fn without_safe_mode_nothing_asks() {
-        assert_eq!(Settings::parse("ask_before = Money, deleting").asks(), [Risk::Money, Risk::Deleting]);
+        assert_eq!(Settings::parse("safe_mode = on\nask_before = Money, deleting").asks(), [Risk::Money, Risk::Deleting]);
         assert!(Settings::parse("safe_mode = off").asks().is_empty());
-        assert_eq!(Settings::default().asks(), risk::ALL);
+        assert!(Settings::default().asks().is_empty(), "off at first");
+        assert_eq!(Settings::parse("safe_mode = on").asks(), risk::ALL);
     }
 
     #[test]

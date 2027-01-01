@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Safety
+
+- Safe mode is off at first while Kitesurf is being developed, so it no longer asks before it sends, deletes, posts, pays or runs a command. You can turn it on on the Safety page of the settings. If you already have a settings file, yours stays as it is
+- With safe mode on, it no longer asks about a drag only because Claude wasn't sure, such as for a shot in a game. Dropping something in the recycle bin or on a button such as Send still asks
+
 ## 0.2.0 (2026-12-31)
 
 **TL;DR**

@@ -36,7 +36,7 @@
 - **What it does:** press **Alt+W**, type something like "open Notepad and write a shopping list", and press Enter. It works in the apps you already have, by clicking and typing like you would.
 - **It draws too:** ask for "a little house", then "make it a little bigger". Or let it circle the button you're looking for.
 - **It changes itself:** say "make your box white", "move it up a little" or "change your shortcut to Alt+C".
-- **You stay in charge:** **Escape** stops it at once, it pauses while you use the mouse or keyboard, and it asks before it sends, buys or deletes something.
+- **You stay in charge:** **Escape** stops it at once, and it pauses while you use the mouse or keyboard. Turn on safe mode and it also asks before it sends, buys or deletes something.
 - **What it costs you:** no API key, just the Claude plan you have, through Claude Code. While it waits, it takes about 2 MB of memory and no processor time.
 
 ## Start
@@ -132,7 +132,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | --- | --- | --- |
 | `hotkey` | `alt+w` | The shortcut. It needs Ctrl, Alt or Win |
 | `model` | `claude-sonnet-5-6` | Which Claude; see [how they compare](#building-and-measuring) |
-| `safe_mode` | `on` | Asks before risky actions. `off` never asks |
+| `safe_mode` | `off` | Asks before risky actions. `off` never asks |
 | `ask_before` | everything | What safe mode asks about: `sending`, `deleting`, `money`, `posting`, `account`, `commands`, and `unsure` for what Claude itself wants to check |
 | `off_limits` | | Programs Claude may never see or use |
 | `mouse_trail` | `on` | On its way, the cursor turns into a small ball with a short tail |
@@ -175,14 +175,14 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 
 ## Staying in control
 
-- **It asks first** before it sends, deletes, posts, pays, changes an account or runs commands. You choose which of these, or turn safe mode off to never be asked. Then whatever it misunderstands is sent or deleted right away.
-- **You see what you're allowing.** Before a command runs, Claude says in plain words what it does, such as "This command moves the screenshot from Downloads to your Pictures folder." The command is below that, cut to one line; click it to see all of it. Before a message is sent, you see the message. The description is Claude's own, so check the command itself when it matters.
+- **It can ask first** before it sends, deletes, posts, pays, changes an account or runs commands. That's safe mode, which is off at first: whatever it misunderstands is then sent or deleted right away. Turn it on on the Safety page of the settings, and choose what it asks about.
+- **You see what you're allowing.** With safe mode on, before a command runs, Claude says in plain words what it does, such as "This command moves the screenshot from Downloads to your Pictures folder." The command is below that, cut to one line; click it to see all of it. Before a message is sent, you see the message. The description is Claude's own, so check the command itself when it matters.
 - **It steps aside** while you use the mouse or keyboard. You can turn that off too, but then your click or typing can get mixed up with its own. Escape always stops it.
 - **It can't lower its own guard.** Changing a setting so that it asks less, pauses less or sees more programs always needs your yes, even with safe mode off.
 - **Passwords are never read or typed.** Password managers, and the programs you put off limits, are never read or used, whatever the other settings say.
 
 > [!WARNING]
-> The checks before risky actions go by the names of buttons, in English and Portuguese, and by Claude itself pointing them out. A button with an unusual name, or one with only a picture on it, can slip through. Keep an eye on it for things that matter.
+> Safe mode is off at first, so nothing asks you before a risky action. With it on, the checks go by the names of buttons, in English and Portuguese, and by Claude itself pointing them out. A button with an unusual name, or one with only a picture on it, can slip through. Keep an eye on it for things that matter.
 
 ### What Claude sees
 
