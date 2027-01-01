@@ -1,41 +1,51 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-31)
 
 **TL;DR**
 
-- Claude still knows your last requests after a break, and after you close Kitesurf, so "put it back to how it was" keeps working.
-- You decide how many and for how long, can turn it off, or just say "forget what I asked you".
-- Missed what it said? Type `/history` to read everything you asked for and what came of it.
+- Kitesurf can play along: it aims, shoots, walks and holds keys in games, and sees what happened on the screen while Claude was thinking.
+- It remembers. Claude still knows your last requests after a break, and writes down how your apps and games work. You can read it, delete it or turn it off.
+- Type `/` into the box for your past requests, its notes and the settings.
+- New to try, and off by default: a cursor of its own, so that you can keep using your mouse meanwhile.
 
-### Features
+### Games and apps
 
+- Claude can aim in games where the mouse turns the view, and hold a button meanwhile, such as to pull back a cue and shoot. Before, it could only go to places on the screen, which turned the aim every time. The mouse also isn't put back afterwards there
+- Claude uses the mouse and keyboard more like a person: it holds keys down, such as to walk in a game while it looks around, points at something to open what only shows up under the mouse, clicks with the middle button, and clicks, drags and scrolls with Ctrl, Shift or Alt held. "Hold keys for up to" on the Mouse page limits how long it may hold something, or turns that off. It lets go at once when you press Escape, click or type, or when another window comes up
+- Kitesurf keeps its eyes open. It watches the window all the time, also while Claude thinks, and shows Claude a small film of what happened in between, such as where a ball went. That takes the place of a large picture, so it costs no more of your plan. "Keep watching" on the General page sets how many pictures the film has, or turns it off
+- Claude no longer waits until its time is up in games and other windows where something always moves. It's woken up as soon as what was moving has stopped, or something new stays on the screen
+- Tiny things count too, such as balls on a table seen from above, so Claude isn't woken up while they still roll
+- "Walk until something is in the way" works: a held key is let go when nothing moves anymore
+- Knows the keys of the number pad, and those for the volume and for music and videos
+
+### Memory
+
+- Kitesurf learns how your apps and games work. Claude writes down what it found out, such as how far to pull for a strong shot, and gets its notes the next time you're in that app. `/notes` in the box opens them, so that you can read, change or delete them. "Learn how apps work" on the Memory page turns this off
 - Remembers your last 5 requests for a day, with how each one ended and what was there before a change. They're in a small file on your PC, which is only read when Claude starts, so it takes no memory while Kitesurf waits
 - A new Memory page in the settings: on or off, how many requests, and for how long. Turning it off deletes the file right away
 - "Forget what I asked you" clears it
 - A question from Claude can still be answered after closing Kitesurf
 - Requests that seem to hold a password, a code, a key or a card number aren't written into it
-- Uninstalling deletes it too
+- Uninstalling deletes the requests and the notes too
 - `/history` in the box shows your past requests, newest first, with what Kitesurf said and did. It's also in the menu of the icon by the clock. It's read from the logs only when you open it, so it takes nothing while Kitesurf waits
-- `/settings` in the box opens the settings. A `/` lists both, and the first letter is enough
+
+### Your own mouse, and more than one monitor
+
 - An experiment, off by default: Kitesurf can work with a cursor of its own, so you can use your mouse and keyboard in another window meanwhile. Games, dragging and some apps still need your mouse. It's "Its own cursor" on the Mouse page of the settings
+- Kitesurf's own cursor stays on the screen when it's done. Closing the box with the shortcut hides it, and opening the box brings it back. "Keep it on the screen" on the Mouse page turns that off
+- With its own cursor, Kitesurf scrolls what that cursor is over, and no longer always the middle of the window
 - With more than one monitor, Kitesurf knows what's on which, and can open something on a certain one or move a window there. "Open apps on the other monitor", also on the Mouse page and off by default, does that with everything it opens
-- The menu of the icon by the clock is black, with round corners, like the rest of Kitesurf
+
+### The box, drawings and looks
+
 - Larger and brighter text in the box, the settings and the history. "Text size" on the General page makes it larger or smaller still
+- The box still shows its last message when you close and open it again, for 30 minutes or until Kitesurf restarts. "Keep the last message" on the Box page makes that longer, shorter, or turns it off
+- The menu of the icon by the clock is black, with round corners, like the rest of Kitesurf
 - The strong streak behind the mouse is gone. The cursor now turns into a small ball with a short tail on its way, and back into a cursor when it gets there. Its size, tail and color are on the Mouse page. They replace the settings of the streak, whose lines in the settings file become notes
 - Drawings can be changed by hand: drag one to move it, pull at its frame to resize or turn it, and right-click it to copy, flip, delete or undo. A double click takes only one part of it, such as the door of a house. Claude knows what you changed. "Change drawings by hand" on the General page turns this off, and clicks go through drawings again
 - The X of a drawing only shows while the mouse is on the drawing itself, no longer anywhere near it
-- Kitesurf's own cursor stays on the screen when it's done. Closing the box with the shortcut hides it, and opening the box brings it back. "Keep it on the screen" on the Mouse page turns that off
-- Claude can aim in games where the mouse turns the view, and hold a button meanwhile, such as to pull back a cue and shoot. Before, it could only go to places on the screen, which turned the aim every time. The mouse also isn't put back afterwards there
-- The box still shows its last message when you close and open it again, for 30 minutes or until Kitesurf restarts. "Keep the last message" on the Box page makes that longer, shorter, or turns it off
-- Claude uses the mouse and keyboard more like a person: it holds keys down, such as to walk in a game while it looks around, points at something to open what only shows up under the mouse, clicks with the middle button, and clicks, drags and scrolls with Ctrl, Shift or Alt held. "Hold keys for up to" on the Mouse page limits how long it may hold something, or turns that off. It lets go at once when you press Escape, click or type, or when another window comes up
-- Kitesurf learns how your apps and games work. Claude writes down what it found out, such as how far to pull for a strong shot, and gets its notes the next time you're in that app. `/notes` in the box opens them, so that you can read, change or delete them. "Learn how apps work" on the Memory page turns this off
-- Knows the keys of the number pad, and those for the volume and for music and videos
-- Kitesurf keeps its eyes open. It watches the window all the time, also while Claude thinks, and shows Claude a small film of what happened in between, such as where a ball went. That takes the place of a large picture, so it costs no more of your plan. "Keep watching" on the General page sets how many pictures the film has, or turns it off
-- Claude no longer waits until its time is up in games and other windows where something always moves. It's woken up as soon as what was moving has stopped, or something new stays on the screen
-- Tiny things count too, such as balls on a table seen from above, so Claude isn't woken up while they still roll
-- "Walk until something is in the way" works: a held key is let go when nothing moves anymore
-- With its own cursor, Kitesurf scrolls what that cursor is over, and no longer always the middle of the window
+- `/settings` in the box opens the settings. A `/` lists everything you can type there, and the first letter is enough
 
 ## 0.1.0 (2026-12-30)
 
