@@ -201,6 +201,8 @@ struct Turn {
     held_back: bool,
     /// Click even where the screen changed.
     trusting: bool,
+    /// Where it has just pointed, and how the screen looked right after. Games and buttons react to that.
+    pointed: Option<(Spot, Picture)>,
     /// No more actions from this answer: one failed, or the screen isn't what Claude thinks.
     broken: bool,
     outcome: Option<Outcome>,
@@ -303,11 +305,14 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             return false;
         }
         let Some(now) = self.desk.light(picture) else { return false };
+        // What pointing at a spot changed is no reason not to go on from that same spot.
+        let pointed = turn.pointed.as_ref().filter(|(spot, _)| spots.first() == Some(spot));
+        let then = pointed.map_or(picture, |(_, then)| then);
         points.into_iter().any(|(x, y)| {
             let part = watch::around(picture, x, y, turn.did == 0);
             // It was already moving when Claude chose it, so another change says nothing.
             let always_moves = seen.earlier.as_ref().is_some_and(|earlier| watch::has_changed(earlier, part, &picture.light));
-            !always_moves && watch::has_changed(picture, part, &now)
+            !always_moves && watch::has_changed(then, part, &now)
         })
     }
 
@@ -567,6 +572,15 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             Ok(()) => {
                 turn.did += 1;
                 turn.typing.did(&step.action);
+                match (&step.action, &seen.picture) {
+                    (Action::Wait(_), _) => {}
+                    (Action::Hover(spot @ Spot::Point(..)), Some(picture)) => {
+                        let (width, height) = (picture.width, picture.height);
+                        let light = self.desk.light(picture);
+                        turn.pointed = light.map(|light| (*spot, Picture { width, height, light, ..Picture::default() }));
+                    }
+                    _ => turn.pointed = None,
+                }
                 if let Some(what) = change(&step.action, seen, &target.focus, &before, matters.then_some(&summary)) {
                     self.person.changed(what);
                 }
@@ -1297,6 +1311,22 @@ mod tests {
         assert_eq!(desk.done, [Action::Press(Press::Click, Spot::Point(20, 20), Held::default())], "only the second time");
         assert!(brain.sent[1].0.contains("doesn't look like it did"), "{}", brain.sent[1].0);
         assert_eq!(person.shown, ["Click OK"]);
+    }
+
+    /// A game draws a line to where the mouse points, and that's no reason not to shoot.
+    #[test]
+    fn what_pointing_somewhere_changed_there_holds_nothing_back() {
+        for (shades, answer, done, why) in [
+            (vec![10, 10, 200], "hover 20,20\nwait 1\ndrag 20,20 30,30", 3, "only pointing at it changed it"),
+            (vec![10, 10, 200], "hover 20,20\nclick 20,20", 2, "a click there is fine too"),
+            (vec![10, 10, 10, 200], "hover 20,20\ndrag 20,20 30,30", 1, "it changed by itself later on"),
+            (vec![10, 10, 200], "hover 5,5\nclick 30,30", 1, "a menu may have opened over another place"),
+            (vec![10, 10, 200], "hover 20,20\nkey tab\nclick 20,20", 2, "the key may have changed it"),
+        ] {
+            let mut desk = FakeDesk { bare: true, shades: shades.into(), ..FakeDesk::default() };
+            run(&mut Script::new(&[answer, "done"]), &mut desk, &mut FakePerson::default());
+            assert_eq!(desk.done.len(), done, "{why}: {:?}", desk.done);
+        }
     }
 
     #[test]
