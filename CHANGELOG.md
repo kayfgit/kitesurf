@@ -6,6 +6,7 @@
 
 - Clicks and drags were sometimes held back although nothing had changed: a picture of the screen can come out with black rows across it. Kitesurf notices that now and takes it again, so Claude doesn't get such pictures either
 - After pointing at a place, Kitesurf goes on from there even if that changed how it looks, such as a game that draws a line to the mouse
+- It looks again before it holds a click or drag back, so a flicker on the screen no longer gets in the way
 
 ## 0.2.0 (2026-12-31)
 
