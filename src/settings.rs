@@ -95,6 +95,9 @@ pub struct Settings {
     /// How many of them, and for how long.
     pub memory_requests: u32,
     pub memory_hours: u32,
+    /// Claude writes down how apps work, at most so many things about each.
+    pub notes: bool,
+    pub notes_most: u32,
     pub logs: bool,
     pub logs_pictures: bool,
     /// In megabytes.
@@ -148,6 +151,8 @@ impl Default for Settings {
             memory: true,
             memory_requests: 5,
             memory_hours: 24,
+            notes: true,
+            notes_most: 12,
             logs: true,
             logs_pictures: true,
             logs_size: 100,
@@ -570,6 +575,21 @@ pub const ALL: &[Setting] = &[
     )
     .needs("memory"),
     setting(
+        Page::Memory,
+        "notes",
+        Kind::Switch,
+        "Learn how apps work",
+        "Claude writes down what it found out about an app or game, such as its controls, and gets that the next time you're in it. Type /notes into the box to read or change it. When this is off, the notes stay, but Claude doesn't get them.",
+    ),
+    setting(
+        Page::Memory,
+        "notes_most",
+        number(1, 50, (30, 1), "", ""),
+        "Notes for each app",
+        "More: it knows more about each app, and each request there uses a little more of your plan.",
+    )
+    .needs("notes"),
+    setting(
         Page::Logs,
         "logs",
         Kind::Switch,
@@ -690,6 +710,8 @@ impl Settings {
             "memory" => self.memory = is_on(value)?,
             "memory_requests" => self.memory_requests = number()?,
             "memory_hours" => self.memory_hours = number()?,
+            "notes" => self.notes = is_on(value)?,
+            "notes_most" => self.notes_most = number()?,
             "logs" => self.logs = is_on(value)?,
             "logs_pictures" => self.logs_pictures = is_on(value)?,
             "logs_size" => self.logs_size = number()?,
@@ -748,6 +770,8 @@ impl Settings {
             "memory" => on_off(self.memory),
             "memory_requests" => self.memory_requests.to_string(),
             "memory_hours" => self.memory_hours.to_string(),
+            "notes" => on_off(self.notes),
+            "notes_most" => self.notes_most.to_string(),
             "logs" => on_off(self.logs),
             "logs_pictures" => on_off(self.logs_pictures),
             "logs_size" => self.logs_size.to_string(),
@@ -902,6 +926,11 @@ pub fn memory() -> Option<PathBuf> {
     Some(path()?.with_file_name("memory.json"))
 }
 
+/// Where the notes about apps are, next to the settings.
+pub fn notes() -> Option<PathBuf> {
+    Some(path()?.with_file_name("notes.txt"))
+}
+
 /// The streak that was there before the ball had these. They'd still be in the file, but do nothing.
 const GONE: [&str; 3] = ["mouse_trail_color", "mouse_trail_size", "mouse_trail_fade"];
 
@@ -1026,6 +1055,8 @@ mod tests {
             memory: false,
             memory_requests: 9,
             memory_hours: 100,
+            notes: false,
+            notes_most: 30,
             logs: false,
             logs_pictures: false,
             logs_size: 7,

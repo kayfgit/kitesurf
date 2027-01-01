@@ -13,7 +13,7 @@ use kitesurf::action::Chord;
 use kitesurf::screen::Rect;
 use kitesurf::win::hands::{chord, move_to, type_text};
 use kitesurf::win::picture::pixels;
-use kitesurf::win::windows_list::whole_screen;
+use kitesurf::win::windows_list::{self, whole_screen};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, mouse_event};
@@ -28,13 +28,17 @@ struct Running(Child, PathBuf);
 
 impl Running {
     fn start(folder: &Path) -> Self {
+        Self::answering(folder, "set box_width 700;done It's wide")
+    }
+
+    fn answering(folder: &Path, answers: &str) -> Self {
         // A stand-in for Claude Code goes there, if there is one.
         let path =
             std::env::join_paths([folder.into()].into_iter().chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())));
         let mut app = Command::new(env!("CARGO_BIN_EXE_kitesurf"));
         // Or it would open the box of the user's own Kitesurf.
         app.env("KITESURF_ALONGSIDE", "1");
-        app.env("APPDATA", folder).env("PATH", path.unwrap()).env("KITESURF_TEST_ANSWERS", "set box_width 700;done It's wide");
+        app.env("APPDATA", folder).env("PATH", path.unwrap()).env("KITESURF_TEST_ANSWERS", answers);
         let app = app.spawn().expect("Kitesurf starts");
         Self(app, folder.join("Kitesurf").join("kitesurf.ini"))
     }
@@ -258,6 +262,58 @@ fn knows_the_last_request_after_it_was_closed() {
         std::fs::remove_dir_all(&folder).is_ok()
     });
     assert!(gone, "the stand-in closes with Kitesurf");
+}
+
+/// The notes open in the user's editor. What Claude notes about that app is written down, and there the next time.
+#[test]
+#[ignore = "uses the screen and the keyboard"]
+fn notes_open_and_are_remembered() {
+    let folder = std::env::temp_dir().join(format!("kitesurf-notes-box-{}", std::process::id()));
+    let ours = folder.join("Kitesurf");
+    std::fs::create_dir_all(&ours).unwrap();
+    std::fs::write(ours.join("kitesurf.ini"), "hotkey = ctrl+alt+shift+f11\n").unwrap();
+    let stand_in = Path::new(env!("CARGO_BIN_EXE_kitesurf")).with_file_name("examples").join("fake-claude.exe");
+    std::fs::copy(stand_in, folder.join("claude.exe")).unwrap();
+    let within_seconds = |is_so: &dyn Fn() -> bool| {
+        (0..150).any(|_| {
+            sleep(Duration::from_millis(100));
+            is_so()
+        })
+    };
+    let notes = || std::fs::read_to_string(ours.join("notes.txt")).unwrap_or_default();
+    let shows_notes = |window: &HWND| windows_list::title(*window).contains("notes.txt");
+    assert!(!windows_list::open().iter().any(shows_notes), "close your own notes first");
+
+    let app = Running::start(&folder);
+    type_into(app.window(), "/notes\n");
+    assert!(within_seconds(&|| windows_list::front().as_ref().is_some_and(shows_notes)), "an editor opens with them");
+    assert!(notes().starts_with("# What Kitesurf found out"), "{}", notes());
+    let editor = windows_list::front().unwrap();
+    let program = windows_list::program(editor);
+    drop(app);
+
+    let app = Running::answering(&folder, "note Ctrl+W closes a tab;done Noted");
+    type_into(app.window(), "remember how to close a tab\n");
+    let is_noted = within_seconds(&|| notes().contains(&format!("## {program}\n- Ctrl+W closes a tab\n")));
+    drop(app);
+    let app = Running::answering(&folder, "done ok");
+    type_into(app.window(), "what now\n");
+    let was_told = within_seconds(&|| {
+        let logs = std::fs::read_dir(ours.join("logs")).into_iter().flatten().flatten().map(|entry| entry.path());
+        let log = logs.filter(|path| path.to_string_lossy().ends_with("what now")).last();
+        let log = log.and_then(|folder| std::fs::read_to_string(folder.join("log.txt")).ok()).unwrap_or_default();
+        log.contains(&format!("Your notes about {program} from earlier")) && log.contains("N1 \"Ctrl+W closes a tab\"")
+    });
+    drop(app);
+
+    // Only this tab. Notepad also brings back the ones the user had open.
+    if windows_list::bring_to_front(editor) && windows_list::front().as_ref().is_some_and(shows_notes) {
+        chord(Chord::parse("ctrl+w").unwrap()).unwrap();
+        sleep(Duration::from_millis(700));
+    }
+    assert!(is_noted, "about {program}: {}", notes());
+    assert!(was_told, "the next Claude gets it");
+    _ = within_seconds(&|| std::fs::remove_dir_all(&folder).is_ok());
 }
 
 /// The shortcut closes the box and opens it again, and it's as tall as before, because its message is still there.

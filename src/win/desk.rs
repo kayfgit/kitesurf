@@ -922,6 +922,8 @@ impl Desk for WinDesk {
             Action::Set(..)
             | Action::Settings
             | Action::Forget
+            | Action::Note(_)
+            | Action::Unnote(_)
             | Action::Look
             | Action::Say(_)
             | Action::Explain(_)

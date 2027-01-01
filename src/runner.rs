@@ -84,6 +84,18 @@ pub trait Person {
     fn changed(&mut self, _what: String) {}
     /// Forgets what they asked for earlier.
     fn forget(&mut self) {}
+    /// What's known about how an app works, such as `paint.exe`.
+    fn notes(&self, _app: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Err holds what to tell Claude.
+    fn note(&mut self, _app: &str, _note: &str) -> Result<(), String> {
+        Err("notes are turned off".into())
+    }
+    /// Takes out one of them, counted from 1, or all.
+    fn unnote(&mut self, _app: &str, _number: Option<usize>) -> Result<(), String> {
+        Err("notes are turned off".into())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +180,10 @@ struct Turn {
     drew: u32,
     /// Like `did`, for what it did with Kitesurf itself.
     own: u32,
+    /// The notes about the app changed.
+    noted: bool,
+    /// The numbers of those it took out. The ones after them only move up for the next answer.
+    unnoted: Vec<usize>,
     /// Part of the drawing didn't work, so it isn't done, whatever Claude says.
     drew_wrong: bool,
     /// The names of what was drawn, until it has been checked. Once for each request is enough: a part may be
@@ -211,6 +227,8 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         if self.person.settings().box_steps == Steps::Simple {
             message += "The user doesn't want to read along, so never use say.\n";
         }
+        let mut known = String::new();
+        message += &self.notes(&seen, &mut known);
         let (mut useless, mut held_back, mut before) = (0, 0, Turn { drawn: Some(Vec::new()), ..Turn::default() });
         for _ in 0..MOST_TURNS {
             if self.stopped() {
@@ -241,10 +259,23 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 seen = self.watch(seen)?;
             }
             seen.missed = self.desk.missed().filter(|_| seen.picture.is_some());
-            message = prompt::update(&turn.news, &seen);
+            if turn.noted {
+                // They have other numbers now.
+                known.clear();
+            }
+            message = prompt::update(&turn.news, &seen) + &self.notes(&seen, &mut known);
             before = turn;
         }
         Ok(Outcome::Failed("This took too many steps, so Kitesurf stopped.".into()))
+    }
+
+    /// The notes about the app in front, unless it's the one Claude was last told about.
+    fn notes(&self, seen: &Observation, known: &mut String) -> String {
+        if seen.app == *known {
+            return String::new();
+        }
+        known.clone_from(&seen.app);
+        prompt::notes(&seen.app, &self.person.notes(&seen.app))
     }
 
     /// Looks again a moment later, so that Claude sees what's moving and where to.
@@ -358,6 +389,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                     self.person.forget();
                     turn.own += 1;
                 }
+                Action::Note(_) | Action::Unnote(_) => self.note(&step.action, line.trim(), seen, turn),
                 Action::Draw(change) => self.draw(change, line.trim(), seen, turn),
                 Action::Set(name, value) => self.set(&name, &value, step.flagged, line.trim(), turn),
                 Action::Settings => {
@@ -367,6 +399,28 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 }
                 _ => self.act(&step, line.trim(), seen, turn),
             },
+        }
+    }
+
+    /// What Claude found out about the app it sees. The user reads along, and it's only words to Claude itself.
+    fn note(&mut self, action: &Action, line: &str, seen: &Observation, turn: &mut Turn) {
+        let (simply, exactly) = (simplify(action, seen), summarize(action, seen));
+        self.person.show(&simply, &exactly);
+        let done = match action {
+            Action::Note(text) => self.person.note(&seen.app, text),
+            Action::Unnote(Some(number)) if turn.unnoted.contains(number) => Ok(()),
+            Action::Unnote(Some(number)) => {
+                let before = turn.unnoted.iter().filter(|other| *other < number).count();
+                let done = self.person.unnote(&seen.app, Some(number - before));
+                done.map(|()| turn.unnoted.push(*number))
+            }
+            Action::Unnote(None) => self.person.unnote(&seen.app, None),
+            _ => return,
+        };
+        note!("did", "{exactly}: {}", done.as_ref().map_or_else(|problem| format!("PROBLEM, {problem}"), |()| "worked".into()));
+        match done {
+            Ok(()) => (turn.own, turn.noted) = (turn.own + 1, true),
+            Err(problem) => turn.news.push(format!("\"{line}\" didn't work: {problem}.")),
         }
     }
 
@@ -564,6 +618,10 @@ fn check(action: &Action, target: &Target, summary: &str, why: &str, explained: 
     }
 }
 
+fn app_name(program: &str) -> &str {
+    program.strip_suffix(".exe").filter(|name| !name.is_empty()).unwrap_or("this app")
+}
+
 /// What's in the field that has the keyboard, or was when Claude saw it, if it has been emptied since.
 fn field(target: &Target, seen: &Observation) -> String {
     if !target.text.trim().is_empty() {
@@ -635,6 +693,8 @@ fn simplify(action: &Action, seen: &Observation) -> String {
         Action::Key(_) => "Using the keyboard".into(),
         Action::Scroll(..) => "Scrolling".into(),
         Action::Wait(_) => "Waiting for the screen".into(),
+        Action::Note(_) => format!("Noting how {} works", app_name(&seen.app)),
+        Action::Unnote(_) => format!("Correcting the notes about {}", app_name(&seen.app)),
         Action::Draw(change) => change.simply(),
         _ => summary,
     }
@@ -692,6 +752,9 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
         Action::Set(name, value) => format!("Change {} to {}", name.replace('_', " "), short(value)),
         Action::Settings => "Look at the settings".into(),
         Action::Forget => "Forget the earlier requests".into(),
+        Action::Note(text) => format!("Note about {}: {text}", app_name(&seen.app)),
+        Action::Unnote(Some(number)) => format!("Take out note {number} about {}", app_name(&seen.app)),
+        Action::Unnote(None) => format!("Take out all notes about {}", app_name(&seen.app)),
         Action::Look => "Look closer".into(),
         Action::Say(text) | Action::Explain(text) | Action::Done(text) | Action::Ask(text) => text.clone(),
     }
@@ -758,6 +821,7 @@ mod tests {
         own_hand: bool,
         /// Before that, these one after another.
         needs: VecDeque<Needs>,
+        app: &'static str,
         /// What it missed, each time it's asked.
         films: VecDeque<Option<Missed>>,
     }
@@ -787,6 +851,7 @@ mod tests {
             };
             let light = vec![self.shade(); 40 * 40];
             Ok(Observation {
+                app: self.app.into(),
                 controls: if self.bare { vec![] } else { [vec![control("Save"), control("Send")], self.more.clone()].concat() },
                 picture: (picture || self.bare).then(|| Picture { light, width: 40, height: 40, ..Picture::default() }),
                 ..Observation::default()
@@ -851,6 +916,7 @@ mod tests {
         needs: Vec<Needs>,
         changed: Vec<String>,
         forgot: u32,
+        notes: Vec<String>,
     }
 
     impl Person for FakePerson {
@@ -889,6 +955,23 @@ mod tests {
         fn forget(&mut self) {
             self.forgot += 1;
         }
+
+        fn notes(&self, app: &str) -> Vec<String> {
+            if app == "pool.exe" { self.notes.clone() } else { Vec::new() }
+        }
+
+        fn note(&mut self, _: &str, note: &str) -> Result<(), String> {
+            if note == "too much" {
+                return Err("no".into());
+            }
+            self.notes.push(note.into());
+            Ok(())
+        }
+
+        fn unnote(&mut self, _: &str, number: Option<usize>) -> Result<(), String> {
+            self.notes.remove(number.unwrap() - 1);
+            Ok(())
+        }
     }
 
     fn run(brain: &mut Script, desk: &mut FakeDesk, person: &mut FakePerson) -> Outcome {
@@ -916,6 +999,33 @@ mod tests {
         // Without a picture, the list says enough.
         let sent = sent(false, VecDeque::from([Some(missed()), Some(missed())]));
         assert!(sent.iter().all(|(text, pictures)| *pictures == 0 && !text.contains("film")));
+    }
+
+    #[test]
+    fn notes_come_with_their_app_and_can_change() {
+        let mut brain = Script::new(&[
+            "click 1",
+            "note Z takes back a shot\nnote too much\nunnote N1\nunnote N2",
+            "note Ends with done\ndone ok",
+        ]);
+        let mut desk = FakeDesk { app: "pool.exe", ..FakeDesk::default() };
+        let mut person = FakePerson { notes: vec!["A full shot is 350".into(), "Old".into()], ..FakePerson::default() };
+        assert_eq!(run(&mut brain, &mut desk, &mut person), Outcome::Done("ok".into()));
+        let [first, second, third] = &brain.sent[..] else { panic!("{}", brain.sent.len()) };
+        assert!(first.0.contains("Your notes about pool.exe") && first.0.contains("N1 \"A full shot is 350\""), "{}", first.0);
+        assert!(!second.0.contains("Your notes"), "once is enough: {}", second.0);
+        assert!(
+            third.0.contains("N1 \"Z takes back a shot\"") && !third.0.contains("350") && !third.0.contains("Old"),
+            "{}",
+            third.0
+        );
+        assert!(third.0.contains("\"note too much\" didn't work: no."), "{}", third.0);
+        assert_eq!(person.notes, ["Z takes back a shot", "Ends with done"]);
+        assert!(person.shown.iter().any(|shown| shown.contains("pool")), "{:?}", person.shown);
+
+        let mut brain = Script::new(&["done ok"]);
+        run(&mut brain, &mut FakeDesk { app: "chess.exe", ..FakeDesk::default() }, &mut FakePerson::default());
+        assert!(!brain.sent[0].0.contains("notes"), "{}", brain.sent[0].0);
     }
 
     #[test]

@@ -65,6 +65,10 @@ pub enum Action {
     Settings,
     /// Forget what the user asked for earlier.
     Forget,
+    /// Keep something about how the app in front works, for the next time.
+    Note(String),
+    /// Take out the note with this number, or all about the app in front.
+    Unnote(Option<usize>),
     /// Ask for a picture, when the list of controls isn't enough.
     Look,
     /// Tell the user what's being done and why, while going on.
@@ -265,6 +269,9 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
         }),
         "settings" => Some(Action::Settings),
         "forget" => Some(Action::Forget),
+        "note" => text(argument).map(Action::Note),
+        "unnote" if argument.trim().eq_ignore_ascii_case("all") => Some(Action::Unnote(None)),
+        "unnote" => numbered(argument.trim(), 'N').or_else(|| argument.trim().parse().ok()).map(Some).map(Action::Unnote),
         verb if ink::is_verb(verb) => ink::parse(verb, argument).map(Action::Draw),
         "done" => Some(Action::Done(unescape(argument))),
         "say" => text(argument).map(Action::Say),
@@ -590,6 +597,12 @@ mod tests {
         assert_eq!(action("set box_place by -60,-40"), Action::Set("box_place".into(), "by -60,-40".into()));
         assert_eq!(action("settings"), Action::Settings);
         assert_eq!(action("forget"), Action::Forget);
+        assert_eq!(action("note Z takes back a shot"), Action::Note("Z takes back a shot".into()));
+        for line in ["unnote N2", "unnote n2", "unnote 2"] {
+            assert_eq!(action(line), Action::Unnote(Some(2)), "{line}");
+        }
+        assert_eq!(action("unnote all"), Action::Unnote(None));
+        assert!(parse_line("note").unwrap().is_err() && parse_line("unnote").unwrap().is_err());
         assert_eq!(action("say Opening OBS, it can record"), Action::Say("Opening OBS, it can record".into()));
         assert_eq!(action("done"), Action::Done(String::new()));
         assert_eq!(action("ask Which Maria?"), Action::Ask("Which Maria?".into()));

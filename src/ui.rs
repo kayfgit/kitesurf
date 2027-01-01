@@ -27,9 +27,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use kitesurf::commands::{self, Command};
+use kitesurf::notes;
 use kitesurf::runner::{Check, Outcome};
-use kitesurf::settings::{Place, Settings};
+use kitesurf::settings::{self, Place, Settings};
 use kitesurf::steady::Steady;
+use kitesurf::win::apps;
 use kitesurf::win::guard::{self, STOP};
 use kitesurf::win::overlay;
 use kitesurf::win::save::save;
@@ -452,6 +454,16 @@ impl Open {
             [(command, ..)] => {
                 match command {
                     Command::History => history_window::open(),
+                    Command::Notes => {
+                        // In whatever the user opens text files with.
+                        let opened = settings::notes().ok_or_else(String::new).and_then(|path| {
+                            notes::start(&path)?;
+                            apps::run(&path.to_string_lossy())
+                        });
+                        if let Err(problem) = opened {
+                            return kitesurf::note!("problem", "the notes don't open: {problem}");
+                        }
+                    }
                     Command::Settings => settings_window::open(),
                 }
                 return close();

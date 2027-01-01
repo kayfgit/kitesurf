@@ -73,6 +73,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; The settings, the last requests and the logs. An update doesn't uninstall first, so they stay then.
 Type: files; Name: "{userappdata}\{#AppName}\kitesurf.ini"
 Type: files; Name: "{userappdata}\{#AppName}\memory.json"
+Type: files; Name: "{userappdata}\{#AppName}\notes.txt"
 Type: filesandordirs; Name: "{userappdata}\{#AppName}\logs"
 Type: dirifempty; Name: "{userappdata}\{#AppName}"
 

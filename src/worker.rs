@@ -13,6 +13,7 @@ use kitesurf::brain::{ClaudeCode, Launch, find_claude};
 use kitesurf::log;
 use kitesurf::memory::{self, Task};
 use kitesurf::note;
+use kitesurf::notes;
 use kitesurf::prompt;
 use kitesurf::runner::{Check, Needs, Outcome, Person, Runner};
 use kitesurf::settings::{self, Settings, Steps};
@@ -260,5 +261,21 @@ impl Person for Box<'_> {
             memory::forget(&path);
         }
         self.noted.forgot = true;
+    }
+
+    fn notes(&self, app: &str) -> Vec<String> {
+        let settings = Settings::load();
+        let path = settings::notes().filter(|_| settings.notes);
+        path.map(|path| notes::about(&path, app, settings.notes_most)).unwrap_or_default()
+    }
+
+    fn note(&mut self, app: &str, note: &str) -> Result<(), String> {
+        let settings = Settings::load();
+        let path = settings::notes().filter(|_| settings.notes).ok_or("the user has turned notes off")?;
+        notes::add(&path, app, note, settings.notes_most)
+    }
+
+    fn unnote(&mut self, app: &str, number: Option<usize>) -> Result<(), String> {
+        notes::remove(&settings::notes().ok_or("there are no notes")?, app, number)
     }
 }
