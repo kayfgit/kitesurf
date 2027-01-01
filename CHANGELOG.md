@@ -4,8 +4,8 @@
 
 ### Fixed
 
-- Clicks and drags were sometimes held back although nothing had changed: a picture of the screen can come out with black rows across it. Kitesurf notices that now and takes it again, so Claude doesn't get such pictures either.
-- After pointing at a place, Kitesurf goes on from there even if that changed how it looks, such as a game that draws a line to the mouse.
+- Clicks and drags were sometimes held back although nothing had changed: a picture of the screen can come out with black rows across it. Kitesurf notices that now and takes it again, so Claude doesn't get such pictures either
+- After pointing at a place, Kitesurf goes on from there even if that changed how it looks, such as a game that draws a line to the mouse
 
 ## 0.2.0 (2026-12-31)
 
