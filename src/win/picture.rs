@@ -1,8 +1,10 @@
 //! Pictures of a window. Plain GDI: it needs no graphics card memory, and one picture now and then doesn't
 //! need more speed.
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::{Mutex, PoisonError};
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -94,14 +96,64 @@ pub fn fit(width: i32, height: i32, widest: i32, tallest: i32) -> (i32, i32) {
     (scaled(width), scaled(height))
 }
 
+/// The part of the screen, and how large its picture is.
+type Size = (Rect, i32, i32);
+
 /// Part of the screen at another size, as blue, green, red and an unused byte.
 pub fn pixels(area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
-    unsafe {
+    /// The pictures of one request come in a few sizes.
+    const SIZES: usize = 4;
+    static REALLY_BLACK: Mutex<VecDeque<(Size, Vec<usize>)>> = Mutex::new(VecDeque::new());
+    let really_black = || REALLY_BLACK.lock().unwrap_or_else(PoisonError::into_inner);
+    let take = || unsafe {
         let screen = GetDC(None);
         let pixels = shrunk(screen, area, width, height);
         ReleaseDC(None, screen);
         pixels
+    };
+    let of = (area, width, height);
+    let known = really_black().iter().find(|(other, _)| *other == of).map(|(_, rows)| rows.clone()).unwrap_or_default();
+    let (pixels, black) = without_gaps(take, width as usize, &known)?;
+    if black != known {
+        let mut all = really_black();
+        all.retain(|(other, _)| *other != of);
+        all.push_back((of, black));
+        if all.len() > SIZES {
+            all.pop_front();
+        }
     }
+    Some(pixels)
+}
+
+/// While a window is left out of pictures, Windows now and then gives one with black rows across it, however long one
+/// waits first. Those are seldom there the next time, and what's really black always is. It gives the rows that are
+/// really black too, and doesn't look again when those are the ones it already `known`.
+fn without_gaps(mut take: impl FnMut() -> Option<Vec<u8>>, width: usize, known: &[usize]) -> Option<(Vec<u8>, Vec<usize>)> {
+    const MOST: usize = 4;
+    /// So often in the same place is no coincidence.
+    const SURE: usize = 3;
+    let black = |pixels: &[u8]| {
+        let rows = pixels.chunks(width * 4).enumerate();
+        let is_black = |row: &[u8]| row.as_chunks::<4>().0.iter().all(|pixel| pixel[..3] == [0; 3]);
+        rows.filter(|(_, row)| is_black(row)).map(|(index, _)| index).collect::<Vec<_>>()
+    };
+    let mut best = take()?;
+    let mut fewest = black(&best);
+    let mut times = 1;
+    for _ in 1..MOST {
+        if fewest.is_empty() || fewest == known || times == SURE {
+            break;
+        }
+        let Some(again) = take() else { break };
+        let rows = black(&again);
+        if rows.len() < fewest.len() {
+            (best, fewest, times) = (again, rows, 1);
+        } else if rows == fewest {
+            times += 1;
+        }
+    }
+    let is_sure = fewest.is_empty() || times == SURE;
+    Some((best, if is_sure { fewest } else { known.to_vec() }))
 }
 
 /// The same from windows that something else covers. Each app draws its own again for this.
@@ -191,6 +243,39 @@ fn shrunk(from: HDC, area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Three pixels wide, with these rows black.
+    fn rows(black: &[usize]) -> Vec<u8> {
+        (0..6).flat_map(|row| if black.contains(&row) { [0, 0, 0, 255] } else { [9, 90, 0, 255] }.repeat(3)).collect()
+    }
+
+    #[test]
+    fn a_picture_with_a_gap_is_taken_again() {
+        for (takes, known, best, count) in [
+            (vec![vec![]], vec![], vec![], 1),
+            (vec![vec![0, 1, 2], vec![]], vec![], vec![], 2),
+            (vec![vec![0, 1, 2], vec![4, 5], vec![]], vec![], vec![], 3),
+            (vec![vec![0, 1, 2], vec![0, 1, 2], vec![]], vec![], vec![], 3),
+            // A black bar at the bottom that's really there.
+            (vec![vec![5]; 3], vec![], vec![5], 3),
+            (vec![vec![5]], vec![5], vec![5], 1),
+            (vec![vec![2, 3, 5], vec![5]], vec![5], vec![5], 2),
+            (vec![vec![2, 3, 5], vec![5], vec![5], vec![5]], vec![], vec![5], 4),
+        ] {
+            let mut taken = 0;
+            let take = || {
+                taken += 1;
+                Some(rows(&takes[taken - 1]))
+            };
+            assert_eq!(without_gaps(take, 3, &known), Some((rows(&best), best)), "{takes:?}");
+            assert_eq!(taken, count, "{takes:?}");
+        }
+        assert_eq!(without_gaps(|| None, 3, &[]), None);
+        // It never comes out right, so the best one has to do, and nothing is learned from it.
+        let mut takes = [vec![0, 1, 2], vec![4, 5], vec![3], vec![1, 2]].into_iter();
+        let take = || Some(rows(&takes.next().expect("four at most")));
+        assert_eq!(without_gaps(take, 3, &[5]), Some((rows(&[3]), vec![5])));
+    }
 
     #[test]
     fn pictures_keep_their_shape() {
