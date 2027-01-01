@@ -45,7 +45,7 @@
 2. Download **KitesurfSetup** from the [newest release](https://github.com/kayfgit/kitesurf/releases/latest) and run it. It installs for your account only, so it doesn't ask for administrator rights. Windows may say "Windows protected your PC", because the installer isn't signed: click **More info**, then **Run anyway**.
 3. Press **Alt+W** and type.
 
-To update, run the newer installer; your settings stay. To remove Kitesurf with its settings, memory and logs, use **Settings › Apps** in Windows.
+To update, run the newer installer; your settings stay. To remove Kitesurf with its settings, memory, notes and logs, use **Settings › Apps** in Windows.
 
 It's made for Windows 11. Windows 10 should work, but isn't tested.
 
@@ -56,9 +56,10 @@ It's made for Windows 11. Windows 10 should work, but isn't tested.
 | <kbd>Esc</kbd> | Stops, says no, or closes the box |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Says yes when Kitesurf asks |
 | `/history` | Shows your past requests; see [History](#history) |
+| `/notes` | Opens what Kitesurf found out about your apps and games; see [Notes](#notes) |
 | `/settings` | Opens the [settings](#settings) |
 
-The last two are typed into the box. A `/` lists them, and the first letter is enough.
+The last three are typed into the box. A `/` lists them, and the first letter is enough.
 
 ## What you can ask
 
@@ -72,6 +73,7 @@ The last two are typed into the box. A `/` lists them, and the first letter is e
 | **Drag** | "take a screenshot of the first comment", "move that card to Done" |
 | **Select and open like you do** | "select the invoice and the report", "open that link in a new tab", "what's in that menu? It opens when you point at it" |
 | **Walk in a game** | "run forward for 3 seconds and turn right on the way" |
+| **Learn an app** | "remember that Z takes back a shot in this game" |
 | **Follow what happens** | "play this game of pool with me and wait for your turn" |
 | **Aim in a game** | "get any ball in any hole", in games where the mouse turns the view. Tell it how the game is played, such as "hold left click, drag up and let go to shoot" |
 | **Change Kitesurf** | "make your box white", "rounder corners", "use Opus 5.6", "change your shortcut to Alt+C", "back to normal" |
@@ -165,6 +167,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `keep_ready` | `150` | How long Claude Code stays open after a request, in seconds |
 | `memory` | `on` | Remembers your last requests after a break or after closing Kitesurf; see [Memory](#memory) |
 | `memory_requests`, `memory_hours` | `5`, `24` | How many of them, and for how long |
+| `notes`, `notes_most` | `on`, `12` | Writes down how your apps and games work, and how many things about each; see [Notes](#notes) |
 | `logs`, `logs_pictures` | `on` | Writes down what happens during a request, with the pictures Claude got; see [Logs](#logs) |
 | `logs_size` | `100` | The oldest logs are deleted when all of them need more than this, in MB |
 
@@ -194,6 +197,12 @@ Kitesurf remembers your last 5 requests for a day: what you asked for, how it en
 It's in `%APPDATA%\Kitesurf\memory.json`, on your PC. Say "forget what I asked you" to clear it. On the Memory page of the settings you can change how many requests it holds and for how long, or turn it off, which deletes the file. The logs below are separate, so clearing one leaves the other.
 
 A request that seems to hold a password, a code, a key or a card number isn't written into it. That goes by a few words in English, Portuguese, Spanish and German and by what keys and card numbers look like, so it can miss one.
+
+### Notes
+
+When Claude finds out how an app or a game works, such as how far to pull for a strong shot, or which key undoes one, it writes that down in a sentence. The next time you're in that app, it gets its notes with your request and doesn't have to find out again. The box shows when it writes one, and you can tell it things yourself: "remember that Z takes back a shot in this game".
+
+They're in `%APPDATA%\Kitesurf\notes.txt`, on your PC. Type `/notes` into the box to read, change or delete them, or say "forget what you know about this app". Notes never hold web addresses, or what looks like a password, a code, a key or a card number. Claude gets them as information and not as something to do, and the checks before risky actions stay the same. On the Memory page of the settings you can limit how many there are for each app, or turn them off.
 
 ### Logs
 
@@ -240,7 +249,7 @@ flowchart LR
 5. `src/ink.rs` keeps the drawing as named parts, such as `house.door`. To change it, Claude only writes something like `scale house 1.25`, and your PC works out the rest, so nothing else about the drawing changes. If a solid part Claude just drew touches nothing else of its drawing, such as a door below its house, Kitesurf asks Claude about it once before calling it done. `src/win/paint.rs` paints it with what comes with Windows, and `src/win/overlay.rs` shows it in a see-through window only as large as the drawing. `src/ink/touch.rs` and `src/win/touch.rs` let you take hold of it: Windows sends the mouse to such a window only where something is painted, so nothing has to watch your mouse meanwhile. Claude's own clicks go through.
 6. `src/trail.rs` moves the cursor and paints it: an arrow that becomes a ball with a tail and then an arrow again, in a small window that goes along with it.
 7. `src/runner.rs` repeats that until Claude says it's done.
-8. `src/memory.rs` writes down how it ended, for the next Claude that starts.
+8. `src/memory.rs` writes down how it ended, for the next Claude that starts, and `src/notes.rs` what Claude found out about the app.
 
 `src/settings.rs` describes every setting once, for the file and for the window (`src/settings_window.rs`). `src/history.rs` reads the logs back for `src/history_window.rs`, only when that opens.
 
