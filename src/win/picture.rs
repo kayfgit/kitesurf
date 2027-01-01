@@ -14,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::overlay;
 use super::windows_list::bounds;
+use crate::film::Shot;
 use crate::screen::{Picture, Rect};
 use crate::watch::light;
 
@@ -44,12 +45,19 @@ pub fn take(area: Rect, source: &Source) -> Option<Picture> {
     if area.is_empty() {
         return None;
     }
-    let (width, height) = fit(area.width(), area.height());
+    let (width, height) = fit(area.width(), area.height(), WIDEST, TALLEST);
     let pixels = source.pixels(area, width, height)?;
+    let light = light(&pixels);
+    Some(Picture { light, area, ..encode(&Shot { width, height, pixels })? })
+}
+
+/// Only as a JPEG, without where it's from.
+pub fn encode(shot: &Shot) -> Option<Picture> {
+    let (width, height) = (shot.width, shot.height);
     let mut jpeg = Vec::with_capacity(128 * 1024);
     let encoder = jpeg_encoder::Encoder::new(&mut jpeg, QUALITY);
-    encoder.encode(&pixels, width as u16, height as u16, jpeg_encoder::ColorType::Bgra).ok()?;
-    Some(Picture { jpeg, light: light(&pixels), width, height, area })
+    encoder.encode(&shot.pixels, width as u16, height as u16, jpeg_encoder::ColorType::Bgra).ok()?;
+    Some(Picture { jpeg, width, height, ..Picture::default() })
 }
 
 /// How bright a picture would be if it were taken now.
@@ -80,8 +88,8 @@ fn without(ours: Option<HWND>, area: Rect, width: i32, height: i32) -> Option<Ve
 }
 
 /// Shrinks to fit, and never enlarges.
-fn fit(width: i32, height: i32) -> (i32, i32) {
-    let shrink = (f64::from(WIDEST) / f64::from(width)).min(f64::from(TALLEST) / f64::from(height)).min(1.0);
+pub fn fit(width: i32, height: i32, widest: i32, tallest: i32) -> (i32, i32) {
+    let shrink = (f64::from(widest) / f64::from(width)).min(f64::from(tallest) / f64::from(height)).min(1.0);
     let scaled = |size: i32| ((f64::from(size) * shrink).round() as i32).max(1);
     (scaled(width), scaled(height))
 }
@@ -186,6 +194,7 @@ mod tests {
 
     #[test]
     fn pictures_keep_their_shape() {
+        let fit = |width, height| fit(width, height, WIDEST, TALLEST);
         assert_eq!(fit(1920, 1080), (1280, 720));
         assert_eq!(fit(800, 600), (800, 600));
         assert_eq!(fit(1000, 2000), (400, 800));

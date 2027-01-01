@@ -11,8 +11,8 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState};
 use windows::Win32::UI::Input::{
@@ -25,10 +25,14 @@ use kitesurf::action::parse_line;
 use kitesurf::brain::{ClaudeCode, Launch};
 use kitesurf::runner::{Check, Desk, Needs, Outcome, Person, Runner};
 use kitesurf::settings::Settings;
-use kitesurf::win::{Com, desk::WinDesk, guard, hands, windows_list};
+use kitesurf::win::{Com, desk::WinDesk, eyes::Eyes, guard, hands, picture::Source, windows_list};
 
 /// Set as an argument, this test's own exe is the game, because Kitesurf never touches its own windows.
 const PLAY: &str = "KITESURF_TEST_WINDOW";
+
+/// How long the ball rolls after a shot, and how long it takes to walk into the wall.
+const ROLLS_FOR: Duration = Duration::from_millis(2500);
+const TO_THE_WALL: Duration = Duration::from_millis(1500);
 
 thread_local! {
     /// How far the view was turned, and how far the cue was pulled since the button went down.
@@ -38,6 +42,9 @@ thread_local! {
     /// Since when W is down, how often it came again, and how it was in the end.
     static WALKS: Cell<Option<(Instant, u32)>> = const { Cell::new(None) };
     static WALKED: Cell<(u128, u32, bool)> = const { Cell::new((0, 0, false)) };
+    /// Since when the ball rolls, and a leaf that never stops moving.
+    static ROLLS: Cell<Option<Instant>> = const { Cell::new(None) };
+    static LEAF: Cell<i32> = const { Cell::new(0) };
 }
 
 fn center(window: HWND) {
@@ -47,6 +54,31 @@ fn center(window: HWND) {
         (at.x, at.y) = (inside.right / 2, inside.bottom / 2);
         _ = ClientToScreen(window, &mut at);
         _ = SetCursorPos(at.x, at.y);
+    }
+}
+
+/// A ball on a table, the leaf, and bars that come closer while walking.
+fn paint(window: HWND) {
+    let part = |since: Option<Instant>, takes: Duration| {
+        since.map_or(0.0, |since| (since.elapsed().as_secs_f64() / takes.as_secs_f64()).min(1.0))
+    };
+    let ball = 20 + (part(ROLLS.get(), ROLLS_FOR) * 350.0) as i32;
+    let walked = (part(WALKS.get().map(|(since, _)| since), TO_THE_WALL) * 300.0) as i32;
+    LEAF.set((LEAF.get() + 3) % 12);
+    unsafe {
+        let mut info = PAINTSTRUCT::default();
+        let screen = BeginPaint(window, &mut info);
+        let fill = |left: i32, top: i32, width: i32, height: i32, color: u32| {
+            let brush = CreateSolidBrush(COLORREF(color));
+            FillRect(screen, &RECT { left, top, right: left + width, bottom: top + height }, brush);
+            _ = DeleteObject(brush.into());
+        };
+        fill(0, 0, 500, 200, 0x0030_6020);
+        fill(ball, 60, 90, 90, 0x00F0_F0F0);
+        fill(440, 5 + LEAF.get(), 12, 12, 0x0000_A0FF);
+        (0..10).for_each(|bar| fill((bar * 60 + walked) % 600 - 60, 200, 30, 150, 0x00C0_C0C0));
+        (0..10).for_each(|bar| fill((bar * 60 + walked) % 600 - 30, 200, 30, 150, 0x0020_2020));
+        _ = EndPaint(window, &info);
     }
 }
 
@@ -70,7 +102,18 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
             }
             WM_ACTIVATE => center(window),
             WM_LBUTTONDOWN => PULLED.set(Some((0, 0))),
-            WM_LBUTTONUP => SHOT.set(PULLED.take().unwrap_or_default()),
+            WM_LBUTTONUP => {
+                SHOT.set(PULLED.take().unwrap_or_default());
+                ROLLS.set(Some(Instant::now()));
+            }
+            WM_TIMER => {
+                _ = InvalidateRect(Some(window), None, false);
+                return LRESULT(0);
+            }
+            WM_PAINT => {
+                paint(window);
+                return LRESULT(0);
+            }
             WM_KEYDOWN if wparam.0 == usize::from(b'W') => {
                 WALKS.set(Some(WALKS.get().map_or((Instant::now(), 0), |(since, again)| (since, again + 1))));
             }
@@ -103,6 +146,7 @@ fn play() {
         let mouse = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, hwndTarget: window, ..Default::default() };
         RegisterRawInputDevices(&[mouse], size_of::<RAWINPUTDEVICE>() as u32).unwrap();
         ShowCursor(false);
+        SetTimer(Some(window), 1, 40, None);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             DispatchMessageW(&message);
@@ -111,6 +155,12 @@ fn play() {
 }
 
 struct Game(Child);
+
+fn start() -> Game {
+    let mut game = Command::new(std::env::current_exe().unwrap());
+    game.args(["--ignored", "--exact", "aims_and_shoots", "--nocapture"]).env(PLAY, "1").stdout(Stdio::null());
+    Game(game.spawn().unwrap())
+}
 
 impl Drop for Game {
     fn drop(&mut self) {
@@ -142,9 +192,7 @@ fn aims_and_shoots() {
     }
     unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let _com = Com::start();
-    let mut game = Command::new(std::env::current_exe().unwrap());
-    game.args(["--ignored", "--exact", "aims_and_shoots", "--nocapture"]).env(PLAY, "1").stdout(Stdio::null());
-    let _game = Game(game.spawn().unwrap());
+    let _game = start();
     let find = || unsafe { FindWindowW(w!("KitesurfGame"), None) }.ok();
     let window = (0..100).find_map(|_| {
         sleep(Duration::from_millis(100));
@@ -173,6 +221,8 @@ fn aims_and_shoots() {
     assert_eq!((windows_list::title(window).as_str(), hands::cursor()), (expected, left));
 
     walks(window);
+    sees_what_happens(window);
+    leaves_out_what_comes_over_it(window);
 }
 
 /// Not a test of its own, because it uses the same game.
@@ -210,4 +260,83 @@ fn walks(window: HWND) {
 
     let mut never = WinDesk::new(&Settings { hold_longest: 0, ..Settings::default() }, None).unwrap();
     assert!(never.perform(&parse_line("hold w 1").unwrap().unwrap().action, &seen).is_err());
+}
+
+/// Nor is this one. The leaf never stops, as in most games.
+fn sees_what_happens(window: HWND) {
+    let give = |desk: &mut WinDesk, line: &str| {
+        let (action, began) = (parse_line(line).unwrap().unwrap().action, Instant::now());
+        let seen = desk.observe(true).unwrap();
+        desk.perform(&action, &seen).unwrap();
+        began.elapsed()
+    };
+    let mut desk = WinDesk::new(&Settings::default(), None).unwrap();
+    desk.observe(true).unwrap();
+    assert!(!desk.settle(), "the leaf moves");
+    _ = desk.missed();
+
+    // It's ready as soon as the ball lies still, and not only when the time is up.
+    give(&mut desk, "aim 0,100 holding left");
+    let took = give(&mut desk, "wait 15");
+    assert!((2500..6000).contains(&took.as_millis()), "{took:?}");
+    let began = Instant::now();
+    assert!(!desk.settle());
+    assert!(began.elapsed() < Duration::from_millis(1300), "{:?}", began.elapsed());
+    let missed = desk.missed().expect("the ball rolled");
+    println!("waited {took:?}, and saw what happened {:?} tenths of a second ago", missed.ago);
+    assert_eq!(missed.ago.len(), 6);
+    std::fs::write(std::env::temp_dir().join("kitesurf-film.jpg"), &missed.picture.jpeg).unwrap();
+    assert!(desk.missed().is_none());
+
+    // It also looks while nobody waits for anything, as when Claude thinks.
+    desk.observe(true).unwrap();
+    give(&mut desk, "hold leftbutton 0.1");
+    sleep(Duration::from_millis(3000));
+    assert!(desk.missed().is_some_and(|missed| missed.ago.len() >= 4));
+
+    // Walks into the wall and stops there.
+    let took = give(&mut desk, "hold w 9 until still");
+    assert!((1500..4500).contains(&took.as_millis()), "{took:?}");
+    println!("walked {took:?}");
+    assert!(unsafe { GetAsyncKeyState(i32::from(b'W')) } >= 0);
+
+    // When it's turned off, nothing is kept.
+    let mut off = WinDesk::new(&Settings { film_pictures: 0, ..Settings::default() }, None).unwrap();
+    off.observe(true).unwrap();
+    give(&mut off, "aim 0,100 holding left");
+    let took = give(&mut off, "wait 15");
+    assert!(took < Duration::from_secs(6) && off.missed().is_none(), "{took:?}");
+    assert!(unsafe { IsWindow(Some(window)) }.as_bool());
+}
+
+/// Something private could come up while Kitesurf watches. Here it's another game right over the first.
+fn leaves_out_what_comes_over_it(window: HWND) {
+    let _other = start();
+    let find = || unsafe {
+        let first = FindWindowExW(None, None, w!("KitesurfGame"), None).ok()?;
+        if first != window { Some(first) } else { FindWindowExW(None, Some(first), w!("KitesurfGame"), None).ok() }
+    };
+    let other = (0..100).find_map(|_| {
+        sleep(Duration::from_millis(100));
+        find()
+    });
+    let other = other.expect("the other game opens");
+    assert!(windows_list::bring_to_front(other));
+    sleep(Duration::from_millis(300));
+    let films = |window: HWND| {
+        let eyes = Eyes::new(6, None);
+        eyes.follow(Some(window));
+        // Its ball rolls.
+        unsafe {
+            _ = PostMessageW(Some(other), WM_LBUTTONDOWN, WPARAM(0), LPARAM(0));
+            _ = PostMessageW(Some(other), WM_LBUTTONUP, WPARAM(0), LPARAM(0));
+        }
+        for _ in 0..25 {
+            eyes.look(Some(window), &Source::Screen(None), true);
+            sleep(Duration::from_millis(100));
+        }
+        eyes.missed().is_some()
+    };
+    assert!(films(other), "it sees the one in front");
+    assert!(!films(window), "and nothing in place of the one behind it");
 }

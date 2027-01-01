@@ -15,9 +15,9 @@ drag X,Y X,Y     hold the left button from the first place to the last, with oth
 aim X,Y          in games where the mouse turns the view or the aim: move it by this much, from wherever it is; negative is left and up. Something can be held meanwhile, and is let go at the end: aim X,Y holding leftbutton. For N seconds, to walk and turn at once: aim X,Y holding shift+w for N
 type TEXT        type into whatever has the keyboard; \n is Enter, \\ is one backslash
 key ctrl+s       press a key or combination; also numpad6, volumeup, volumedown, mute, playpause, nexttrack
-hold w N         hold a key down for N seconds, or several at once: hold shift+w N; also: hold leftbutton N, where the mouse is
+hold w N         hold a key down for N seconds, or several at once: hold shift+w N; also: hold leftbutton N, where the mouse is. To walk until something is in the way: hold w N until still
 scroll down 3    scroll what the mouse is over in the window (up, down, left, right); also: scroll up 3 holding ctrl, to zoom
-wait 10          wait until something new has come up on the screen, at most 10 seconds
+wait 10          wait until something new has come up or what was moving has stopped, at most 10 seconds. It ends by itself, so give it plenty of time, such as 30 for someone else's turn
 look             get a picture of the window; without a list of controls you always get one
 click X,Y "Save"  press a point on the last picture; X and Y are where you see it, in pixels; always with the name of what's there
 draw NAME KIND POINTS COLOR fill COLOR size N  draw on the screen, over everything; how is explained below
@@ -47,6 +47,7 @@ Rules:
 - Places for drag are on the last picture, so without one use look first, unless both ends have numbers.
 - Use look only if the list isn't enough.
 - In a game whose view or aim turns with the mouse, click X,Y and drag turn it too and miss, so use only aim there, and look after each. Move it by about 100 first, compare the pictures to see how far that turned, and work out the rest from it. hold leftbutton 0.1 clicks without moving. Pulling back or charging something, such as a cue or a bow, is one aim holding leftbutton, with a Y of about 300 for a strong pull. Go by what the user and the game say about its controls. If a pull did nothing, pull farther, then the other way. If aim changes nothing at all, click into the game once. Walk with hold, a second or two at a time, and look after each. If a game misses a key, hold it for 0.1.
+- After something moved, you get a film of it. Use it to see what your last action did, what others did, and how a throw or shot missed, and correct the next one by that.
 - With pictures, go by what you see in the last one. If something covers what you need, deal with that first. When the screen is loading or you're told to wait for something, use wait.
 - Put ! before an action that sends, posts, buys, deletes, installs, or can't be undone. The user is asked first; don't ask yourself.
 - Never type passwords, codes or card numbers. Leave those to the user with ask.
@@ -114,6 +115,16 @@ impl Talk {
 }
 
 fn about_pictures(seen: &Observation) -> String {
+    if let (Some(now), Some(missed)) = (&seen.picture, &seen.missed) {
+        let ago = missed.ago.iter().map(|ago| format!("{}.{}", ago / 10, ago % 10)).collect::<Vec<_>>().join(", ");
+        let still = if seen.earlier.is_some() { "and is still changing" } else { "and has come to rest" };
+        return format!(
+            "There are two pictures. The first is a film of what happened meanwhile: {} small pictures, row by row from left to right, from {ago} seconds ago. The second is the window now, {}x{} pixels, {still}. Points are always on the second.\n",
+            missed.ago.len(),
+            now.width,
+            now.height
+        );
+    }
     match (&seen.picture, &seen.earlier) {
         (None, _) => String::new(),
         (Some(now), None) => format!("The picture is {}x{} pixels.\n", now.width, now.height),

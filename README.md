@@ -72,6 +72,7 @@ The last two are typed into the box. A `/` lists them, and the first letter is e
 | **Drag** | "take a screenshot of the first comment", "move that card to Done" |
 | **Select and open like you do** | "select the invoice and the report", "open that link in a new tab", "what's in that menu? It opens when you point at it" |
 | **Walk in a game** | "run forward for 3 seconds and turn right on the way" |
+| **Follow what happens** | "play this game of pool with me and wait for your turn" |
 | **Aim in a game** | "get any ball in any hole", in games where the mouse turns the view. Tell it how the game is played, such as "hold left click, drag up and let go to shoot" |
 | **Change Kitesurf** | "make your box white", "rounder corners", "use Opus 5.6", "change your shortcut to Alt+C", "back to normal" |
 
@@ -144,6 +145,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `hold_longest` | `10` | The most seconds Claude may hold a key or a mouse button at a time. `0` turns that off |
 | `pause_mouse`, `pause_keyboard` | `on` | Waits while you use the mouse or the keyboard |
 | `pause_time` | `1000` | How long after your last touch it goes on, in thousandths of a second |
+| `film_pictures` | `6` | How many small pictures Claude gets of what happened while it wasn't looking, up to 9. `0` turns the watching off |
 | `drawing_speed` | `100` | How fast it draws, in percent, from `10` to `1000`. `0` shows everything at once |
 | `drawing_touch` | `on` | Lets you move and change drawings with the mouse. `off` lets every click through to what's below |
 | `box_place` | `bottom` | Where the box opens: `top`, `middle`, `bottom`, or a point such as `960,1000` after you've moved it |
@@ -181,7 +183,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 
 ### What Claude sees
 
-When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. A picture shows everything you can see in that window. Your drawings are left out of the pictures, and sent as a short list of what's in them.
+When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. If a lot has happened in that window since the last picture, a film of up to six small ones comes with it. A picture shows everything you can see in that window. Your drawings are left out of the pictures, and sent as a short list of what's in them.
 
 Nothing is sent while no request is running.
 
@@ -234,7 +236,7 @@ flowchart LR
 1. `src/win/reader.rs` lists the controls of the window in front, the way screen readers do. That's a few hundred words instead of a picture.
 2. `src/brain.rs` sends the list to Claude Code, which runs unchanged and hidden, with its own tools turned off.
 3. Claude answers in short lines such as `click 12 "Save"` (`src/action.rs`). Each runs as soon as its line is complete, after the name has been checked against the list and `src/risk.rs` has checked that it's safe.
-4. `src/watch.rs` keeps an eye on the screen in between, on your PC and without Claude. It compares small pictures to know when a window has finished changing, and looks at the place of a click right before clicking there. If that looks different from the picture Claude saw, Kitesurf doesn't click and shows Claude the new screen.
+4. `src/watch.rs` keeps an eye on the screen in between, on your PC and without Claude. It compares small pictures to know when a window has finished changing, and looks at the place of a click right before clicking there. If that looks different from the picture Claude saw, Kitesurf doesn't click and shows Claude the new screen. When Claude waits for something, it's woken up as soon as that has happened: something new stays on the screen, or what was moving has stopped. `src/film.rs` remembers the last seconds meanwhile, and picks the moments to show Claude when it gets its next picture.
 5. `src/ink.rs` keeps the drawing as named parts, such as `house.door`. To change it, Claude only writes something like `scale house 1.25`, and your PC works out the rest, so nothing else about the drawing changes. If a solid part Claude just drew touches nothing else of its drawing, such as a door below its house, Kitesurf asks Claude about it once before calling it done. `src/win/paint.rs` paints it with what comes with Windows, and `src/win/overlay.rs` shows it in a see-through window only as large as the drawing. `src/ink/touch.rs` and `src/win/touch.rs` let you take hold of it: Windows sends the mouse to such a window only where something is painted, so nothing has to watch your mouse meanwhile. Claude's own clicks go through.
 6. `src/trail.rs` moves the cursor and paints it: an arrow that becomes a ball with a tail and then an arrow again, in a small window that goes along with it.
 7. `src/runner.rs` repeats that until Claude says it's done.
@@ -275,7 +277,7 @@ The last command uses the screen, mouse and keyboard for a few seconds. `cargo r
 | Pictures for each task | 2.9 | 3.1 |
 | Wrong clicks | 10 | 1 |
 
-The one that failed pressed a wrong button out of 40 tiny ones. Watching itself takes about 3% of one processor core, and only while a request is running; looking before a click takes about 16 ms. Claude only gets still pictures and needs about a second for each answer, so fast games are out of reach.
+The one that failed pressed a wrong button out of 40 tiny ones. Watching itself takes less than 10% of one processor core, and only while a request is running; looking before a click takes about 16 ms. Claude only gets still pictures and needs about a second for each answer, so fast games are out of reach.
 
 Kitesurf uses Sonnet 5.6 unless the settings file says otherwise. How the models compare, from a few later rounds of the same nine tasks (two with Haiku, four with Sonnet, two with Opus), so only a rough guide:
 

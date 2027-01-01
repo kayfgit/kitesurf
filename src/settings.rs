@@ -67,6 +67,8 @@ pub struct Settings {
     pub pause_mouse: bool,
     pub pause_keyboard: bool,
     pub pause_time: u32,
+    /// How many small pictures Claude gets of what happened while it wasn't looking.
+    pub film_pictures: u32,
     pub drawing_speed: u32,
     /// The user can move, turn and resize drawings, instead of clicking through them.
     pub drawing_touch: bool,
@@ -122,6 +124,7 @@ impl Default for Settings {
             pause_mouse: true,
             pause_keyboard: true,
             pause_time: 1000,
+            film_pictures: 6,
             drawing_speed: 100,
             drawing_touch: true,
             box_place: Place::Bottom,
@@ -313,6 +316,13 @@ pub const ALL: &[Setting] = &[
         number(0, 86_400, (600, 10), "s", "Not at all"),
         "Stay ready",
         "How long Claude Code stays open after a request. Longer: the next one starts faster. Shorter: about 200 MB of memory is free sooner.",
+    ),
+    setting(
+        Page::General,
+        "film_pictures",
+        number(0, 9, (9, 1), "", "Off"),
+        "Keep watching",
+        "Kitesurf watches the window all the time, and shows Claude this many small pictures of what happened in between. More: it sees more of a game or a video, and each step uses a little more of your plan.",
     ),
     setting(
         Page::General,
@@ -644,6 +654,7 @@ impl Settings {
             "mouse_glide" => self.mouse_glide = number()?,
             "mouse_return" => self.mouse_return = is_on(value)?,
             "hold_longest" => self.hold_longest = number()?,
+            "film_pictures" => self.film_pictures = number()?,
             "box_place" => {
                 let known = PLACES.iter().find(|(name, _)| *name == value.to_lowercase()).map(|(_, place)| *place);
                 self.box_place = known.or_else(|| point(value).map(|(x, y)| Place::At(x, y)))?;
@@ -707,6 +718,7 @@ impl Settings {
             "mouse_glide" => self.mouse_glide.to_string(),
             "mouse_return" => on_off(self.mouse_return),
             "hold_longest" => self.hold_longest.to_string(),
+            "film_pictures" => self.film_pictures.to_string(),
             "box_place" => match self.box_place {
                 Place::At(x, y) => format!("{x},{y}"),
                 place => PLACES.iter().find(|(_, known)| *known == place).map_or("", |(name, _)| name).into(),
@@ -990,6 +1002,7 @@ mod tests {
             pause_mouse: false,
             pause_keyboard: false,
             pause_time: 0,
+            film_pictures: 3,
             drawing_speed: 250,
             drawing_touch: false,
             box_place: Place::At(-400, 1010),

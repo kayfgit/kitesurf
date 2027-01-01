@@ -3,6 +3,7 @@
 pub mod apps;
 pub mod clock;
 pub mod desk;
+pub mod eyes;
 pub mod guard;
 pub mod hands;
 pub mod keys;

@@ -30,6 +30,9 @@
 - The box still shows its last message when you close and open it again, for 30 minutes or until Kitesurf restarts. "Keep the last message" on the Box page makes that longer, shorter, or turns it off
 - Claude uses the mouse and keyboard more like a person: it holds keys down, such as to walk in a game while it looks around, points at something to open what only shows up under the mouse, clicks with the middle button, and clicks, drags and scrolls with Ctrl, Shift or Alt held. "Hold keys for up to" on the Mouse page limits how long it may hold something, or turns that off. It lets go at once when you press Escape, click or type, or when another window comes up
 - Knows the keys of the number pad, and those for the volume and for music and videos
+- Kitesurf keeps its eyes open. It watches the window all the time, also while Claude thinks, and shows Claude a small film of what happened in between, such as where a ball went. That takes the place of a large picture, so it costs no more of your plan. "Keep watching" on the General page sets how many pictures the film has, or turns it off
+- Claude no longer waits until its time is up in games and other windows where something always moves. It's woken up as soon as what was moving has stopped, or something new stays on the screen
+- "Walk until something is in the way" works: a held key is let go when nothing moves anymore
 - With its own cursor, Kitesurf scrolls what that cursor is over, and no longer always the middle of the window
 
 ## 0.1.0 (2026-12-30)

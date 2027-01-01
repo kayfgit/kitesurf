@@ -2,6 +2,8 @@
 
 use std::fmt::Write;
 
+use crate::film::Missed;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
     pub left: i32,
@@ -204,6 +206,8 @@ pub struct Observation {
     pub picture: Option<Picture>,
     /// Another from a moment earlier, if the screen keeps changing, so that Claude can see how.
     pub earlier: Option<Picture>,
+    /// What happened since Claude last saw it. It then gets this instead of the earlier one.
+    pub missed: Option<Missed>,
     /// How much room there is to draw, and what's drawn already.
     pub drawing: String,
     /// The window in front is one Kitesurf doesn't look at.

@@ -50,7 +50,8 @@ pub enum Action {
     Drag(Vec<Stop>, Held),
     /// Move the mouse by each of these, wherever it is, with something held down meanwhile, for this many thousandths
     /// of a second. In games it turns the view or the aim instead of pointing at a place. Nowhere to move only holds.
-    Aim(Vec<(i32, i32)>, Held, Option<u32>),
+    /// The last is whether that ends as soon as nothing on the screen moves anymore.
+    Aim(Vec<(i32, i32)>, Held, Option<u32>, bool),
     Type(String),
     Key(Chord),
     Scroll(Direction, u32, Held),
@@ -151,7 +152,7 @@ impl Action {
     /// What's down while it's done.
     pub fn held(&self) -> Held {
         match self {
-            Self::Press(_, _, held) | Self::Drag(_, held) | Self::Aim(_, held, _) | Self::Scroll(_, _, held) => *held,
+            Self::Press(_, _, held) | Self::Drag(_, held) | Self::Aim(_, held, ..) | Self::Scroll(_, _, held) => *held,
             _ => Held::default(),
         }
     }
@@ -348,7 +349,9 @@ fn seconds(word: &str) -> Option<u32> {
 fn aim(argument: &str) -> Option<Action> {
     const MOST: usize = 50;
     const FARTHEST: i32 = 5000;
-    let mut argument = argument.to_ascii_lowercase().replace(", ", ",") + " ";
+    let argument = argument.to_ascii_lowercase().replace(", ", ",");
+    let (argument, until_still) = until_still(&argument);
+    let mut argument = format!("{argument} ");
     let mut takes = None;
     if let Some((before, after)) = argument.split_once(" for ") {
         let (time, after) = after.split_once(' ')?;
@@ -360,18 +363,25 @@ fn aim(argument: &str) -> Option<Action> {
     let number = |text: &str| Some(text.parse::<i32>().ok()?.clamp(-FARTHEST, FARTHEST));
     let by = |pair: &str| pair.split_once(',').and_then(|(x, y)| Some((number(x)?, number(y)?)));
     let moves = moves.split_whitespace().map(by).collect::<Option<Vec<_>>>()?;
-    (1..=MOST).contains(&moves.len()).then_some(Action::Aim(moves, held, takes))
+    (1..=MOST).contains(&moves.len()).then_some(Action::Aim(moves, held, takes, until_still))
 }
 
 /// `w 2`, `shift+w for 1.5`, or `leftbutton 0.5`. It's a second if nothing is said.
 fn hold(argument: &str) -> Option<Action> {
     let words = argument.to_ascii_lowercase().replace(" + ", "+");
+    let (words, until_still) = until_still(&words);
     let words = words.trim_end_matches(" seconds").trim_end_matches(" second");
     // In "hold 1", it's the key.
     let timed = words.rsplit_once(' ').and_then(|(what, time)| Some((what, seconds(time)?)));
     let (what, takes) = timed.unwrap_or((words, 1000));
     let held = Held::parse(what.trim_end().trim_end_matches(" for"), false)?;
-    Some(Action::Aim(Vec::new(), held, Some(takes)))
+    Some(Action::Aim(Vec::new(), held, Some(takes), until_still))
+}
+
+/// What's before `until still`, and whether that's there.
+fn until_still(argument: &str) -> (&str, bool) {
+    let before = argument.trim_end().strip_suffix("until still");
+    (before.unwrap_or(argument).trim_end(), before.is_some())
 }
 
 /// The place at the start of a text, and what comes after it.
@@ -469,12 +479,12 @@ mod tests {
     #[test]
     fn aiming_goes_by_amounts() {
         let nothing = Held::default();
-        assert_eq!(action("aim 120,0"), Action::Aim(vec![(120, 0)], nothing, None));
-        assert_eq!(action("aim -30, +15"), Action::Aim(vec![(-30, 15)], nothing, None));
-        assert_eq!(action("aim 0,300 0,-20 holding left"), Action::Aim(vec![(0, 300), (0, -20)], Held::LEFT, None));
-        assert_eq!(action("aim 5,0 holding Shift+W for 2"), Action::Aim(vec![(5, 0)], held("shift+w"), Some(2000)));
-        assert_eq!(action("aim 5,0 for 0.5 seconds holding w"), Action::Aim(vec![(5, 0)], held("w"), Some(500)));
-        assert_eq!(action("aim 99999,0"), Action::Aim(vec![(5000, 0)], nothing, None));
+        assert_eq!(action("aim 120,0"), Action::Aim(vec![(120, 0)], nothing, None, false));
+        assert_eq!(action("aim -30, +15"), Action::Aim(vec![(-30, 15)], nothing, None, false));
+        assert_eq!(action("aim 0,300 0,-20 holding left"), Action::Aim(vec![(0, 300), (0, -20)], Held::LEFT, None, false));
+        assert_eq!(action("aim 5,0 holding Shift+W for 2"), Action::Aim(vec![(5, 0)], held("shift+w"), Some(2000), false));
+        assert_eq!(action("aim 5,0 for 0.5 seconds holding w"), Action::Aim(vec![(5, 0)], held("w"), Some(500), false));
+        assert_eq!(action("aim 99999,0"), Action::Aim(vec![(5000, 0)], nothing, None, false));
         for line in [
             "aim",
             "aim 120",
@@ -500,7 +510,7 @@ mod tests {
             ("hold 1", "1", 1000),
             ("hold 1 2", "1", 2000),
         ] {
-            assert_eq!(action(line), Action::Aim(vec![], held(what), Some(takes)), "{line}");
+            assert_eq!(action(line), Action::Aim(vec![], held(what), Some(takes), false), "{line}");
         }
         for line in ["hold", "hold banana", "hold win 2", "hold w -1", "hold w,d 2"] {
             assert!(parse_line(line).unwrap().is_err(), "{line}");
@@ -529,6 +539,16 @@ mod tests {
         ] {
             assert!(parse_line(line).unwrap().is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn holding_can_end_when_nothing_moves() {
+        let held = |what: &str| Held::parse(what, false).unwrap();
+        for line in ["hold w 8 until still", "hold w for 8 seconds until still", "hold W 8  until still "] {
+            assert_eq!(action(line), Action::Aim(vec![], held("w"), Some(8000), true), "{line}");
+        }
+        let turns = Action::Aim(vec![(90, 0)], held("w"), Some(4000), true);
+        assert_eq!(action("aim 90,0 holding w for 4 until still"), turns);
     }
 
     #[test]
