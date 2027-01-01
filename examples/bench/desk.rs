@@ -78,6 +78,12 @@ impl Desk for FakeDesk {
                 let points = stops.iter().map(place).collect::<Result<Vec<_>, _>>()?;
                 self.app.drag(&points, now);
             }
+            Action::Hover(Spot::Point(x, y)) => {
+                let picture = seen.picture.as_ref().ok_or("points only work right after a look")?;
+                let (x, y) = picture.to_screen(*x, *y).ok_or("that's outside the picture")?;
+                self.app.hover(x, y);
+            }
+            Action::Aim(moves, held, ..) => self.app.moved(moves, !held.is_empty()),
             Action::Type(text) => self.app.typed(text, now),
             Action::Key(chord) => self.app.key(&chord.name(), now),
             Action::Wait(seconds) => {
