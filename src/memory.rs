@@ -115,7 +115,7 @@ fn cut(text: &str, most: usize) -> String {
 }
 
 /// Whether a text may hold a password, a code, a key or the number of a card. Rather once too often.
-fn is_secret(text: &str) -> bool {
+pub fn is_secret(text: &str) -> bool {
     const WORDS: [&str; 15] = [
         "password",
         "passwords",

@@ -3,12 +3,14 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     History,
+    Notes,
     Settings,
 }
 
 /// Each with what's typed and what it does.
-pub const ALL: [(Command, &str, &str); 2] = [
+pub const ALL: [(Command, &str, &str); 3] = [
     (Command::History, "/history", "What you asked for, and what Kitesurf did and said"),
+    (Command::Notes, "/notes", "What Kitesurf found out about your apps and games"),
     (Command::Settings, "/settings", "Everything you can change"),
 ];
 
@@ -25,10 +27,11 @@ mod tests {
     #[test]
     fn a_few_letters_are_enough() {
         let found = |typed: &str| starting_with(typed).into_iter().map(|(command, ..)| command).collect::<Vec<_>>();
-        assert_eq!(found("/"), [Command::History, Command::Settings]);
+        assert_eq!(found("/"), [Command::History, Command::Notes, Command::Settings]);
         for typed in ["/history", " /History ", "/h", "/hist"] {
             assert_eq!(found(typed), [Command::History], "{typed}");
         }
+        assert_eq!(found("/n"), [Command::Notes]);
         assert_eq!(found("/settings"), [Command::Settings]);
     }
 

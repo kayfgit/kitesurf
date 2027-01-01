@@ -10,6 +10,7 @@ pub mod history;
 pub mod ink;
 pub mod log;
 pub mod memory;
+pub mod notes;
 pub mod prompt;
 pub mod risk;
 pub mod runner;
