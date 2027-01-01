@@ -259,7 +259,7 @@ fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
             confirm(Risk::Account, "shuts down the PC")
         }
         // Where the mouse can be seen, holding its button also presses what's under it.
-        Action::Press(..) | Action::Aim(_, Held { button: Some(_), .. }, _) => {
+        Action::Press(..) | Action::Aim(_, Held { button: Some(_), .. }, ..) => {
             target.control.as_deref().map_or(Verdict::Go, |name| judge_name(name, asked))
         }
         Action::Drag(stops, _) => {

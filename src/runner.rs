@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::action::{Action, ENTER, Lines, Press, Spot, Step, Stop, parse_line};
 use crate::brain::{Brain, Event};
+use crate::film::Missed;
 use crate::ink::{self, Change};
 use crate::note;
 use crate::prompt;
@@ -43,6 +44,10 @@ pub trait Desk {
     /// Which of these parts of a drawing touch nothing else of it.
     fn loose(&mut self, _: &[String]) -> Vec<String> {
         Vec::new()
+    }
+    /// What happened on the screen since the last time this was asked, if that was much.
+    fn missed(&mut self) -> Option<Missed> {
+        None
     }
     /// How bright each pixel of a picture would be if it were taken now.
     fn light(&mut self, picture: &Picture) -> Option<Vec<u8>>;
@@ -201,6 +206,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         if seen.picture.is_some() && !self.desk.settle() {
             seen = self.watch(seen)?;
         }
+        seen.missed = self.desk.missed().filter(|_| seen.picture.is_some());
         let mut message = prompt::request(task, &seen, self.ask_before);
         if self.person.settings().box_steps == Steps::Simple {
             message += "The user doesn't want to read along, so never use say.\n";
@@ -210,7 +216,8 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             if self.stopped() {
                 return Ok(Outcome::Stopped);
             }
-            let pictures = seen.earlier.iter().chain(&seen.picture).collect::<Vec<_>>();
+            let before_now = seen.missed.as_ref().map(|missed| &missed.picture).or(seen.earlier.as_ref());
+            let pictures = before_now.into_iter().chain(&seen.picture).collect::<Vec<_>>();
             note!("to Claude", "{message}");
             pictures.iter().for_each(|picture| crate::log::picture(picture));
             self.brain.send(&message, &pictures)?;
@@ -233,6 +240,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             if !still && seen.picture.is_some() {
                 seen = self.watch(seen)?;
             }
+            seen.missed = self.desk.missed().filter(|_| seen.picture.is_some());
             message = prompt::update(&turn.news, &seen);
             before = turn;
         }
@@ -621,7 +629,7 @@ fn simplify(action: &Action, seen: &Observation) -> String {
         }
         Action::Hover(_) => format!("Pointing{}", after("Point").trim_end_matches(" at the window")),
         Action::Drag(..) => format!("Dragging{}", after("Drag").trim_end_matches(" on the window")),
-        Action::Aim(moves, held, _) if moves.is_empty() => format!("Holding {}", held.name()),
+        Action::Aim(moves, held, ..) if moves.is_empty() => format!("Holding {}", held.name()),
         Action::Aim(..) => "Aiming".into(),
         Action::Type(_) => "Typing".into(),
         Action::Key(_) => "Using the keyboard".into(),
@@ -672,9 +680,9 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
                 _ => "Drag on the window".into(),
             }
         }
-        Action::Aim(moves, held, _) if moves.is_empty() => format!("Hold {}", held.name()),
-        Action::Aim(_, held, _) if held.is_empty() => "Aim with the mouse".into(),
-        Action::Aim(_, held, _) => format!("Aim with the mouse, holding {}", held.name()),
+        Action::Aim(moves, held, ..) if moves.is_empty() => format!("Hold {}", held.name()),
+        Action::Aim(_, held, ..) if held.is_empty() => "Aim with the mouse".into(),
+        Action::Aim(_, held, ..) => format!("Aim with the mouse, holding {}", held.name()),
         Action::Type(text) if text == "\n" => "Press Enter".into(),
         Action::Type(text) => format!("Type \"{}\"", short(text)),
         Action::Key(chord) => format!("Press {}", chord.name()),
@@ -750,6 +758,8 @@ mod tests {
         own_hand: bool,
         /// Before that, these one after another.
         needs: VecDeque<Needs>,
+        /// What it missed, each time it's asked.
+        films: VecDeque<Option<Missed>>,
     }
 
     impl FakeDesk {
@@ -813,6 +823,10 @@ mod tests {
 
         fn settle(&mut self) -> bool {
             !self.moving
+        }
+
+        fn missed(&mut self) -> Option<Missed> {
+            self.films.pop_front().flatten()
         }
 
         fn loose(&mut self, names: &[String]) -> Vec<String> {
@@ -883,6 +897,25 @@ mod tests {
 
     fn click(number: usize) -> Action {
         Action::Press(Press::Click, Spot::Control(number), Held::default())
+    }
+
+    #[test]
+    fn a_film_takes_the_place_of_the_earlier_picture() {
+        let missed = || Missed { picture: Picture { width: 9, ..Picture::default() }, ago: vec![31, 12] };
+        let sent = |bare, films| {
+            let mut brain = Script::new(&["wait 1", "done ok"]);
+            let mut desk = FakeDesk { bare, moving: true, films, ..FakeDesk::default() };
+            run(&mut brain, &mut desk, &mut FakePerson::default());
+            brain.sent
+        };
+        let sent_bare = sent(true, VecDeque::from([None, Some(missed())]));
+        let [(first, two), (then, also_two)] = &sent_bare[..] else { panic!("{}", sent_bare.len()) };
+        assert_eq!((*two, *also_two), (2, 2), "two half a second apart, and then the film and the window now");
+        assert!(!first.contains("film") && then.contains("2 small pictures"), "{then}");
+        assert!(then.contains("from 3.1, 1.2 seconds ago") && then.contains("still changing"), "{then}");
+        // Without a picture, the list says enough.
+        let sent = sent(false, VecDeque::from([Some(missed()), Some(missed())]));
+        assert!(sent.iter().all(|(text, pictures)| *pictures == 0 && !text.contains("film")));
     }
 
     #[test]

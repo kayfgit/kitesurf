@@ -11,6 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::apps::{Installed, run};
+use super::eyes::Eyes;
 use super::guard::{self, STOP};
 use super::own::{self, Offer};
 use super::picture::Source;
@@ -19,6 +20,7 @@ use super::windows_list as open_windows;
 use super::{hands, monitors, overlay, picture};
 use crate::action::{Action, Chord, Direction, Press, Spot, Stop};
 use crate::apps::{find, web_address};
+use crate::film::Missed;
 use crate::held::Held;
 use crate::ink::Change;
 use crate::note;
@@ -27,7 +29,7 @@ use crate::runner::{Desk, Needs};
 use crate::screen::{Monitors, Observation, Picture, Rect, Role, tidy};
 use crate::settings::Settings;
 use crate::trail::{Path, Style};
-use crate::watch::{self, SMALL};
+use crate::watch;
 
 pub struct WinDesk {
     reader: Reader,
@@ -42,6 +44,7 @@ pub struct WinDesk {
     expected: Option<HWND>,
     /// What the screen looked like, in small, when it was last read.
     known: Vec<u8>,
+    eyes: Eyes,
     /// Browser windows that turned out to have no page to wait for.
     pageless: Vec<HWND>,
     /// Where the mouse was before Claude used it, and where Claude left it.
@@ -119,6 +122,7 @@ impl WinDesk {
             windows,
             expected: None,
             known: Vec::new(),
+            eyes: Eyes::new(settings.film_pictures, ours),
             pageless: Vec::new(),
             mouse: None,
             look: settings.cursor(),
@@ -551,7 +555,7 @@ impl WinDesk {
 
     /// Moves the mouse by these amounts from wherever it is, at the pace of a hand or over this long, and holds
     /// something meanwhile.
-    fn aim(&mut self, moves: &[(i32, i32)], held: Held, takes: Option<u32>) -> Result<(), String> {
+    fn aim(&mut self, moves: &[(i32, i32)], held: Held, takes: Option<u32>, until_still: bool) -> Result<(), String> {
         /// So that a game with few pictures a second notices the button, and where the mouse ended.
         const NOTICED: Duration = Duration::from_millis(120);
         let main = self.expected.or_else(open_windows::front).ok_or("no window is open")?;
@@ -573,18 +577,31 @@ impl WinDesk {
         }
         self.has_aimed |= !moves.is_empty();
         show(in_the_way, false);
-        let done = self.move_holding(moves, held, takes, main);
+        let done = self.move_holding(moves, held, takes, until_still, main);
         // Where it ended has to be noticed too, before anything else.
         sleep(NOTICED);
         show(in_the_way, true);
-        done?;
+        if done? {
+            note!("mouse", "nothing moved anymore, so it was let go early");
+            return Ok(());
+        }
         match takes.filter(|takes| wanted > Some(*takes)) {
             Some(takes) => Err(format!("it was let go after {} seconds, the longest the user allows", takes.as_secs())),
             None => Ok(()),
         }
     }
 
-    fn move_holding(&self, moves: &[(i32, i32)], held: Held, takes: Option<Duration>, main: HWND) -> Result<(), String> {
+    /// True if it ended because the picture stood still.
+    fn move_holding(
+        &self,
+        moves: &[(i32, i32)],
+        held: Held,
+        takes: Option<Duration>,
+        until_still: bool,
+        main: HWND,
+    ) -> Result<bool, String> {
+        /// So long after the start, and nothing has moved for so long.
+        const STUCK: (Duration, Duration) = (Duration::from_millis(1000), Duration::from_millis(600));
         const STEP: Duration = Duration::from_millis(8);
         const NOTICED: Duration = Duration::from_millis(120);
         /// Like a keyboard: a key that stays down comes again after a moment, and then about 30 times a second.
@@ -623,6 +640,12 @@ impl WinDesk {
                 if open_windows::front().is_some_and(|front| open_windows::process(front) != open_windows::process(main)) {
                     return Err("another window came to the front, so it was let go early".into());
                 }
+                if until_still
+                    && pressed.elapsed() > STUCK.0
+                    && self.eyes.still_for().is_some_and(|still| still.min(pressed.elapsed()) >= STUCK.1)
+                {
+                    return Ok(true);
+                }
                 if let Some(key) = key.filter(|_| pressed.elapsed() > REPEATS.0 && pressed.elapsed() > repeated + REPEATS.1) {
                     repeated = pressed.elapsed();
                     hands::repeat(key)?;
@@ -632,7 +655,7 @@ impl WinDesk {
         if held.button.is_some() {
             sleep(NOTICED);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn scroll(&mut self, direction: Direction, steps: u32) -> Result<(), String> {
@@ -747,6 +770,8 @@ impl Desk for WinDesk {
         self.windows = open_windows::open();
         self.elements.clear();
         self.expected = self.window();
+        // Next to the user, it only looks when it needs to.
+        self.eyes.follow(self.expected.filter(|window| self.own.is_none() && !self.is_off_limits(*window)));
         self.monitors = self.look_at_monitors(self.expected);
         let monitors = self.monitors.clone();
         let drawing = overlay::describe(self.expected);
@@ -871,7 +896,7 @@ impl Desk for WinDesk {
             Action::Press(press, spot, held) => self.press(*press, *spot, *held, seen),
             Action::Hover(spot) => self.hover(*spot, seen),
             Action::Drag(stops, held) => self.drag(stops, *held, seen),
-            Action::Aim(moves, held, takes) => self.aim(moves, *held, *takes),
+            Action::Aim(moves, held, takes, until_still) => self.aim(moves, *held, *takes, *until_still),
             Action::Type(text) => hands::type_text(text, go_on),
             Action::Key(chord) if takes_picture(*chord) => self.screenshot(*chord),
             Action::Key(chord) => hands::chord(*chord),
@@ -881,7 +906,8 @@ impl Desk for WinDesk {
             }
             Action::Wait(seconds) => {
                 let (window, source) = (self.window(), self.source());
-                let look = || small(window, self.ours, &source);
+                let may_remember = window.is_some_and(|window| !self.is_off_limits(window));
+                let look = || self.eyes.look(window, &source, may_remember);
                 watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), look, || !go_on());
                 return Ok(());
             }
@@ -918,8 +944,9 @@ impl Desk for WinDesk {
     fn settle(&mut self) -> bool {
         let mut last = Vec::new();
         let (window, source) = (self.window(), self.source());
+        let may_remember = window.is_some_and(|window| !self.is_off_limits(window));
         let look = || {
-            last = small(window, self.ours, &source);
+            last = self.eyes.look(window, &source, may_remember);
             last.clone()
         };
         let still = watch::settle(look, || STOP.load(SeqCst));
@@ -927,37 +954,13 @@ impl Desk for WinDesk {
         still
     }
 
+    fn missed(&mut self) -> Option<Missed> {
+        self.eyes.missed()
+    }
+
     fn light(&mut self, picture: &Picture) -> Option<Vec<u8>> {
         picture::light_now(picture, &self.source())
     }
-}
-
-/// The window in front in small, to see whether anything changes. Kitesurf's own box is left out, because it
-/// says something new all the time.
-fn small(window: Option<HWND>, ours: Option<HWND>, source: &Source) -> Vec<u8> {
-    let Some(window) = window else { return Vec::new() };
-    let (area, (width, height)) = (open_windows::bounds(window), SMALL);
-    let from_screen = matches!(source, Source::Screen(_));
-    let pixels = match source {
-        Source::Screen(_) => picture::pixels(area, width, height),
-        Source::Windows(windows) => picture::printed(windows, area, width, height),
-    };
-    let Some(mut pixels) = pixels else { return Vec::new() };
-    let covered = ours.filter(|_| from_screen).map(|ours| open_windows::bounds(ours).overlap(area)).unwrap_or_default();
-    if !covered.is_empty() {
-        for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let (x, y) = (index as i32 % width, index as i32 / width);
-            let left = area.left + x * area.width() / width;
-            let top = area.top + y * area.height() / height;
-            let cell = Rect { left, top, right: left + area.width() / width + 1, bottom: top + area.height() / height + 1 };
-            if !cell.overlap(covered).is_empty() {
-                *pixel = [0; 4];
-            }
-        }
-    }
-    // Two windows can look alike.
-    pixels.extend((window.0 as usize).to_le_bytes().iter().flat_map(|byte| [byte & 0xF0, byte << 4]));
-    pixels
 }
 
 /// Where Kitesurf's own cursor scrolls: where it is, or in the middle if that's outside.
