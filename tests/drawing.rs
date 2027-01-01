@@ -191,6 +191,8 @@ fn a_ball_flies_with_the_mouse() {
         overlay::trail(path(), style);
         becomes("the ball shows again", || redness() > before.max(0) + 100);
         overlay::trail(path(), Style { recorded: false, ..style });
+        // One picture without it says nothing yet: one that's taken while the ball moves can miss it.
+        becomes("Kitesurf leaves it out", || overlay::windows().count() == 2);
         becomes("it leaves the pictures", || redness() == before);
         let began = Instant::now();
         while began.elapsed() < Duration::from_millis(1700) {
