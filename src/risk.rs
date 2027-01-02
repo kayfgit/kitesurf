@@ -205,10 +205,17 @@ pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
         verdict => verdict,
     };
     let verdict = judged(asked);
-    let changes_something = !matches!(
-        step.action,
-        Action::Wait(_) | Action::Look | Action::Say(_) | Action::Explain(_) | Action::Done(_) | Action::Ask(_)
-    );
+    // Moving something with the mouse is no reason to ask by itself. What it's dropped on can be, and the rules know that.
+    let only_moves = match &step.action {
+        Action::Drag(..) | Action::Hover(_) | Action::Scroll(..) => true,
+        Action::Aim(moves, ..) => moves.iter().any(|by| *by != (0, 0)),
+        _ => false,
+    };
+    let changes_something = !only_moves
+        && !matches!(
+            step.action,
+            Action::Wait(_) | Action::Look | Action::Say(_) | Action::Explain(_) | Action::Done(_) | Action::Ask(_)
+        );
     // Whatever the rules know and the user doesn't want to be asked about needs no asking for Claude's sake either.
     if verdict == Verdict::Go && step.flagged && changes_something && asked.contains(&Risk::Unsure) && judged(&ALL) == Verdict::Go
     {
@@ -513,6 +520,18 @@ mod tests {
         assert!(asks(&judge_line("! click 1", &Target { control: Some("Continue".into()), ..Target::default() })));
         assert_eq!(judge_line("! done all set", &Target::default()), Verdict::Go);
         assert_eq!(judge_line("open Notepad", &Target::default()), Verdict::Go);
+    }
+
+    /// It asked "Drag on the window?" before the last shot of a game, and again each time it tried once more.
+    #[test]
+    fn claudes_mark_is_not_enough_to_ask_about_a_drag() {
+        for line in ["! drag 5,5 9,9", "! aim 0,300 holding leftbutton", "! hover 5,5", "! scroll down 3"] {
+            assert_eq!(judge_line(line, &Target::default()), Verdict::Go, "{line}");
+        }
+        assert!(asks(&judge_line("! drag 1 \"Notes\" to 9,9 \"Recycle Bin\"", &Target::default())), "that deletes it");
+        for line in ["! click 5,5", "! hold leftbutton 1", "! key f5"] {
+            assert!(asks(&judge_line(line, &Target::default())), "{line}");
+        }
     }
 
     #[test]
