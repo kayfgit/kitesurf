@@ -8,6 +8,7 @@
 - It can look at the whole screen, to compare windows. What's off limits is black, and `see_screen` turns this off
 - On that picture it can also use the desktop and the taskbar, and drag from one window into another
 - It can put real pictures on the screen: cut out of what it sees, from a file, or copied. You can drag, resize and delete them like drawings
+- Claude can run a command and read what it says, such as to find a file or rename many at once. You see the command and what it does first, and say yes or no each time, also without safe mode. `run_commands` turns this off, and `command_time` is how long one may take
 - For larger requests it looks things up, puts windows side by side and compares its work before it's done. `go_further` turns this off
 
 ### Faster
@@ -28,6 +29,7 @@
 - Clicks and keys now work in games. They were shorter than a game can notice, and some games only got a message they ignore
 - On a screen that always moves, one click held back for nothing is enough, and looking at a slow game takes a second less
 - Text typed right after clicking a field no longer gets lost in some apps
+- With its own cursor, a choice from a dropdown in a slow web page no longer gets lost
 - Claude can do many steps in one answer again when it picks things by name in between, such as a color for each shape
 - Kitesurf no longer freezes along with an app that stops responding, and tells Claude about it
 - A request can take up to 150 looks at the screen instead of 40. `most_looks` changes that

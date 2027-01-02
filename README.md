@@ -72,6 +72,7 @@ The last three are typed into the box. A `/` lists them, and the first letter is
 | **Draw** | "make a little house", "a blue door", "without the windows" |
 | **Drag** | "take a screenshot of the first comment", "move that card to Done" |
 | **Arrange your windows** | "put the browser next to my notes", "make this one smaller, top right" |
+| **Find out or change many things at once** | "how much space is left on my disk?", "rename these 200 photos by date". It runs a command for that, and always asks you first |
 | **Show a picture** | "put a photo of the Eiffel Tower on the right side of my screen". It stays over everything, and you can drag, resize or delete it |
 | **Make something like the real thing** | "draw a red panda in Paint". It looks one up, puts the photo next to its work and compares the two |
 | **Select and open like you do** | "select the invoice and the report", "open that link in a new tab", "what's in that menu? It opens when you point at it" |
@@ -139,6 +140,8 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `ask_before` | everything | What safe mode asks about: `sending`, `deleting`, `money`, `posting`, `account`, `commands`, and `unsure` for what Claude itself wants to check |
 | `off_limits` | | Programs Claude may never see or use |
 | `see_screen` | `on` | Claude can look at a whole monitor when it needs to, with what's off limits in black. `off` only shows it the window it works in |
+| `run_commands` | `on` | Claude can run a command and read what it says. It always asks you first, also without safe mode. `off` never runs one this way |
+| `command_time` | `120` | How many seconds a command may take before it's ended |
 | `mouse_trail` | `on` | On its way, the cursor turns into a small ball with a short tail |
 | `cursor_ball`, `cursor_tail` | `14`, `100` | How wide the ball is and how long its tail gets, in pixels |
 | `cursor_color` | `black` | The ball, its tail, and Kitesurf's own cursor |
@@ -185,9 +188,10 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 
 - **It can ask first** before it sends, deletes, posts, pays, changes an account or runs commands. That's safe mode, which is off at first: whatever it misunderstands is then sent or deleted right away. Turn it on on the Safety page of the settings, and choose what it asks about.
 - **You see what you're allowing.** With safe mode on, before a command runs, Claude says in plain words what it does, such as "This command moves the screenshot from Downloads to your Pictures folder." The command is below that, cut to one line; click it to see all of it. Before a message is sent, you see the message. The description is Claude's own, so check the command itself when it matters.
+- **Commands it runs out of sight always ask**, also with safe mode off. Nobody sees those happen, so Kitesurf asks each time, and refuses a command with hidden characters in it. Escape ends one that's running, but doesn't undo what it did. Without safe mode, commands typed into a console or the Run box don't ask.
 - **It steps aside** while you use the mouse or keyboard. You can turn that off too, but then your click or typing can get mixed up with its own. Escape always stops it.
 - **It can't lower its own guard.** Changing a setting so that it asks less, pauses less or sees more programs always needs your yes, even with safe mode off.
-- **Passwords are never read or typed.** Password managers, and the programs you put off limits, are never read or used, whatever the other settings say.
+- **Passwords are never read or typed.** Password managers, and the programs you put off limits, are never read or used, whatever the other settings say. A command you allow is the exception: it can open any file you can.
 
 > [!WARNING]
 > Safe mode is off at first, so nothing asks you before a risky action. With it on, the checks go by the names of buttons, in English and Portuguese, and by Claude itself pointing them out. A button with an unusual name, or one with only a picture on it, can slip through. Keep an eye on it for things that matter.
@@ -197,6 +201,8 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. If a lot has happened in that window since the last picture, a film of up to six small ones comes with it. A picture shows everything you can see in that window. Your drawings are left out of the pictures, and sent as a short list of what's in them.
 
 Claude can also ask for a picture of a whole monitor, for example to compare two windows or to use the taskbar. Everything on that monitor is in it then, except programs that are off limits: those are black. Turn off "See the whole screen" (`see_screen`), and Claude only ever gets pictures of the window it works in.
+
+When you allow a command, Claude gets what it says: up to about 8,000 characters, and the middle is left out if it's longer. Commands run as you, so one you allow can read and change whatever you can.
 
 Nothing is sent while no request is running.
 

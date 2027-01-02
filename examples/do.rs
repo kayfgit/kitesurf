@@ -30,8 +30,9 @@ fn main() {
             println!("{:6.2} s  {line}", self.0.elapsed().as_secs_f64());
         }
         fn confirm(&mut self, check: &Check) -> bool {
-            println!("{:6.2} s  would ask: {check:?}; answering no", self.0.elapsed().as_secs_f64());
-            false
+            println!("{:6.2} s  asks: {check:?} [y for yes]", self.0.elapsed().as_secs_f64());
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "y"
         }
         fn step_aside(&mut self, _: kitesurf::runner::Needs) -> bool {
             guard::step_aside(self.1, || println!("        paused: you're using the PC"))

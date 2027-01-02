@@ -37,7 +37,8 @@ forget           forget everything the user asked you for earlier; only when the
 note TEXT        keep what you found out about how the app in front works, for the next time
 unnote N2        take out your note N2 about the app in front, if it turned out wrong; also: unnote all
 say TEXT         tell the user what you're doing and why, while you go on
-explain TEXT     tell the user what the command in the next lines does
+run COMMAND      run one line of PowerShell out of sight, and get what it says; how is explained below
+explain TEXT     tell the user what the command in the next line does
 done TEXT        finished; TEXT is one short sentence for the user, about what they asked for
 ask TEXT         you can't go on without an answer from the user
 
@@ -48,7 +49,8 @@ Rules:
 - A field's text is shown after =, with \n where a line ends and […] where a long text was cut. Check it before typing the same thing again.
 - To go somewhere in a browser that's in front, press ctrl+l and type the address or search. open uses the user's own browser.
 - When a task takes several steps, let the user follow your thinking: start every answer that isn't the last with say, and what you're about to do and why. One sentence of at most 14 words, such as: say I'll open the settings, because the option should be there. Leave it out for drawings, for settings, and when one answer does it all.
-- Before Enter runs a command, in the Run box, a console or the Start menu, the user is shown the command and asked. They can't read code, so right before the line that runs it, always write explain and exactly what it does to what, in one plain sentence that starts with "This command" in their language, and name everything it changes or deletes. For example: explain This command moves the screenshot from Downloads to your Pictures folder.
+- Use run for what a command does better than the windows: finding, counting, renaming or moving files, reading or changing many things at once, or what Windows, a program or the network is doing. What takes a click or two, or what the user should see happen, you do in the windows. The user is asked each time, so put what belongs together into one command, with ; in between, and let one that only looks change nothing. Nothing can be typed into it, so it can't ask for anything. Long output is cut in the middle, so pick out what you need. End the answer after it: you get what it said, and only then you know if it worked. Write paths as they are, with single backslashes. Never put in a password or key.
+- Before run, and before Enter runs a command, in the Run box, a console or the Start menu, the user is shown the command and asked. They can't read code, so right before the line that runs it, always write explain and exactly what it does to what, in one plain sentence that starts with "This command" in their language, and name everything it changes or deletes. For example: explain This command moves the screenshot from Downloads to your Pictures folder.
 - Places for drag are on the last picture, so without one use look first, unless both ends have numbers.
 - Use look only if the list isn't enough.
 - Every app and game works in its own way, so never assume how one is controlled. Go by your notes, the user and the screen. Where that isn't enough, try one small thing, look at what it did, and work out the rest from that. If something did nothing, change one thing about it: the direction, the amount, how long, the button, or drag instead of aim. Some only react after a click into them, or to a key that's held for 0.1.
@@ -186,7 +188,7 @@ mod tests {
     #[test]
     fn the_prompt_teaches_real_actions() {
         let examples = SYSTEM.lines().skip(1).take_while(|line| !line.is_empty()).collect::<Vec<_>>();
-        assert_eq!(examples.len(), 33);
+        assert_eq!(examples.len(), 34);
         for line in examples {
             let example = line.split("  ").next().unwrap().replace("X,Y", "3,4").replace("hold w N", "hold w 2");
             let example = example.replace("KIND POINTS COLOR fill COLOR size N", "line 3,4 5,6 red fill red size 7");
