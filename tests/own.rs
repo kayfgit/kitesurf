@@ -710,7 +710,7 @@ fn works_in_a_browser_behind() {
     let address = page.display().to_string().replace('\\', "/");
     let mut edge = command.args(["--window-size=700,400".into(), format!("--app=file:///{address}")]).spawn().unwrap();
     let window = find("Page");
-    let reader = WinDesk::new(&Settings::default(), None);
+    let reader = WinDesk::new(&Settings { own_mouse: false, ..Settings::default() }, None);
     let loaded = |desk: &mut WinDesk| {
         let listed = desk.observe(false).is_ok_and(|seen| seen.controls.iter().any(|control| control.name == "Press me"));
         listed && windows_list::front() == Some(window)
@@ -763,7 +763,7 @@ fn works_in_a_browser_behind() {
     let by_hand = std::panic::catch_unwind(|| {
         assert!(windows_list::bring_to_front(window));
         sleep(Duration::from_millis(500));
-        let mut desk = WinDesk::new(&Settings::default(), None).unwrap();
+        let mut desk = WinDesk::new(&Settings { own_mouse: false, ..Settings::default() }, None).unwrap();
         let seen = desk.observe(false).unwrap();
         let day = seen.controls.iter().position(|control| control.name == "Day").unwrap() + 1;
         for action in [Action::Press(Press::Click, Spot::Control(day), Held::default()), Action::Type("Sunday\n".into())] {

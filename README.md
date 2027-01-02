@@ -146,7 +146,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `cursor_ball`, `cursor_tail` | `14`, `100` | How wide the ball is and how long its tail gets, in pixels |
 | `cursor_color` | `black` | The ball, its tail, and Kitesurf's own cursor |
 | `mouse_trail_recorded` | `off` | Whether screenshots and recordings show the ball and Kitesurf's own cursor |
-| `own_mouse` | `off` | Works with a cursor of its own where that's possible; see [Its own cursor](#its-own-cursor) |
+| `own_mouse` | `on` | Works with a cursor of its own where that's possible; see [Its own cursor](#its-own-cursor) |
 | `cursor_stays` | `on` | That cursor stays on the screen when Claude is done, until you close the box with your shortcut |
 | `other_monitor` | `off` | With more than one monitor, what Claude opens goes to one you're not using |
 | `mouse_glide` | `200` | How long the mouse takes to cross the screen, in thousandths of a second. `0` makes it jump |
@@ -229,7 +229,7 @@ The logs stay on your PC, but they hold whatever was on the screen and what you 
 
 ### Its own cursor
 
-This is an experiment, and off until you turn it on in the settings, on the Mouse page. Kitesurf then gets a black cursor of its own and stays in the window it started in, while you use another one with your mouse and keyboard.
+Kitesurf has a black cursor of its own and stays in the window it started in, while you use another one with your mouse and keyboard. You can turn it off on the Mouse page of the settings; then it uses yours.
 
 | | |
 | --- | --- |
@@ -240,7 +240,7 @@ When it's done, its cursor stays where it was, and goes on from there with your 
 
 Escape still stops Kitesurf, whichever window you're in. If you click or type in the window Kitesurf is working in, it waits for you.
 
-It's at its best with a second monitor, where nothing covers anything: ask for "open the calculator on the other monitor" or "move this to the other monitor", or let everything Claude opens go there with `other_monitor`. There's still only one keyboard, so opening an app takes it for a moment, once you pause. You get it back right after.
+It should be at its best with a second monitor, where nothing covers anything, but hasn't been tried on one yet: ask for "open the calculator on the other monitor" or "move this to the other monitor", or let everything Claude opens go there with `other_monitor`. There's still only one keyboard, so opening an app takes it for a moment, once you pause. You get it back right after.
 
 ## How it works
 

@@ -9,6 +9,7 @@
 - On that picture it can also use the desktop and the taskbar, and drag from one window into another
 - It can put real pictures on the screen: cut out of what it sees, from a file, or copied. You can drag, resize and delete them like drawings
 - Claude can run a command and read what it says, such as to find a file or rename many at once. You see the command and what it does first, and say yes or no each time, also without safe mode. `run_commands` turns this off, and `command_time` is how long one may take
+- Kitesurf's own cursor is on at first, so you can keep using your mouse and keyboard in another window while it works. Games, dragging and some apps still need yours for a moment. It hasn't been tried with a second monitor yet. `own_mouse` turns it off. If you already have a settings file, yours stays as it is
 - For larger requests it looks things up, puts windows side by side and compares its work before it's done. `go_further` turns this off
 
 ### Faster

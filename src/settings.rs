@@ -127,7 +127,7 @@ impl Default for Settings {
             safe_mode: true,
             ask_before: risk::USUAL.to_vec(),
             off_limits: Vec::new(),
-            own_mouse: false,
+            own_mouse: true,
             cursor_stays: true,
             other_monitor: false,
             mouse_trail: true,
@@ -447,7 +447,7 @@ pub const ALL: &[Setting] = &[
         Page::Mouse,
         "own_mouse",
         Kind::Switch,
-        "Its own cursor (experimental)",
+        "Its own cursor",
         "Claude clicks and types with a cursor of its own while you use yours. Games, drags and some apps still need your mouse.",
     ),
     setting(
