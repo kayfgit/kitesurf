@@ -1,6 +1,7 @@
 //! Runs one request from start to finish: show Claude the screen, do what it says, show it the result.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::action::{Action, ENTER, Lines, Press, Spot, Step, Stop, parse_line};
@@ -10,7 +11,7 @@ use crate::ink::{self, Change};
 use crate::note;
 use crate::prompt;
 use crate::risk::{RUNS, Risk, SENDS, Target, Verdict, judge};
-use crate::screen::{Control, Observation, Picture, Role};
+use crate::screen::{Control, Observation, Picture, Rect, Role};
 use crate::settings::{ALL, Settings, Steps};
 use crate::watch;
 
@@ -201,6 +202,8 @@ struct Turn {
     held_back: bool,
     /// Click even where the screen changed.
     trusting: bool,
+    /// Where it has just pointed, and how the screen looked right after. Games and buttons react to that.
+    pointed: Option<(Spot, Picture)>,
     /// No more actions from this answer: one failed, or the screen isn't what Claude thinks.
     broken: bool,
     outcome: Option<Outcome>,
@@ -292,6 +295,8 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
 
     /// Whether a click on the picture would land on something other than what Claude saw there.
     fn is_outdated(&mut self, step: &Step, seen: &Observation, turn: &Turn) -> bool {
+        const LOOKS: usize = 3;
+        const BETWEEN_LOOKS: Duration = Duration::from_millis(150);
         let spots = match &step.action {
             Action::Press(_, spot, _) | Action::Hover(spot) => vec![*spot],
             Action::Drag(stops, _) => [stops.first(), stops.last()].into_iter().flatten().map(|stop| stop.spot).collect(),
@@ -302,13 +307,25 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         if turn.trusting || points.is_empty() {
             return false;
         }
-        let Some(now) = self.desk.light(picture) else { return false };
-        points.into_iter().any(|(x, y)| {
-            let part = watch::around(picture, x, y, turn.did == 0);
-            // It was already moving when Claude chose it, so another change says nothing.
-            let always_moves = seen.earlier.as_ref().is_some_and(|earlier| watch::has_changed(earlier, part, &picture.light));
-            !always_moves && watch::has_changed(picture, part, &now)
-        })
+        // What pointing at a spot changed is no reason not to go on from that same spot.
+        let pointed = turn.pointed.as_ref().filter(|(spot, _)| spots.first() == Some(spot));
+        let then = pointed.map_or(picture, |(_, then)| then);
+        let parts = points.into_iter().map(|(x, y)| watch::around(picture, x, y, turn.did == 0));
+        // It was already moving when Claude chose it, so another change says nothing.
+        let always_moves =
+            |part: &Rect| seen.earlier.as_ref().is_some_and(|earlier| watch::has_changed(earlier, *part, &picture.light));
+        let parts = parts.filter(|part| !always_moves(part)).collect::<Vec<_>>();
+        // A flicker, or a picture that came out wrong, is gone at the next look.
+        for look in 0..LOOKS {
+            if look > 0 {
+                sleep(BETWEEN_LOOKS);
+            }
+            let Some(now) = self.desk.light(picture) else { return false };
+            if !parts.iter().any(|part| watch::has_changed(then, *part, &now)) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Reads one answer, doing each action as soon as its line is complete.
@@ -567,6 +584,15 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             Ok(()) => {
                 turn.did += 1;
                 turn.typing.did(&step.action);
+                match (&step.action, &seen.picture) {
+                    (Action::Wait(_), _) => {}
+                    (Action::Hover(spot @ Spot::Point(..)), Some(picture)) => {
+                        let (width, height) = (picture.width, picture.height);
+                        let light = self.desk.light(picture);
+                        turn.pointed = light.map(|light| (*spot, Picture { width, height, light, ..Picture::default() }));
+                    }
+                    _ => turn.pointed = None,
+                }
                 if let Some(what) = change(&step.action, seen, &target.focus, &before, matters.then_some(&summary)) {
                     self.person.changed(what);
                 }
@@ -1299,9 +1325,35 @@ mod tests {
         assert_eq!(person.shown, ["Click OK"]);
     }
 
+    /// A game draws a line to where the mouse points, and that's no reason not to shoot.
+    #[test]
+    fn what_pointing_somewhere_changed_there_holds_nothing_back() {
+        for (shades, answer, done, why) in [
+            (vec![10, 10, 200], "hover 20,20\nwait 1\ndrag 20,20 30,30", 3, "only pointing at it changed it"),
+            (vec![10, 10, 200], "hover 20,20\nclick 20,20", 2, "a click there is fine too"),
+            (vec![10, 10, 10, 200], "hover 20,20\ndrag 20,20 30,30", 1, "it changed by itself later on"),
+            (vec![10, 10, 200], "hover 5,5\nclick 30,30", 1, "a menu may have opened over another place"),
+            (vec![10, 10, 200], "hover 20,20\nkey tab\nclick 20,20", 2, "the key may have changed it"),
+        ] {
+            let mut desk = FakeDesk { bare: true, shades: shades.into(), ..FakeDesk::default() };
+            run(&mut Script::new(&[answer, "done"]), &mut desk, &mut FakePerson::default());
+            assert_eq!(desk.done.len(), done, "{why}: {:?}", desk.done);
+        }
+    }
+
+    /// After a yes, a part of the game was missing in the picture for less than a second, so the drag was held back.
+    #[test]
+    fn a_change_that_is_gone_at_the_second_look_holds_nothing_back() {
+        for (shades, done) in [(vec![10, 200, 10], 1), (vec![10, 200, 200, 10], 1), (vec![10, 200, 200, 200], 0)] {
+            let mut desk = FakeDesk { bare: true, shades: shades.clone().into(), ..FakeDesk::default() };
+            run(&mut Script::new(&["drag 20,20 30,30", "done"]), &mut desk, &mut FakePerson::default());
+            assert_eq!(desk.done.len(), done, "{shades:?}");
+        }
+    }
+
     #[test]
     fn a_place_that_never_stops_changing_is_clicked_in_the_end() {
-        let shades = (0..20).map(|i| if i % 2 == 0 { 0 } else { 200 }).collect();
+        let shades = (0..40).map(|i| (i % 4) * 85).collect();
         let mut desk = FakeDesk { bare: true, shades, ..FakeDesk::default() };
         let mut brain = Script::new(&["click 20,20", "click 20,20", "click 20,20", "done"]);
         assert_eq!(run(&mut brain, &mut desk, &mut FakePerson::default()), Outcome::Done(String::new()));

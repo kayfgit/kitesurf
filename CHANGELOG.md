@@ -7,6 +7,17 @@
 - Safe mode is off at first while Kitesurf is being developed, so it no longer asks before it sends, deletes, posts, pays or runs a command. You can turn it on on the Safety page of the settings. If you already have a settings file, yours stays as it is
 - With safe mode on, it no longer asks about a drag only because Claude wasn't sure, such as for a shot in a game. Dropping something in the recycle bin or on a button such as Send still asks
 
+### Fixed
+
+- Clicks and drags were sometimes held back although nothing had changed: a picture of the screen can come out with black rows across it. Kitesurf notices that now and takes it again, so Claude doesn't get such pictures either
+- After pointing at a place, Kitesurf goes on from there even if that changed how it looks, such as a game that draws a line to the mouse
+- It looks again before it holds a click or drag back, so a flicker on the screen no longer gets in the way
+
+### Games and apps
+
+- Claude works out for itself how a game or an app is controlled, instead of being told how some of them work. It was told to always pull a cue straight down, which is right in one game and did nothing in another
+- What Claude is told about drawing is shorter too: no more rules about houses, doors and animals
+
 ## 0.2.0 (2026-12-31)
 
 **TL;DR**
