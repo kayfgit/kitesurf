@@ -8,6 +8,11 @@
 - After pointing at a place, Kitesurf goes on from there even if that changed how it looks, such as a game that draws a line to the mouse
 - It looks again before it holds a click or drag back, so a flicker on the screen no longer gets in the way
 
+### Games and apps
+
+- Claude works out for itself how a game or an app is controlled, instead of being told how some of them work. It was told to always pull a cue straight down, which is right in one game and did nothing in another
+- What Claude is told about drawing is shorter too: no more rules about houses, doors and animals
+
 ## 0.2.0 (2026-12-31)
 
 **TL;DR**

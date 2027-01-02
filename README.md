@@ -276,7 +276,7 @@ The last command uses the screen, mouse and keyboard for a few seconds. `cargo r
 
 <br>
 
-`cargo run --release --example bench` tries eleven made-up apps that exist only in memory and say nothing about their buttons, so everything depends on pictures. It uses your Claude plan, but not your screen. The first nine of them, three tries each with Haiku 5.5, on a PC with a Core i5-9400F:
+`cargo run --release --example bench` tries thirteen made-up apps and games that exist only in memory and say nothing about their buttons, so everything depends on pictures. It uses your Claude plan, but not your screen. The first nine of them, three tries each with Haiku 5.5, on a PC with a Core i5-9400F:
 
 | | Before watching | With watching |
 | --- | --- | --- |
