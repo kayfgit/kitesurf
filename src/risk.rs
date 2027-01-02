@@ -244,6 +244,11 @@ fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
         return confirm(Risk::Commands, "may paste and run a command");
     }
     match action {
+        // Whatever the user wants to be asked about: nobody sees it happen.
+        Action::Run(command) if has_hidden(command) => {
+            Verdict::Refuse("it has characters the user couldn't see, or it's longer than they'd read".into())
+        }
+        Action::Run(_) => Verdict::Confirm(RUNS.into()),
         Action::Type(_) if target.password => Verdict::Refuse("that's a password box, so only you type there".into()),
         Action::Type(text) if text.contains('\n') => enter(target, console, asked),
         // In a chat, Shift+Enter is only a new line.
@@ -286,6 +291,18 @@ fn judge_action(action: &Action, target: &Target, asked: &[Risk]) -> Verdict {
         }
         _ => Verdict::Go,
     }
+}
+
+/// Whether a command isn't what it looks like: too long to read, or with characters that are invisible or turn the
+/// text around.
+fn has_hidden(command: &str) -> bool {
+    const MOST: usize = 1500;
+    let is_hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}')
+            || matches!(c, '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{E0000}'..='\u{E0FFF}')
+    };
+    command.chars().count() > MOST || command.chars().any(is_hidden)
 }
 
 fn is_console(target: &Target) -> bool {
@@ -378,6 +395,20 @@ mod tests {
 
     fn asks(verdict: &Verdict) -> bool {
         matches!(verdict, Verdict::Confirm(_))
+    }
+
+    /// Nobody sees one happen, so it asks whatever the settings say.
+    #[test]
+    fn a_hidden_command_always_asks() {
+        for asked in [&ALL[..], &[]] {
+            let judged = |line: &str| judge(&parse_line(line).unwrap().unwrap(), &Target::default(), asked);
+            for line in ["run Get-Date", "!run Get-Date", "RUN del x"] {
+                assert_eq!(judged(line), Verdict::Confirm(RUNS.into()), "{line}");
+            }
+            for command in ["dir \u{202E}x", "dir\u{200B}", "dir \u{7}", "a\tb", &"x".repeat(1501)] {
+                assert!(matches!(judged(&format!("run {command}")), Verdict::Refuse(_)), "{command:?}");
+            }
+        }
     }
 
     /// Win+Shift+R and Win+Alt+R record the screen, and are nothing like Win+R.

@@ -88,6 +88,8 @@ pub enum Action {
     Note(String),
     /// Take out the note with this number, or all about the app in front.
     Unnote(Option<usize>),
+    /// Run a line of PowerShell out of sight, and read what it says. Always with the user's OK.
+    Run(String),
     /// Ask for a picture, when the list of controls isn't enough.
     Look,
     /// Ask for a picture of a whole monitor: this one, or the one with this number.
@@ -291,6 +293,8 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
             (!value.is_empty()).then(|| Action::Set(name.to_lowercase().replace('-', "_"), value.into()))
         }),
         "settings" => Some(Action::Settings),
+        // As it is: a backslash or a quote means something else in a command.
+        "run" => (!argument.is_empty()).then(|| Action::Run(argument.into())),
         "forget" => Some(Action::Forget),
         "note" => text(argument).map(Action::Note),
         "unnote" if argument.trim().eq_ignore_ascii_case("all") => Some(Action::Unnote(None)),

@@ -3,6 +3,7 @@
 pub mod apps;
 mod art;
 pub mod clock;
+pub mod command;
 pub mod desk;
 pub mod eyes;
 pub mod guard;

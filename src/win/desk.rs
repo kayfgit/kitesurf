@@ -11,6 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::apps::{Installed, owner, run};
+use super::command;
 use super::eyes::Eyes;
 use super::guard::{self, STOP};
 use super::own::{self, Offer};
@@ -25,7 +26,7 @@ use crate::held::Held;
 use crate::ink::{Art, Change, Draft, Image, Kind};
 use crate::note;
 use crate::risk::{Target, off_limits, pressed};
-use crate::runner::{Desk, Needs};
+use crate::runner::{Desk, Needs, Ran};
 use crate::screen::{Control, Monitors, Observation, Picture, Rect, Role, tidy};
 use crate::settings::Settings;
 use crate::trail::{Path, Style};
@@ -50,6 +51,9 @@ pub struct WinDesk {
     /// Something was done since then, and how long a wait may go on when nothing came of it.
     acted: bool,
     patience: Option<Duration>,
+    /// How long a command may take, and how the last one went.
+    command_time: Duration,
+    ran: Option<Ran>,
     /// The last wait ended because of that.
     frozen: bool,
     eyes: Eyes,
@@ -155,6 +159,8 @@ impl WinDesk {
             seen_around: None,
             known: Vec::new(),
             acted: false,
+            command_time: Duration::from_secs(settings.command_time.into()),
+            ran: None,
             patience: Some(Duration::from_secs(settings.wait_still.into())).filter(|patience| !patience.is_zero()),
             frozen: false,
             eyes: Eyes::new(settings.film_pictures, ours),
@@ -977,6 +983,9 @@ impl Drop for WinDesk {
 
 impl Desk for WinDesk {
     fn needs(&mut self, action: &Action, seen: &Observation) -> Needs {
+        if matches!(action, Action::Run(_)) {
+            return Needs::Nothing;
+        }
         let pointed_at = self.pointed_at(action, seen);
         if let (Some(own), Some(window)) = (&mut self.own, pointed_at) {
             (own.window, own.process, own.field) = (Some(window), open_windows::process(window), None);
@@ -1072,8 +1081,18 @@ impl Desk for WinDesk {
         }
     }
 
+    fn output(&mut self) -> Option<Ran> {
+        self.ran.take()
+    }
+
     fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String> {
         let way = self.own.as_mut().and_then(|own| own.way.take());
+        if let Action::Run(command) = action {
+            self.ran = Some(command::run(command, self.command_time, || !STOP.load(SeqCst))?);
+            // It may have opened or closed a window.
+            self.expected = None;
+            return Ok(());
+        }
         if let (Action::Type(_), Some(window)) = (action, self.window())
             && !open_windows::responds(window, PATIENCE)
         {
@@ -1162,6 +1181,7 @@ impl Desk for WinDesk {
             Action::Draw(change) => return overlay::change(change),
             Action::Set(..)
             | Action::Settings
+            | Action::Run(_)
             | Action::Forget
             | Action::Note(_)
             | Action::Unnote(_)

@@ -82,6 +82,10 @@ pub struct Settings {
     pub go_further: bool,
     /// Claude may look at a whole monitor, with everything on it.
     pub see_screen: bool,
+    /// Claude can run commands out of sight, each with the user's yes.
+    pub run_commands: bool,
+    /// How many seconds one may take.
+    pub command_time: u32,
     pub box_place: Place,
     pub box_drag: bool,
     pub box_width: u32,
@@ -145,6 +149,8 @@ impl Default for Settings {
             drawing_touch: true,
             go_further: true,
             see_screen: true,
+            run_commands: true,
+            command_time: 120,
             box_place: Place::Bottom,
             box_drag: true,
             box_width: 560,
@@ -422,6 +428,21 @@ pub const ALL: &[Setting] = &[
         "See the whole screen",
         "Claude can look at everything on a monitor when it needs to, such as to compare two windows. What's off limits is black. When it's off, it only sees the window it works in.",
     ),
+    setting(
+        Page::Safety,
+        "run_commands",
+        Kind::Switch,
+        "Run commands",
+        "Claude can run a command and read what it says, such as to find a file or rename many at once. You always see the command first and say yes or no, also without safe mode.",
+    ),
+    setting(
+        Page::Safety,
+        "command_time",
+        number(10, 1800, (120, 10), "s", ""),
+        "Longest command",
+        "A command that takes longer than this is ended.",
+    )
+    .needs("run_commands"),
     setting(
         Page::Mouse,
         "own_mouse",
@@ -743,6 +764,8 @@ impl Settings {
             "drawing_touch" => self.drawing_touch = is_on(value)?,
             "go_further" => self.go_further = is_on(value)?,
             "see_screen" => self.see_screen = is_on(value)?,
+            "run_commands" => self.run_commands = is_on(value)?,
+            "command_time" => self.command_time = number()?,
             "box_width" => self.box_width = number()?,
             "box_height" => self.box_height = number()?,
             "box_size" => self.box_size = number()?,
@@ -811,6 +834,8 @@ impl Settings {
             "drawing_touch" => on_off(self.drawing_touch),
             "go_further" => on_off(self.go_further),
             "see_screen" => on_off(self.see_screen),
+            "run_commands" => on_off(self.run_commands),
+            "command_time" => self.command_time.to_string(),
             "box_width" => self.box_width.to_string(),
             "box_height" => self.box_height.to_string(),
             "box_size" => self.box_size.to_string(),
@@ -883,7 +908,8 @@ impl Settings {
         let waits_less = (before.pause_mouse && !self.pause_mouse)
             || (before.pause_keyboard && !self.pause_keyboard)
             || self.pause_time < before.pause_time;
-        asks_less || forgets || waits_less || (self.see_screen && !before.see_screen)
+        let sees_more = self.see_screen && !before.see_screen;
+        asks_less || forgets || waits_less || sees_more || (self.run_commands && !before.run_commands)
     }
 
     /// What a setting would be after `set NAME VALUE` from Claude, as it's written in the file. Besides what the
@@ -1099,6 +1125,8 @@ mod tests {
             drawing_touch: false,
             go_further: false,
             see_screen: false,
+            run_commands: false,
+            command_time: 30,
             box_place: Place::At(-400, 1010),
             box_drag: false,
             box_width: 800,
@@ -1285,8 +1313,10 @@ mod tests {
         for (name, value) in [("off_limits", "Bank.exe, other.exe"), ("model", "claude-opus-5-6"), ("box_color", "white")] {
             assert!(!with(name, value).protects_less_than(&now), "{name} {value}");
         }
-        let hidden = with("see_screen", "off");
-        assert!(now.protects_less_than(&hidden) && !hidden.protects_less_than(&now));
+        for name in ["see_screen", "run_commands"] {
+            let off = with(name, "off");
+            assert!(now.protects_less_than(&off) && !off.protects_less_than(&now), "{name}");
+        }
         let off = with("safe_mode", "off");
         assert!(!Settings { ask_before: vec![Risk::Money], ..off.clone() }.protects_less_than(&off), "nothing asks already");
     }
