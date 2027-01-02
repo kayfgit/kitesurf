@@ -7,7 +7,7 @@ use kitesurf::action::{Action, Spot};
 use kitesurf::film::Shot;
 use kitesurf::risk::Target;
 use kitesurf::runner::{Check, Desk, Person};
-use kitesurf::screen::{Observation, Picture, Rect};
+use kitesurf::screen::{Observation, Picture, Rect, tidy};
 use kitesurf::watch::{self, Look};
 
 use crate::apps::{App, background};
@@ -38,14 +38,7 @@ impl FakeDesk {
         self.canvas.pixels()
     }
 
-    fn look(&self) -> Look {
-        Shot { width: WIDTH, height: HEIGHT, pixels: self.draw().to_vec() }.look()
-    }
-}
-
-impl Desk for FakeDesk {
-    /// Nothing is ever listed here, so there's always a picture.
-    fn observe(&mut self, _: bool) -> Result<Observation, String> {
+    fn picture(&mut self) -> Picture {
         let mut jpeg = Vec::new();
         let encoder = jpeg_encoder::Encoder::new(&mut jpeg, 75);
         let pixels = self.draw();
@@ -53,7 +46,25 @@ impl Desk for FakeDesk {
         let picture = Picture { jpeg, light: watch::light(pixels), width: WIDTH, height: HEIGHT, area: SCREEN };
         self.pictures += 1;
         self.app.seen(self.now());
-        Ok(Observation { app: "app.exe".into(), title: "App".into(), picture: Some(picture), ..Observation::default() })
+        picture
+    }
+
+    fn look(&self) -> Look {
+        Shot { width: WIDTH, height: HEIGHT, pixels: self.draw().to_vec() }.look()
+    }
+}
+
+impl Desk for FakeDesk {
+    fn observe(&mut self, picture: bool) -> Result<Observation, String> {
+        if let Some(controls) = self.app.controls(self.now()) {
+            let controls = tidy(controls, SCREEN);
+            let seen = Observation { app: "app.exe".into(), title: "App".into(), controls, ..Observation::default() };
+            if !picture && !seen.is_bare() {
+                return Ok(seen);
+            }
+            return Ok(Observation { picture: Some(self.picture()), ..seen });
+        }
+        Ok(Observation { app: "app.exe".into(), title: "App".into(), picture: Some(self.picture()), ..Observation::default() })
     }
 
     fn target(&mut self, _: &Action, _: &Observation) -> Target {
@@ -68,7 +79,14 @@ impl Desk for FakeDesk {
                 let (x, y) = picture.to_screen(*x, *y).ok_or("that's outside the picture")?;
                 self.app.click(x, y, now);
             }
-            Action::Press(..) => return Err("there's no control with that number".into()),
+            Action::Press(_, Spot::Control(number), _) => {
+                let control = seen.control(*number).ok_or("there's no control with that number")?;
+                // As on the real desk, it's pressed where it is now, if it's still there.
+                let controls = self.app.controls(now).unwrap_or_default();
+                let there = controls.iter().find(|other| other.name == control.name && other.source == control.source);
+                let (x, y) = there.ok_or("it's not there anymore")?.rect.center();
+                self.app.click(x, y, now);
+            }
             Action::Drag(stops, _) => {
                 let picture = seen.picture.as_ref().ok_or("points only work right after a look")?;
                 let place = |stop: &kitesurf::action::Stop| match stop.spot {
@@ -89,7 +107,16 @@ impl Desk for FakeDesk {
             Action::Wait(seconds) => {
                 watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), || self.look(), || false);
             }
-            Action::Open(..) => return Err("no installed app has that name".into()),
+            Action::Open(name, _) => {
+                if !self.app.open(name, now) {
+                    return Err("no installed app has that name".into());
+                }
+                // As on the real desk, it goes on once the window is there.
+                let (began, before) = (Instant::now(), self.app.controls(now));
+                while self.app.controls(self.now()) == before && began.elapsed() < Duration::from_secs(6) {
+                    sleep(Duration::from_millis(30));
+                }
+            }
             Action::Switch(_) | Action::Place(..) => return Err("there's no window with that number".into()),
             _ => {}
         }
