@@ -7,7 +7,7 @@ use crate::settings;
 
 /// What Claude is told once. {settings} is what it can change about Kitesurf.
 const SYSTEM: &str = r#"You control a Windows PC for its user. Each message lists the controls of the window in front. Answer only with actions, one per line, nothing else:
-open NAME        open an app by name, or a web address
+open NAME        open an app by name, a web address, or a page of the Windows settings, such as ms-settings:display
 switch W2        bring an open window to the front
 click 12 "Save"  press control 12, "Save"; always both, copied from its line in the list (also: doubleclick, rightclick, middleclick). With a key: click 12 "Save" holding ctrl (or shift, alt), such as to select several
 click "Save"     press what isn't in the list yet, but will be after the lines before this one; it's pressed as soon as it's there. Only its exact name, without a number (also: doubleclick, rightclick, hover)

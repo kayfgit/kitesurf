@@ -7,6 +7,8 @@
 - Claude can plan past a new window. It names a button that isn't there yet, and Kitesurf presses it as soon as it comes up, instead of asking Claude again after each window. If there's no such button, or more than one, nothing is pressed and Claude looks again. "Plan ahead" on the General page sets how long Kitesurf waits for it, or turns this off
 - Claude can wait for a text, such as "Results", and goes on as soon as the window says it
 - When Claude's last action changed nothing on the screen, waiting for more ends after 3 seconds instead of up to 60, and Claude is told why. "Cut waits short" on the General page changes that or turns it off
+- Claude can open a page of the Windows settings directly, such as the one for the display, instead of going there page by page
+- Opening an app that's already open no longer takes up to 6 seconds, and Kitesurf goes on in its window. Before, it could go on looking at another one
 
 ### Safety
 
