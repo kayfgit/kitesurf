@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -14,13 +14,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use kitesurf::action::{Action, Chord, Press, Spot};
+use kitesurf::apps::SETTINGS;
 use kitesurf::brain::{ClaudeCode, Launch};
 use kitesurf::held::Held;
 use kitesurf::runner::{Check, Desk, Needs, Outcome, Person, Runner};
 use kitesurf::screen::Rect;
 use kitesurf::settings::Settings;
 use kitesurf::win::picture::pixels;
-use kitesurf::win::{Com, desk::WinDesk, guard, hands, monitors, overlay, windows_list};
+use kitesurf::win::{Com, apps, desk::WinDesk, guard, hands, monitors, overlay, windows_list};
 
 /// Set as an argument, this test's own exe shows this window, because Kitesurf never touches its own.
 const SHOW: &str = "KITESURF_TEST_WINDOW";
@@ -81,6 +82,15 @@ impl Drop for Window {
     fn drop(&mut self) {
         _ = self.0.kill();
         _ = self.0.wait();
+    }
+}
+
+/// Closes a window of an app that isn't ours to stop.
+struct Closes(HWND);
+
+impl Drop for Closes {
+    fn drop(&mut self) {
+        unsafe { _ = PostMessageW(Some(self.0), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
 }
 
@@ -332,6 +342,69 @@ fn works_on_another_monitor() {
     monitors::put(window, main).unwrap();
     sleep(Duration::from_millis(400));
     assert_eq!((windows_list::bounds(window).width(), monitors::of(window)), (main.room.width(), main.clone()));
+}
+
+/// It may be in front already, or Windows doesn't let it come there, so there's nothing new to wait for.
+#[test]
+#[ignore = "uses the screen"]
+fn goes_on_in_an_app_that_is_open_already() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return show_window(&title);
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let settings = || windows_list::every().into_iter().find(|window| apps::owner(*window).eq_ignore_ascii_case(SETTINGS));
+    if settings().is_some() {
+        return eprintln!("the user has the settings open, and may be using them");
+    }
+    let (_theirs, theirs) = Window::open("Theirs", "goes_on_in_an_app_that_is_open_already");
+    // Windows lets a click bring a window to the front, whatever is there.
+    let go_back = || {
+        let (x, y) = windows_list::bounds(theirs).center();
+        hands::press(Press::Click, x, y).unwrap();
+        sleep(Duration::from_millis(300));
+        assert_eq!(windows_list::front(), Some(theirs), "the user is in their own window first");
+    };
+    // It comes up only after Claude has looked, so Claude still works in the other window and opens it once more.
+    go_back();
+    let mut desk = WinDesk::new(&Settings { own_mouse: true, ..Settings::default() }, None).unwrap();
+    let seen = desk.observe(false).unwrap();
+    let shortcut = Action::Key(Chord::parse("win+i").unwrap());
+    desk.needs(&shortcut, &seen);
+    desk.perform(&shortcut, &seen).unwrap();
+    desk.settle();
+    let seen = desk.observe(false).unwrap();
+    let was_open = settings().is_some();
+    sleep(Duration::from_millis(1500));
+    println!("open: {was_open}, then {}, in front: {:?}", settings().is_some(), windows_list::front().map(windows_list::title));
+    let began = Instant::now();
+    let opened = desk.perform(&Action::Open("settings".into(), None), &seen);
+    let opening = began.elapsed();
+    let now_in = desk.observe(false).unwrap().title;
+    drop(desk);
+    let Some(window) = settings() else { return eprintln!("there are no settings here") };
+    let _closes = Closes(window);
+    println!("{opened:?} after {opening:?}, now in {now_in}");
+
+    let tries = [true, false].map(|own_mouse| {
+        ["settings", "ms-settings:about"].map(|name| {
+            go_back();
+            let mut desk = WinDesk::new(&Settings { own_mouse, ..Settings::default() }, None).unwrap();
+            let seen = desk.observe(false).unwrap();
+            let began = Instant::now();
+            let done = desk.perform(&Action::Open(name.into(), None), &seen);
+            let took = began.elapsed();
+            (name, own_mouse, done, took, desk.observe(false).unwrap().title)
+        })
+    });
+    let title = windows_list::title(window);
+    println!("{tries:?}");
+    assert_eq!((opened, now_in.as_str()), (Ok(()), title.as_str()), "after the shortcut");
+    assert!(opening < Duration::from_secs(3), "after the shortcut, took {opening:?}");
+    for (name, own_mouse, done, took, now_in) in tries.into_iter().flatten() {
+        assert_eq!((done, now_in.as_str()), (Ok(()), title.as_str()), "{name}, own_mouse: {own_mouse}");
+        assert!(took < Duration::from_secs(3), "{name}, own_mouse: {own_mouse}, took {took:?}");
+    }
 }
 
 /// Most apps are one of these inside. They stop updating once nothing of them can be seen.

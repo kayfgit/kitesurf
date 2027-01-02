@@ -85,6 +85,26 @@ pub fn web_address(text: &str) -> Option<String> {
     looks_right.then(|| format!("https://{text}"))
 }
 
+/// The app of the Windows settings, as Windows calls it. It never has a second window.
+pub const SETTINGS: &str = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
+/// A page of the Windows settings, such as ms-settings:display. Opening one changes nothing. No other kind of link
+/// counts, because those can do a lot more.
+pub fn settings_page(text: &str) -> Option<String> {
+    let text = text.trim().to_ascii_lowercase();
+    let page = text.strip_prefix("ms-settings:")?;
+    page.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-').then_some(text)
+}
+
+/// Whether a window is one of the app with this `id` in the Start menu. `said` is the app the window says it belongs
+/// to, if it says so, and `program` is what it runs in.
+pub fn is_of(id: &str, said: &str, program: &str) -> bool {
+    if !said.is_empty() {
+        return id.eq_ignore_ascii_case(said);
+    }
+    id.rsplit_once('\\').is_some_and(|(_, file)| !file.is_empty() && file.eq_ignore_ascii_case(program))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +137,40 @@ mod tests {
     #[test]
     fn never_finds_an_uninstaller() {
         assert_eq!(found("steam", &["Uninstall Steam", "Desinstalar Steam"]), None);
+    }
+
+    #[test]
+    fn only_plain_pages_of_the_settings_count() {
+        assert_eq!(settings_page("ms-settings:display").as_deref(), Some("ms-settings:display"));
+        assert_eq!(settings_page(" MS-Settings:Display-Advanced ").as_deref(), Some("ms-settings:display-advanced"));
+        assert_eq!(settings_page("ms-settings:").as_deref(), Some("ms-settings:"));
+        for no in [
+            "settings",
+            "ms-settings",
+            "ms-settings:a b",
+            "ms-settings:a?b=c",
+            "ms-settings:..\\x",
+            "ms-settings:\"x",
+            "ms-settings-connectabledevices:x",
+            "ms-msdt:x",
+            "search-ms:x",
+            "file:ms-settings:x",
+            "",
+        ] {
+            assert_eq!(settings_page(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn knows_whose_window_it_is() {
+        let notepad = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\notepad.exe";
+        assert!(is_of(SETTINGS, SETTINGS, "ApplicationFrameHost.exe"));
+        assert!(is_of(&SETTINGS.to_uppercase(), SETTINGS, "ApplicationFrameHost.exe"));
+        assert!(is_of(notepad, "", "Notepad.exe"));
+        assert!(!is_of(SETTINGS, "", "ApplicationFrameHost.exe"), "many apps share that program");
+        assert!(!is_of(notepad, "", "pad.exe"));
+        assert!(!is_of(notepad, "Another.App", "notepad.exe"), "the window says it's another app's");
+        assert!(!is_of("", "", ""));
     }
 
     #[test]

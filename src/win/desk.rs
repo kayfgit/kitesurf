@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, GetForegroundWindow, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WindowFromPoint,
 };
 
-use super::apps::{Installed, run};
+use super::apps::{Installed, owner, run};
 use super::eyes::Eyes;
 use super::guard::{self, STOP};
 use super::own::{self, Offer};
@@ -19,7 +19,7 @@ use super::reader::{Reader, place};
 use super::windows_list as open_windows;
 use super::{hands, monitors, overlay, picture};
 use crate::action::{Action, Chord, Direction, Press, Spot, Stop};
-use crate::apps::{find, web_address};
+use crate::apps::{SETTINGS, find, is_of, settings_page, web_address};
 use crate::film::Missed;
 use crate::held::Held;
 use crate::ink::Change;
@@ -404,35 +404,59 @@ impl WinDesk {
     fn open(&mut self, name: &str, monitor: Option<usize>) -> Result<(), String> {
         let chosen = monitor.map(|number| self.monitors.get(number)).transpose()?.cloned();
         let (before, theirs, known) = (in_front(), open_windows::front(), open_windows::every());
-        let address = web_address(name);
+        let (address, settings) = (web_address(name), settings_page(name));
+        // Which app it is, if that's known.
+        let mut id = if settings.is_some() { SETTINGS.to_owned() } else { String::new() };
         // A page may open in a window that's there already, which then has another title.
         let is_page = address.is_some();
         if let Some(address) = address {
             note!("open", "the web address {address}");
             run(&address)?;
+        } else if let Some(page) = &settings {
+            note!("open", "the settings, {page}");
+            run(page)?;
         } else {
             let installed = self.installed.get_or_insert_with(Installed::list);
             let index = find(name, &installed.names).ok_or("no installed app has that name")?;
             note!("open", "the app {}", installed.names[index]);
             installed.open(index)?;
+            id = installed.id(index).to_owned();
         }
+        // One that's open already may be in front too, or not be let there, and then nothing new comes up.
+        let open = known.iter().copied().find(|window| is_of(&id, &owner(*window), &open_windows::program(*window)));
+        let longest = match open {
+            Some(_) if id.eq_ignore_ascii_case(SETTINGS) => Duration::from_millis(300),
+            // It may still open another window, and then that's the one to work in.
+            Some(_) => Duration::from_secs(3),
+            None => Duration::from_secs(6),
+        };
         // It may already be in front with the same title, so not finding a change isn't a failure.
         // While the user types, Windows may leave their window in front of the new one.
         let new = || open_windows::every().into_iter().find(|window| !known.contains(window));
         let has_come = || open_windows::front() != theirs || is_page && in_front() != before;
-        let changed = wait_for(Duration::from_secs(6), || new().is_some() || has_come());
+        let changed = wait_for(longest, || new().is_some() || has_come());
         let (new, front) = (new(), open_windows::front());
-        let Some(window) = new.or(front) else { return Ok(()) };
+        let open = open.filter(|_| !changed);
+        let Some(window) = new.or(open).or(front) else { return Ok(()) };
         let is_new = new.is_some();
+        if open.is_some() {
+            note!("open", "it was open already, {}", about(window));
+            if open_windows::is_minimized(window) {
+                unsafe { _ = ShowWindow(window, SW_SHOWNOACTIVATE) };
+            }
+        }
         let goal = chosen.clone().or_else(|| self.monitors.other().filter(|_| self.elsewhere && is_new).cloned());
         let Some(goal) = goal else {
+            if open.is_some() {
+                return self.go_on_in(window, theirs);
+            }
             if is_new {
                 // It opened, whatever Windows leaves in front. It could also be a picture that's shown until the app is ready.
                 _ = self.go_on_in(window, theirs);
             }
             return Ok(());
         };
-        if !changed {
+        if !changed && open.is_none() {
             return Err("no new window came up, so nothing was moved to that monitor".into());
         }
         sleep(Duration::from_millis(150)); // Many go back to where they were last, right after they open.
