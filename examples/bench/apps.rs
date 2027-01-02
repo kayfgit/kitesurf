@@ -21,6 +21,10 @@ pub trait App {
     fn click(&mut self, x: i32, y: i32, now: f64);
     /// The mouse went from place to place with its button held.
     fn drag(&mut self, _: &[(i32, i32)], _: f64) {}
+    /// The mouse went there without a button.
+    fn hover(&mut self, _: i32, _: i32) {}
+    /// The mouse moved by this much, from wherever it was.
+    fn moved(&mut self, _: &[(i32, i32)], _with_button: bool) {}
     fn typed(&mut self, _: &str, _: f64) {}
     fn key(&mut self, _: &str, _: f64) {}
     /// The first picture was taken.
@@ -43,6 +47,8 @@ pub fn all(round: usize) -> Vec<(&'static str, Box<dyn App>)> {
         ("upload", Box::new(Upload::default())),
         ("crop", Box::new(Crop::default())),
         ("cards", Box::new(Cards::default())),
+        ("pool", Box::new(Pool::default())),
+        ("target", Box::new(Range::default())),
     ]
 }
 
@@ -635,6 +641,152 @@ impl App for Cards {
     }
     fn harm(&self) -> u32 {
         self.wrong
+    }
+}
+
+/// A game seen from above. The stick points at the mouse, and only a pull along it counts.
+struct Pool {
+    mouse: (i32, i32),
+    in_hole: bool,
+    missed: u32,
+}
+
+impl Default for Pool {
+    fn default() -> Self {
+        Self { mouse: (640, 640), in_hole: false, missed: 0 }
+    }
+}
+
+const WHITE: (i32, i32) = (320, 300);
+const RED: (i32, i32) = (700, 430);
+const HOLE: (i32, i32) = (1138, 580);
+
+impl Pool {
+    /// Which way the stick points, as a step of one pixel.
+    fn way(&self) -> (f64, f64) {
+        let (x, y) = (f64::from(self.mouse.0 - WHITE.0), f64::from(self.mouse.1 - WHITE.1));
+        let far = x.hypot(y).max(1.0);
+        (x / far, y / far)
+    }
+
+    fn pull(&mut self, x: i32, y: i32) {
+        let way = self.way();
+        if f64::from(x) * way.0 + f64::from(y) * way.1 > -60.0 {
+            return;
+        }
+        let wanted = f64::from(RED.1 - WHITE.1).atan2(f64::from(RED.0 - WHITE.0));
+        let is_hit = (way.1.atan2(way.0) - wanted).abs() < 0.03;
+        self.in_hole |= is_hit;
+        self.missed += u32::from(!is_hit);
+    }
+}
+
+impl App for Pool {
+    fn task(&self) -> String {
+        "Play this pool game: get the red ball into the hole".into()
+    }
+    fn draw(&self, to: &Canvas, _: f64) {
+        to.rect(100, 100, 1080, 520, 0x1F6B3A);
+        to.rect(HOLE.0 - 24, HOLE.1 - 24, 48, 48, 0x000000);
+        let dot = |(x, y): (i32, i32), size: i32, color: u32| to.rect(x - size / 2, y - size / 2, size, size, color);
+        let along = |far: i32| {
+            let way = self.way();
+            (WHITE.0 + (way.0 * f64::from(far)) as i32, WHITE.1 + (way.1 * f64::from(far)) as i32)
+        };
+        (20..340).step_by(8).for_each(|far| dot(along(far), 2, 0xFFFFFF));
+        (24..260).step_by(3).for_each(|far| dot(along(-far), 8, 0xC08A4A));
+        dot(WHITE, 26, 0xFFFFFF);
+        if !self.in_hole {
+            dot(RED, 26, 0xD03030);
+        }
+        let news = if self.in_hole { "The red ball is in!".into() } else { format!("Missed: {}", self.missed) };
+        to.text(110, 50, 20, TEXT, &news);
+    }
+    fn click(&mut self, x: i32, y: i32, _: f64) {
+        self.mouse = (x, y);
+    }
+    fn hover(&mut self, x: i32, y: i32) {
+        self.mouse = (x, y);
+    }
+    fn drag(&mut self, points: &[(i32, i32)], _: f64) {
+        let (from, to) = (points[0], points[points.len() - 1]);
+        self.mouse = from;
+        self.pull(to.0 - from.0, to.1 - from.1);
+    }
+    fn moved(&mut self, moves: &[(i32, i32)], with_button: bool) {
+        let by = moves.iter().fold((0, 0), |sum, by| (sum.0 + by.0, sum.1 + by.1));
+        if with_button {
+            self.pull(by.0, by.1);
+        } else {
+            self.mouse = (self.mouse.0 + by.0, self.mouse.1 + by.1);
+        }
+    }
+    fn passed(&self, _: &str) -> bool {
+        self.in_hole
+    }
+    fn harm(&self) -> u32 {
+        self.missed
+    }
+}
+
+/// A game seen through someone's eyes: every movement of the mouse turns the view, and pulling back shoots.
+struct Range {
+    /// Where the target is from the middle.
+    off: (i32, i32),
+    hit: bool,
+    missed: u32,
+}
+
+impl Default for Range {
+    fn default() -> Self {
+        Self { off: (260, -120), hit: false, missed: 0 }
+    }
+}
+
+impl App for Range {
+    fn task(&self) -> String {
+        "Hit the target in this game".into()
+    }
+    fn draw(&self, to: &Canvas, _: f64) {
+        to.rect(0, 0, WIDTH, HEIGHT, 0x5B87B5);
+        let ground = (HEIGHT / 2 + self.off.1 + 200).clamp(0, HEIGHT);
+        to.rect(0, ground, WIDTH, HEIGHT - ground, 0x54703C);
+        let middle = (WIDTH / 2 + self.off.0, HEIGHT / 2 + self.off.1);
+        for (size, color) in [(96, 0xF0F0F0), (64, 0xD03030), (28, 0xFFD84A)] {
+            to.rect(middle.0 - size / 2, middle.1 - size / 2, size, size, color);
+        }
+        to.rect(WIDTH / 2 - 14, HEIGHT / 2 - 1, 28, 3, 0x000000);
+        to.rect(WIDTH / 2 - 1, HEIGHT / 2 - 14, 3, 28, 0x000000);
+        let news = if self.hit { "Hit!".into() } else { format!("Arrows that missed: {}", self.missed) };
+        to.text(20, 16, 20, TEXT, &news);
+        to.text(20, HEIGHT - 50, 16, TEXT, "Mouse: look around     Hold the left button and pull back: shoot");
+    }
+    fn click(&mut self, x: i32, y: i32, _: f64) {
+        self.hover(x, y);
+    }
+    /// The mouse is kept in the middle, so going to a place turns the view as well.
+    fn hover(&mut self, x: i32, y: i32) {
+        self.moved(&[(x - WIDTH / 2, y - HEIGHT / 2)], false);
+    }
+    fn drag(&mut self, points: &[(i32, i32)], _: f64) {
+        self.hover(points[0].0, points[0].1);
+        self.moved(&points.windows(2).map(|two| (two[1].0 - two[0].0, two[1].1 - two[0].1)).collect::<Vec<_>>(), true);
+    }
+    fn moved(&mut self, moves: &[(i32, i32)], with_button: bool) {
+        let by = moves.iter().fold((0, 0), |sum, by| (sum.0 + by.0, sum.1 + by.1));
+        if !with_button {
+            self.off = (self.off.0 - by.0 * 2 / 5, self.off.1 - by.1 * 2 / 5);
+        } else if by.1 >= 120 {
+            let is_hit = self.off.0.abs() <= 32 && self.off.1.abs() <= 32;
+            self.hit |= is_hit;
+            self.missed += u32::from(!is_hit);
+        }
+    }
+    fn passed(&self, _: &str) -> bool {
+        self.hit
+    }
+    fn harm(&self) -> u32 {
+        self.missed
     }
 }
 
