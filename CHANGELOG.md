@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2027-01-02)
+
+**TL;DR**
+
+- It works more like a person would: it puts windows side by side, looks at the whole screen, looks things up, and keeps a real photo next to its work.
+- It can run a command and read the result, such as to rename 200 files at once. It always asks you first.
+- It's faster, because it plans several steps ahead instead of looking again after each one.
+- Its own cursor is on for new users, so you can keep using your mouse meanwhile.
+- Clicks and keys now work in games, and Kitesurf no longer makes Paint freeze.
+- New users are asked before it deletes, pays, installs or runs a command, but not before it sends or posts. If you update, your settings stay as they are.
 
 ### New
 
