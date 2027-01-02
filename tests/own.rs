@@ -698,9 +698,11 @@ fn works_in_a_browser_behind() {
     let folder = std::env::temp_dir().join(format!("kitesurf-own-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let page = folder.join("page.html");
+    // The dropdown takes a moment to open, as on a slow page.
     let html = "<!doctype html><title>Page</title><body style='background:#fff'><button id=b>Press me</button><button id=n>count 0</button>
         <form onsubmit='s.push(at(\"t\").value);at(\"t\").value=\"\";show();return false'><input id=t aria-label=Name></form><select id=d aria-label=Day><option>None<option>Friday<option>Saturday<option>Sunday</select><script>let c=0,s=[];const at=i=>document.getElementById(i);
-        function show(){at('n').textContent='count '+c;document.title=`Page ${c} ${s} ${at('d').value}`}at('b').onclick=()=>{c++;show()};at('d').onchange=show</script>";
+        function show(){at('n').textContent='count '+c;document.title=`Page ${c} ${s} ${at('d').value}`}at('b').onclick=()=>{c++;show()};at('d').onchange=show;
+        at('d').onmousedown=()=>{const end=Date.now()+300;while(Date.now()<end);}</script>";
     std::fs::write(&page, html).unwrap();
     let mut command = Command::new(edge);
     command.arg(format!("--user-data-dir={}", folder.join("profile").display()));
@@ -708,6 +710,20 @@ fn works_in_a_browser_behind() {
     let address = page.display().to_string().replace('\\', "/");
     let mut edge = command.args(["--window-size=700,400".into(), format!("--app=file:///{address}")]).spawn().unwrap();
     let window = find("Page");
+    let reader = WinDesk::new(&Settings::default(), None);
+    let loaded = |desk: &mut WinDesk| {
+        let listed = desk.observe(false).is_ok_and(|seen| seen.controls.iter().any(|control| control.name == "Press me"));
+        listed && windows_list::front() == Some(window)
+    };
+    if let Ok(mut desk) = reader {
+        windows_list::bring_to_front(window);
+        (0..50).any(|_| {
+            loaded(&mut desk) || {
+                sleep(Duration::from_millis(100));
+                false
+            }
+        });
+    }
     let (_theirs, theirs) = Window::open("Theirs", "works_in_a_browser_behind");
     sleep(Duration::from_millis(1500));
 
@@ -743,6 +759,19 @@ fn works_in_a_browser_behind() {
         assert_eq!(windows_list::front(), Some(theirs));
     });
     let then = windows_list::title(window);
+    // The same with the user's own mouse.
+    let by_hand = std::panic::catch_unwind(|| {
+        assert!(windows_list::bring_to_front(window));
+        sleep(Duration::from_millis(500));
+        let mut desk = WinDesk::new(&Settings::default(), None).unwrap();
+        let seen = desk.observe(false).unwrap();
+        let day = seen.controls.iter().position(|control| control.name == "Day").unwrap() + 1;
+        for action in [Action::Press(Press::Click, Spot::Control(day), Held::default()), Action::Type("Sunday\n".into())] {
+            desk.perform(&action, &seen).unwrap();
+        }
+        sleep(Duration::from_millis(500));
+        windows_list::title(window)
+    });
     _ = edge.kill();
     _ = edge.wait();
     for _ in 0..40 {
@@ -754,4 +783,5 @@ fn works_in_a_browser_behind() {
     assert_eq!((title, partly.unwrap()), (format!("Page 1 {lines} Saturday"), vec![Needs::Nothing; 6]));
     wholly.unwrap();
     assert_eq!(then, format!("Page 2 {lines} Saturday"));
+    assert_eq!(by_hand.unwrap(), format!("Page 2 {lines} Sunday"));
 }

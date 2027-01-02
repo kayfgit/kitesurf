@@ -29,6 +29,7 @@
 - Clicks and keys now work in games. They were shorter than a game can notice, and some games only got a message they ignore
 - On a screen that always moves, one click held back for nothing is enough, and looking at a slow game takes a second less
 - Text typed right after clicking a field no longer gets lost in some apps
+- With its own cursor, a choice from a dropdown in a slow web page no longer gets lost
 - Claude can do many steps in one answer again when it picks things by name in between, such as a color for each shape
 - Kitesurf no longer freezes along with an app that stops responding, and tells Claude about it
 - A request can take up to 150 looks at the screen instead of 40. `most_looks` changes that

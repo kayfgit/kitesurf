@@ -391,11 +391,21 @@ impl WinDesk {
         match (action, way) {
             (Action::Press(press, spot, _), way) => {
                 let (at, field) = (self.spot(*spot, seen)?, self.field_at(*spot, seen));
+                let main = self.window().filter(|main| own::is_browser(*main));
+                let control = if let Spot::Control(number) = spot { seen.control(*number) } else { None };
+                let unfolds = main.filter(|_| control.is_some_and(|control| control.role == Role::Combo));
+                let lists = || unfolds.map_or(0, |main| open_windows::popups(main).len());
+                let before = lists();
                 self.go(at)?;
                 match way {
                     Way::Offer(offer) => offer.take()?,
                     Way::Messages(to) => own::press(to, *press, at)?,
                     _ => {}
+                }
+                if unfolds.is_some() {
+                    // What's typed before its list is open gets lost. Some have none, or close the one they had.
+                    wait_for(Duration::from_millis(800), || lists() != before);
+                    sleep(Duration::from_millis(60));
                 }
                 if let Some(own) = &mut self.own {
                     own.field = field;
