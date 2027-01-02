@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::action::{Action, ENTER, Lines, Press, Spot, Step, Stop, parse_line};
+use crate::action::{Action, ENTER, Lines, Press, Room, Spot, Step, Stop, parse_line};
 use crate::brain::{Brain, Event};
 use crate::film::Missed;
 use crate::ink::{self, Change};
@@ -37,6 +37,12 @@ pub trait Desk {
     }
     /// With a picture if asked for, and also whenever the list of controls says too little.
     fn observe(&mut self, picture: bool) -> Result<Observation, String>;
+    /// The pictures up to the next answer show a whole monitor, and not only the window.
+    fn look_around(&mut self, _monitor: Option<usize>) -> Result<(), String> {
+        Err("there's only this window".into())
+    }
+    /// Claude has what it asked for, and the next picture is an ordinary one again.
+    fn looked_around(&mut self) {}
     /// Like `observe` without a picture, in the middle of an answer. What the person did since then still counts.
     fn glance(&mut self) -> Result<Observation, String> {
         self.observe(false)
@@ -247,6 +253,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         if self.person.settings().box_steps == Steps::Simple {
             message += "The user doesn't want to read along, so never use say.\n";
         }
+        if !self.person.settings().go_further {
+            message += "The user wants only what they asked for, in as few steps as possible, and nothing beyond it.\n";
+        }
         let ahead = Duration::from_secs(self.person.settings().plan_ahead.into());
         let mut known = String::new();
         message += &self.notes(&seen, &mut known);
@@ -260,6 +269,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             note!("to Claude", "{message}");
             pictures.iter().for_each(|picture| crate::log::picture(picture));
             self.brain.send(&message, &pictures)?;
+            self.desk.looked_around();
             let trusting = held_back >= MOST_HELD_BACK;
             let (drawn, typing) = (before.drawn.take(), std::mem::take(&mut before.typing));
             let mut turn = Turn { trusting, drawn, typing, sent_back: before.sent_back, ahead, ..Turn::default() };
@@ -420,6 +430,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 Action::Explain(text) => turn.explained = Some(text),
                 Action::Ask(text) => turn.outcome = Some(Outcome::Question(text)),
                 Action::Look => turn.look = true,
+                Action::LookAround(monitor) => self.look_around(monitor, line.trim(), turn),
                 Action::Forget => {
                     self.person.forget();
                     turn.own += 1;
@@ -435,6 +446,20 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 Action::WaitFor(text, seconds) => self.wait_for(&text, seconds, line.trim(), seen, turn),
                 _ => self.act(step, line.trim(), seen, turn),
             },
+        }
+    }
+
+    /// Everything on a monitor, also other windows, if the user doesn't mind.
+    fn look_around(&mut self, monitor: Option<usize>, line: &str, turn: &mut Turn) {
+        let may = self.person.settings().see_screen;
+        let done =
+            if may { self.desk.look_around(monitor) } else { Err("the user doesn't want that (see_screen is off)".into()) };
+        match done {
+            Ok(()) => turn.look = true,
+            Err(problem) => {
+                turn.broken = true;
+                turn.news.push(format!("\"{line}\" didn't work: {problem}. What followed wasn't done."));
+            }
         }
     }
 
@@ -624,7 +649,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         // Claude's numbers and points are those of what it was sent.
         let (seen, looked_again) = (now.as_deref().unwrap_or(sent), now.is_some());
         let is_other = looked_again && !seen.lists_the_same(sent);
-        if let Action::Switch(number) | Action::Place(number, _) = &mut step.action
+        if let Action::Switch(number) | Action::Place(Some(number), ..) = &mut step.action
             && seen.windows != sent.windows
         {
             let title = number.checked_sub(1).and_then(|index| sent.windows.get(index));
@@ -883,7 +908,10 @@ fn simplify(action: &Action, seen: &Observation) -> String {
     let after = |verb: &str| summary.strip_prefix(verb).unwrap_or_default().to_owned();
     match action {
         Action::Open(..) => format!("Opening{}", after("Open")),
-        Action::Place(..) => format!("Moving{}", after("Move")),
+        Action::Place(_, Room::Same, _) => format!("Moving{}", after("Move")),
+        Action::Place(_, Room::Full, _) => format!("Maximizing{}", after("Maximize")),
+        Action::Place(_, Room::Away, _) => format!("Minimizing{}", after("Minimize")),
+        Action::Place(..) => format!("Arranging{}", after("Arrange")),
         Action::Switch(_) => format!("Switching{}", after("Switch")),
         Action::Press(..) => {
             // After "Click", "Double-click" or "Ctrl+click".
@@ -913,7 +941,15 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
     match action {
         Action::Open(name, _) => format!("Open {}", short(name)),
         Action::Switch(number) => format!("Switch to {}", window(*number)),
-        Action::Place(number, _) => format!("Move {} to another monitor", window(*number)),
+        Action::Place(number, room, _) => {
+            let window = number.map_or_else(|| "the window".into(), window);
+            match room {
+                Room::Same => format!("Move {window} to another monitor"),
+                Room::Full => format!("Maximize {window}"),
+                Room::Away => format!("Minimize {window}"),
+                Room::Side { .. } | Room::Between(..) => format!("Arrange {window}"),
+            }
+        }
         Action::Press(press, spot, held) => {
             let verb = match press {
                 Press::Click => "Click",
@@ -963,6 +999,7 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
         Action::Unnote(Some(number)) => format!("Take out note {number} about {}", app_name(&seen.app)),
         Action::Unnote(None) => format!("Take out all notes about {}", app_name(&seen.app)),
         Action::Look => "Look closer".into(),
+        Action::LookAround(_) => "Look at the whole screen".into(),
         Action::Say(text) | Action::Explain(text) | Action::Done(text) | Action::Ask(text) => text.clone(),
     }
 }

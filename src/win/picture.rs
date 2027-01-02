@@ -35,7 +35,7 @@ pub enum Source {
 }
 
 impl Source {
-    fn pixels(&self, area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
+    pub fn pixels(&self, area: Rect, width: i32, height: i32) -> Option<Vec<u8>> {
         match self {
             Self::Screen(ours) => without(*ours, area, width, height),
             Self::Windows(windows) => printed(windows, area, width, height),
@@ -51,6 +51,45 @@ pub fn take(area: Rect, source: &Source) -> Option<Picture> {
     let pixels = source.pixels(area, width, height)?;
     let light = light(&pixels);
     Some(Picture { light, area, ..encode(&Shot { width, height, pixels })? })
+}
+
+/// Everything there is on a part of the screen, with these parts of it in black. They're asked for twice, because one
+/// may come up just then.
+pub fn take_around(area: Rect, source: &Source, private: impl Fn() -> Vec<Rect>) -> Option<Picture> {
+    let (width, height) = fit(area.width(), area.height(), WIDEST, TALLEST);
+    let pixels = around(area, source, (width, height), private)?;
+    let light = light(&pixels);
+    Some(Picture { light, area, ..encode(&Shot { width, height, pixels })? })
+}
+
+/// The pixels of that.
+pub fn around(area: Rect, source: &Source, (width, height): (i32, i32), private: impl Fn() -> Vec<Rect>) -> Option<Vec<u8>> {
+    if area.is_empty() {
+        return None;
+    }
+    let mut hidden = private();
+    let mut pixels = source.pixels(area, width, height)?;
+    hidden.extend(private());
+    for part in hidden {
+        blacken(&mut pixels, area, (width, height), part);
+    }
+    Some(pixels)
+}
+
+fn blacken(pixels: &mut [u8], area: Rect, (width, height): (i32, i32), part: Rect) {
+    let part = part.overlap(area);
+    if part.is_empty() {
+        return;
+    }
+    // One more on each side, because a pixel there is mixed from both.
+    let along = |at: i32, size: i32, whole: i32| (i64::from(at) * i64::from(size) / i64::from(whole)) as i32;
+    let left = (along(part.left - area.left, width, area.width()) - 1).max(0);
+    let right = (along(part.right - area.left, width, area.width()) + 2).min(width);
+    let top = (along(part.top - area.top, height, area.height()) - 1).max(0);
+    let bottom = (along(part.bottom - area.top, height, area.height()) + 2).min(height);
+    for y in top..bottom {
+        pixels[((y * width + left) * 4) as usize..((y * width + right) * 4) as usize].fill(0);
+    }
 }
 
 /// Only as a JPEG, without where it's from.
@@ -275,6 +314,19 @@ mod tests {
         let mut takes = [vec![0, 1, 2], vec![4, 5], vec![3], vec![1, 2]].into_iter();
         let take = || Some(rows(&takes.next().expect("four at most")));
         assert_eq!(without_gaps(take, 3, &[5]), Some((rows(&[3]), vec![5])));
+    }
+
+    #[test]
+    fn private_windows_are_black_in_a_picture_of_everything() {
+        let area = Rect { left: 100, top: 0, right: 300, bottom: 100 };
+        let mut pixels = vec![200; 100 * 50 * 4];
+        blacken(&mut pixels, area, (100, 50), Rect { left: 140, top: -50, right: 200, bottom: 40 });
+        let at = |x: usize, y: usize| pixels[(y * 100 + x) * 4];
+        assert_eq!([at(20, 0), at(49, 19), at(35, 10)], [0, 0, 0]);
+        assert_eq!([at(15, 10), at(55, 10), at(35, 25)], [200, 200, 200]);
+        let before = pixels.clone();
+        blacken(&mut pixels, area, (100, 50), Rect { left: 400, top: 0, right: 500, bottom: 40 });
+        assert_eq!(pixels, before, "one that's on another monitor");
     }
 
     #[test]

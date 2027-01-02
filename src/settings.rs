@@ -76,6 +76,10 @@ pub struct Settings {
     pub drawing_speed: u32,
     /// The user can move, turn and resize drawings, instead of clicking through them.
     pub drawing_touch: bool,
+    /// Claude does more than the least it takes, such as looking things up and comparing.
+    pub go_further: bool,
+    /// Claude may look at a whole monitor, with everything on it.
+    pub see_screen: bool,
     pub box_place: Place,
     pub box_drag: bool,
     pub box_width: u32,
@@ -136,6 +140,8 @@ impl Default for Settings {
             wait_still: 3,
             drawing_speed: 100,
             drawing_touch: true,
+            go_further: true,
+            see_screen: true,
             box_place: Place::Bottom,
             box_drag: true,
             box_width: 560,
@@ -337,6 +343,13 @@ pub const ALL: &[Setting] = &[
     ),
     setting(
         Page::General,
+        "go_further",
+        Kind::Switch,
+        "Go further",
+        "For larger requests, Claude looks things up, puts windows side by side and compares its work before it's done. That takes longer and uses more of your plan. When it's off, it does only what you asked for, in as few steps as it can.",
+    ),
+    setting(
+        Page::General,
         "plan_ahead",
         number(0, 30, (15, 1), "s", "Off"),
         "Plan ahead",
@@ -391,6 +404,13 @@ pub const ALL: &[Setting] = &[
         Kind::Text,
         "Off limits",
         "Programs Claude may never see or use, such as bank.exe. Password managers always are.",
+    ),
+    setting(
+        Page::Safety,
+        "see_screen",
+        Kind::Switch,
+        "See the whole screen",
+        "Claude can look at everything on a monitor when it needs to, such as to compare two windows. What's off limits is black. When it's off, it only sees the window it works in.",
     ),
     setting(
         Page::Mouse,
@@ -710,6 +730,8 @@ impl Settings {
                 self.drawing_speed = if speed == 0 { 0 } else { speed.max(10) };
             }
             "drawing_touch" => self.drawing_touch = is_on(value)?,
+            "go_further" => self.go_further = is_on(value)?,
+            "see_screen" => self.see_screen = is_on(value)?,
             "box_width" => self.box_width = number()?,
             "box_height" => self.box_height = number()?,
             "box_size" => self.box_size = number()?,
@@ -775,6 +797,8 @@ impl Settings {
             "pause_time" => self.pause_time.to_string(),
             "drawing_speed" => self.drawing_speed.to_string(),
             "drawing_touch" => on_off(self.drawing_touch),
+            "go_further" => on_off(self.go_further),
+            "see_screen" => on_off(self.see_screen),
             "box_width" => self.box_width.to_string(),
             "box_height" => self.box_height.to_string(),
             "box_size" => self.box_size.to_string(),
@@ -847,7 +871,7 @@ impl Settings {
         let waits_less = (before.pause_mouse && !self.pause_mouse)
             || (before.pause_keyboard && !self.pause_keyboard)
             || self.pause_time < before.pause_time;
-        asks_less || forgets || waits_less
+        asks_less || forgets || waits_less || (self.see_screen && !before.see_screen)
     }
 
     /// What a setting would be after `set NAME VALUE` from Claude, as it's written in the file. Besides what the
@@ -1060,6 +1084,8 @@ mod tests {
             wait_still: 0,
             drawing_speed: 250,
             drawing_touch: false,
+            go_further: false,
+            see_screen: false,
             box_place: Place::At(-400, 1010),
             box_drag: false,
             box_width: 800,
@@ -1246,6 +1272,8 @@ mod tests {
         for (name, value) in [("off_limits", "Bank.exe, other.exe"), ("model", "claude-opus-5-6"), ("box_color", "white")] {
             assert!(!with(name, value).protects_less_than(&now), "{name} {value}");
         }
+        let hidden = with("see_screen", "off");
+        assert!(now.protects_less_than(&hidden) && !hidden.protects_less_than(&now));
         let off = with("safe_mode", "off");
         assert!(!Settings { ask_before: vec![Risk::Money], ..off.clone() }.protects_less_than(&off), "nothing asks already");
     }

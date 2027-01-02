@@ -98,7 +98,7 @@ fn is_shown(window: HWND) -> bool {
 }
 
 /// Every visible window, front to back.
-fn all() -> Vec<HWND> {
+pub fn all() -> Vec<HWND> {
     unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
         let list = unsafe { &mut *(list.0 as *mut Vec<HWND>) };
         if is_shown(window) {

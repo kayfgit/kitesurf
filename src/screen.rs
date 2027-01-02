@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use crate::action::Room;
 use crate::film::Missed;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,6 +126,29 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    /// Where a window goes here. None if that depends on where it was.
+    pub fn part(&self, room: Room) -> Option<Rect> {
+        let all = self.room;
+        match room {
+            Room::Same | Room::Away => None,
+            Room::Full => Some(all),
+            Room::Side { across, down, percent } => {
+                let of = |size: i32, side: i32, other: i32| {
+                    if side == 0 && other != 0 { size } else { (i64::from(size) * i64::from(percent) / 100) as i32 }
+                };
+                let (width, height) = (of(all.width(), across, down), of(all.height(), down, across));
+                let left = all.left + (all.width() - width) * (across + 1) / 2;
+                let top = all.top + (all.height() - height) * (down + 1) / 2;
+                Some(Rect { left, top, right: left + width, bottom: top + height })
+            }
+            Room::Between((x1, y1), (x2, y2)) => {
+                let (left, top) = (self.area.left + x1.min(x2), self.area.top + y1.min(y2));
+                let (right, bottom) = (self.area.left + x1.max(x2), self.area.top + y1.max(y2));
+                Some(Rect { left, top, right, bottom }.overlap(all))
+            }
+        }
+    }
+
     /// The same place here as a window has on another monitor, with all of it in sight.
     pub fn moved(&self, window: Rect, from: &Self) -> Rect {
         let sized = |size: i32| (i64::from(size) * i64::from(self.percent) / i64::from(from.percent.max(1))) as i32;
@@ -204,6 +228,8 @@ pub struct Observation {
     pub windows: Vec<String>,
     pub monitors: Monitors,
     pub picture: Option<Picture>,
+    /// The picture is of a whole monitor, and not only of the window.
+    pub shows_all: bool,
     /// Another from a moment earlier, if the screen keeps changing, so that Claude can see how.
     pub earlier: Option<Picture>,
     /// What happened since Claude last saw it. It then gets this instead of the earlier one.
@@ -389,6 +415,21 @@ impl Observation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_go_where_they_are_put() {
+        let area = Rect { left: 1000, top: 0, right: 2000, bottom: 800 };
+        let monitor = Monitor { area, room: Rect { bottom: 750, ..area }, is_main: false, percent: 100 };
+        let side = |across, down, percent| monitor.part(Room::Side { across, down, percent }).unwrap();
+        assert_eq!(side(-1, 0, 50), Rect { left: 1000, top: 0, right: 1500, bottom: 750 });
+        assert_eq!(side(1, 0, 30), Rect { left: 1700, top: 0, right: 2000, bottom: 750 });
+        assert_eq!(side(0, 1, 40), Rect { left: 1000, top: 450, right: 2000, bottom: 750 });
+        assert_eq!(side(1, -1, 50), Rect { left: 1500, top: 0, right: 2000, bottom: 375 });
+        assert_eq!(side(0, 0, 80), Rect { left: 1100, top: 75, right: 1900, bottom: 675 });
+        let between = monitor.part(Room::Between((500, 790), (100, 20))).unwrap();
+        assert_eq!(between, Rect { left: 1100, top: 20, right: 1500, bottom: 750 }, "never under the taskbar");
+        assert_eq!(monitor.part(Room::Same), None);
+    }
 
     const SCREEN: Rect = Rect { left: 0, top: 0, right: 1000, bottom: 800 };
 

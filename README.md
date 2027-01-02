@@ -135,6 +135,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `safe_mode` | `off` | Asks before risky actions. `off` never asks |
 | `ask_before` | everything | What safe mode asks about: `sending`, `deleting`, `money`, `posting`, `account`, `commands`, and `unsure` for what Claude itself wants to check |
 | `off_limits` | | Programs Claude may never see or use |
+| `see_screen` | `on` | Claude can look at a whole monitor when it needs to, with what's off limits in black. `off` only shows it the window it works in |
 | `mouse_trail` | `on` | On its way, the cursor turns into a small ball with a short tail |
 | `cursor_ball`, `cursor_tail` | `14`, `100` | How wide the ball is and how long its tail gets, in pixels |
 | `cursor_color` | `black` | The ball, its tail, and Kitesurf's own cursor |
@@ -148,6 +149,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `pause_mouse`, `pause_keyboard` | `on` | Waits while you use the mouse or the keyboard |
 | `pause_time` | `1000` | How long after your last touch it goes on, in thousandths of a second |
 | `film_pictures` | `6` | How many small pictures Claude gets of what happened while it wasn't looking, up to 9. `0` turns the watching off |
+| `go_further` | `on` | For larger requests, Claude looks things up, arranges windows and compares its work before it's done. `off` does only what you asked for, in as few steps as possible |
 | `plan_ahead` | `5` | How many seconds Kitesurf waits for a button that Claude named before it was there. `0` makes Claude look at each window first |
 | `wait_still` | `3` | After how many seconds a wait ends if Claude's last action changed nothing on the screen. `0` turns that off |
 | `drawing_speed` | `100` | How fast it draws, in percent, from `10` to `1000`. `0` shows everything at once |

@@ -201,7 +201,7 @@ impl Map {
     }
 
     pub fn shape(&self, shape: &mut Shape) {
-        let is_box = matches!(shape.kind, Kind::Rect | Kind::Oval | Kind::Text(_));
+        let is_box = matches!(shape.kind, Kind::Rect | Kind::Oval | Kind::Text(_) | Kind::Image(_));
         if !is_box {
             shape.points.iter_mut().for_each(|p| *p = self.point(*p));
             if let By::Even(times, _) = self.by {
@@ -225,7 +225,7 @@ impl Map {
     }
 
     fn stretch(&self, shape: &mut Shape, new: Point, larger: f32) {
-        let (Kind::Rect | Kind::Oval, &[a, b]) = (&shape.kind, shape.points.as_slice()) else {
+        let (Kind::Rect | Kind::Oval | Kind::Image(_), &[a, b]) = (&shape.kind, shape.points.as_slice()) else {
             // Letters keep their proportions.
             shape.points = vec![new];
             shape.size *= larger;
@@ -237,7 +237,8 @@ impl Map {
         let (across, down) = (half((b.x - a.x) / 2.0, 0.0), half(0.0, (b.y - a.y) / 2.0));
         let (wide, tall) = (across.x.hypot(across.y), down.x.hypot(down.y));
         let slant = (across.x * down.x + across.y * down.y).abs();
-        let (wide, tall) = if slant <= 0.01 * wide * tall {
+        let (wide, tall) = if slant <= 0.01 * wide * tall || matches!(shape.kind, Kind::Image(_)) {
+            // A picture can be stretched, but doesn't get slanted.
             shape.angle = upright(across);
             (wide, tall)
         } else if shape.kind == Kind::Rect {
@@ -280,7 +281,8 @@ impl Shape {
             return over(at.x, flat.from.x, flat.to.x).hypot(over(at.y, flat.from.y, flat.to.y));
         }
         let lines = self.outlines();
-        let has_inside = matches!(self.kind, Kind::Shape | Kind::Blob | Kind::Rect | Kind::Oval) && self.fill.is_some();
+        let can_fill = matches!(self.kind, Kind::Shape | Kind::Blob | Kind::Rect | Kind::Oval) && self.fill.is_some();
+        let has_inside = can_fill || matches!(self.kind, Kind::Image(_));
         let (mut nearest, mut is_inside) = (f32::MAX, false);
         for ends in lines.iter().flat_map(|line| line.windows(2)) {
             let (a, b) = (ends[0], ends[1]);
@@ -373,7 +375,7 @@ impl Stage {
         let all = alive.collect::<Vec<_>>();
         let angle = match all.as_slice() {
             [] => return None,
-            [one] if matches!(one.shape.kind, Kind::Rect | Kind::Oval | Kind::Text(_)) => one.shape.angle,
+            [one] if matches!(one.shape.kind, Kind::Rect | Kind::Oval | Kind::Text(_) | Kind::Image(_)) => one.shape.angle,
             // The first one drawn is the largest, and the others stand on it.
             [first, ..] => first.turn,
         };

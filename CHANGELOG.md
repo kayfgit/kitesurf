@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### New
+
+- Claude can arrange your windows: side by side, in a corner, maximized, minimized, or anywhere with any size
+- It can look at the whole screen, to compare windows. What's off limits is black, and `see_screen` turns this off
+- It can put real pictures on the screen: cut out of what it sees, from a file, or copied. You can drag, resize and delete them like drawings
+- For larger requests it looks things up, puts windows side by side and compares its work before it's done. `go_further` turns this off
+
 ### Faster
 
 - Claude can plan past a new window. It names a button that isn't there yet, and Kitesurf presses it as soon as it comes up, instead of asking Claude again after each window. If there's no such button, or more than one, nothing is pressed and Claude looks again. "Plan ahead" on the General page sets how long Kitesurf waits for it, or turns this off

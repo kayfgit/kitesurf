@@ -13,7 +13,7 @@ use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetP
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use kitesurf::action::{Action, Chord, Press, Spot};
+use kitesurf::action::{Action, Chord, Press, Spot, parse_line};
 use kitesurf::apps::SETTINGS;
 use kitesurf::brain::{ClaudeCode, Launch};
 use kitesurf::held::Held;
@@ -342,6 +342,99 @@ fn works_on_another_monitor() {
     monitors::put(window, main).unwrap();
     sleep(Duration::from_millis(400));
     assert_eq!((windows_list::bounds(window).width(), monitors::of(window)), (main.room.width(), main.clone()));
+}
+
+/// Two windows next to each other, everything on the screen in one picture, and a part of it back on the screen.
+#[test]
+#[ignore = "uses the screen"]
+fn arranges_windows_and_shows_what_it_saw() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return show_window(&title);
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let (_claudes, window) = Window::open("Claudes", "arranges_windows_and_shows_what_it_saw");
+    let (_theirs, theirs) = Window::open("Theirs", "arranges_windows_and_shows_what_it_saw");
+    let room = monitors::of(window).room;
+    let mut desk = WinDesk::new(&Settings { own_mouse: true, ..Settings::default() }, None).unwrap();
+    let give = |desk: &mut WinDesk, line: &str| {
+        let seen = desk.observe(true).unwrap();
+        let line = ["Claudes", "Theirs"].iter().fold(line.to_owned(), |line, title| {
+            let number = seen.windows.iter().position(|window| window == title).map_or(0, |index| index + 1);
+            line.replace(title, &format!("W{number}"))
+        });
+        let action = parse_line(&line).unwrap().unwrap().action;
+        desk.needs(&action, &seen);
+        desk.target(&action, &seen);
+        desk.perform(&action, &seen).unwrap_or_else(|problem| panic!("{line}: {problem}"));
+    };
+    give(&mut desk, "place Claudes left");
+    give(&mut desk, "place Theirs right 30");
+    let (one, other) = (windows_list::bounds(window), windows_list::bounds(theirs));
+    let near = |a: i32, b: i32| (a - b).abs() <= 3;
+    assert!(near(one.left, room.left) && near(one.width(), room.width() / 2) && near(one.height(), room.height()), "{one:?}");
+    assert!(near(other.right, room.right) && near(other.width(), room.width() * 3 / 10), "{other:?}");
+    give(&mut desk, "place Claudes away");
+    assert!(windows_list::is_minimized(window));
+    give(&mut desk, "place Claudes full");
+    assert!(near(windows_list::bounds(window).width(), room.width()));
+    give(&mut desk, "place Claudes 40,40 640,540");
+    let one = windows_list::bounds(window);
+    assert!(near(one.width(), 600) && near(one.height(), 500), "{one:?}");
+
+    // A point in the other window goes on there.
+    desk.look_around(None).unwrap();
+    let seen = desk.observe(true).unwrap();
+    desk.looked_around();
+    let picture = seen.picture.as_ref().unwrap();
+    assert!(seen.shows_all && picture.area.width() >= room.width());
+    let on_picture = |x: i32, y: i32| (x * picture.width / picture.area.width(), y * picture.height / picture.area.height());
+    let (x, y) = on_picture(other.center().0 - picture.area.left, other.center().1 - picture.area.top);
+    assert!(desk.light(picture).is_some());
+    let press = parse_line(&format!("click {x},{y} \"empty\"")).unwrap().unwrap().action;
+    desk.needs(&press, &seen);
+    desk.target(&press, &seen);
+    desk.perform(&press, &seen).unwrap();
+    sleep(Duration::from_millis(200));
+    assert_eq!(windows_list::title(theirs), "Pressed the empty part");
+
+    // What's in the picture can stay on the screen.
+    let ((x1, y1), (x2, y2)) = (on_picture(one.left + 20, one.top + 20), on_picture(one.left + 220, one.top + 120));
+    let show = format!("draw seen image 700,300 1100,500 from p{x1},{y1} p{x2},{y2}");
+    desk.perform(&parse_line(&show).unwrap().unwrap().action, &seen).unwrap();
+    sleep(Duration::from_millis(900));
+    let now = desk.observe(false).unwrap();
+    assert!(now.drawing.contains("draw seen image"), "{}", now.drawing);
+    let (was, is) =
+        (pixels(Rect { left: one.left + 20, top: one.top + 20, right: one.left + 220, bottom: one.top + 120 }, 20, 10), {
+            let corner = monitors::of(window).area;
+            pixels(
+                Rect { left: corner.left + 700, top: corner.top + 300, right: corner.left + 1100, bottom: corner.top + 500 },
+                20,
+                10,
+            )
+        });
+    let (was, is) = (was.unwrap(), is.unwrap());
+    let off = was.iter().zip(&is).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>() / was.len() as u64;
+    assert!(off < 25, "it looks like what it was cut from: {off}");
+    desk.perform(&parse_line("erase all").unwrap().unwrap().action, &seen).unwrap();
+
+    // What's off limits stays so.
+    let program = windows_list::program(theirs);
+    drop(desk);
+    let mut desk = WinDesk::new(&Settings { own_mouse: true, off_limits: vec![program], ..Settings::default() }, None).unwrap();
+    desk.observe(false).unwrap();
+    desk.look_around(None).unwrap();
+    let seen = desk.observe(true).unwrap();
+    let picture = seen.picture.unwrap();
+    let (x, y) = on_picture_of(&picture, other.center());
+    let light = picture.light[(y * picture.width + x) as usize];
+    assert!(light < 8, "{light}");
+}
+
+fn on_picture_of(picture: &kitesurf::screen::Picture, (x, y): (i32, i32)) -> (i32, i32) {
+    let area = picture.area;
+    ((x - area.left) * picture.width / area.width(), (y - area.top) * picture.height / area.height())
 }
 
 /// It may be in front already, or Windows doesn't let it come there, so there's nothing new to wait for.

@@ -17,12 +17,12 @@ use super::own::{self, Offer};
 use super::picture::Source;
 use super::reader::{Reader, place};
 use super::windows_list as open_windows;
-use super::{hands, monitors, overlay, picture};
-use crate::action::{Action, Chord, Direction, Press, Spot, Stop};
+use super::{art, hands, monitors, overlay, picture};
+use crate::action::{Action, Chord, Direction, Press, Room, Spot, Stop};
 use crate::apps::{SETTINGS, find, is_of, settings_page, web_address};
 use crate::film::Missed;
 use crate::held::Held;
-use crate::ink::Change;
+use crate::ink::{Art, Change, Draft, Image, Kind};
 use crate::note;
 use crate::risk::{Target, off_limits, pressed};
 use crate::runner::{Desk, Needs};
@@ -42,6 +42,9 @@ pub struct WinDesk {
     windows: Vec<HWND>,
     /// The window that was read, until an action may have changed which one is in front.
     expected: Option<HWND>,
+    /// The monitor Claude asked to see all of, and the one it saw last.
+    around: Option<Rect>,
+    seen_around: Option<Rect>,
     /// What the screen looked like, in small, when it was last read.
     known: Vec<u8>,
     /// Something was done since then, and how long a wait may go on when nothing came of it.
@@ -126,6 +129,8 @@ impl WinDesk {
             elements,
             windows,
             expected: None,
+            around: None,
+            seen_around: None,
             known: Vec::new(),
             acted: false,
             patience: Some(Duration::from_secs(settings.wait_still.into())).filter(|patience| !patience.is_zero()),
@@ -361,6 +366,52 @@ impl WinDesk {
         off_limits(&open_windows::program(window), &self.off_limits)
     }
 
+    /// Gets a picture to put on the screen. What's cut out of Claude's own is as sharp as it is on the screen.
+    fn image(&self, art: &Art, seen: &Observation) -> Result<Image, String> {
+        let (a, b) = match art {
+            Art::File(path) => return art::load(path),
+            Art::Clipboard => return art::copied(),
+            Art::Ready(image) => return Ok(image.clone()),
+            Art::Cut(a, b) => (a, b),
+        };
+        let picture = seen.picture.as_ref().ok_or("points with p only work right after a look")?;
+        let corner = |x: f32, y: f32| {
+            let inside = |at: f32, size: i32| (at.round() as i32).clamp(0, size - 1);
+            picture.to_screen(inside(x, picture.width), inside(y, picture.height)).ok_or("that's outside the picture")
+        };
+        let ((left, top), (right, bottom)) = (corner(a.x.min(b.x), a.y.min(b.y))?, corner(a.x.max(b.x), a.y.max(b.y))?);
+        let part = Rect { left, top, right, bottom };
+        if part.width() < 4 || part.height() < 4 {
+            return Err("there's nothing between those two corners".into());
+        }
+        let size = (part.width(), part.height());
+        let source = if self.seen_around == Some(picture.area) { Source::Screen(self.ours) } else { self.source() };
+        let pixels = picture::around(part, &source, size, || self.private()).ok_or("Windows didn't give a picture of it")?;
+        Ok(art::solid(size.0, size.1, pixels))
+    }
+
+    /// Where windows are that Claude may never see.
+    fn private(&self) -> Vec<Rect> {
+        let windows = open_windows::all().into_iter().filter(|window| self.is_off_limits(*window));
+        windows.map(open_windows::bounds).collect()
+    }
+
+    /// In a picture of everything, Claude points at other windows too. It goes on in the one that's there.
+    fn pointed_at(&self, action: &Action, seen: &Observation) -> Option<HWND> {
+        let spot = match action {
+            Action::Press(_, spot, _) | Action::Hover(spot) => *spot,
+            Action::Drag(stops, _) => stops.first()?.spot,
+            _ => return None,
+        };
+        let picture = seen.picture.as_ref().filter(|picture| self.seen_around == Some(picture.area))?;
+        let Spot::Point(x, y) = spot else { return None };
+        let (x, y) = picture.to_screen(x, y)?;
+        let window = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+        let main = self.window();
+        let is_part = main.is_some_and(|main| open_windows::process(main) == open_windows::process(window));
+        (!is_part && open_windows::every().contains(&window)).then_some(window)
+    }
+
     /// What's where. With a single monitor there's nothing to tell apart.
     fn look_at_monitors(&self, front: Option<HWND>) -> Monitors {
         let all = monitors::all();
@@ -374,15 +425,37 @@ impl WinDesk {
         Monitors { windows, front: front.map_or(0, |window| index(monitors::of(window))), user, all }
     }
 
-    fn place(&mut self, number: usize, monitor: usize) -> Result<(), String> {
-        let window = number.checked_sub(1).and_then(|index| self.windows.get(index)).copied();
+    fn place(&mut self, number: Option<usize>, room: Room, monitor: Option<usize>) -> Result<(), String> {
+        let window = match number {
+            Some(number) => number.checked_sub(1).and_then(|index| self.windows.get(index)).copied(),
+            None => self.window(),
+        };
         let window = window.ok_or("there's no window with that number")?;
-        let monitor = self.monitors.get(monitor)?.clone();
+        let monitor = match monitor {
+            Some(number) => self.monitors.get(number)?.clone(),
+            None => monitors::of(window),
+        };
         if self.is_off_limits(window) {
             return Err("that window is off limits".into());
         }
         let theirs = open_windows::front();
-        monitors::put(window, &monitor)?;
+        match room {
+            Room::Same => monitors::put(window, &monitor)?,
+            Room::Full => monitors::fill(window, &monitor)?,
+            Room::Away => {
+                monitors::put_away(window)?;
+                if let Some(own) = self.own.as_mut().filter(|own| own.window == Some(window)) {
+                    // On to whatever is in front now.
+                    (own.window, own.process, own.field) = (None, 0, None);
+                }
+                return Ok(());
+            }
+            room => {
+                let goal = monitor.part(room).ok_or("that's no place for a window")?;
+                monitors::arrange(window, goal, monitor.room)?;
+            }
+        }
+        note!("place", "{} is at {:?}", about(window), open_windows::bounds(window));
         self.go_on_in(window, theirs)
     }
 
@@ -763,15 +836,19 @@ impl WinDesk {
         self.monitors = self.look_at_monitors(self.expected);
         let monitors = self.monitors.clone();
         let drawing = overlay::describe(self.expected);
+        self.seen_around = self.around;
+        let everything = self.around.and_then(|area| picture::take_around(area, &Source::Screen(self.ours), || self.private()));
         let Some(window) = self.expected else {
-            return Ok(Observation { title: "nothing, only the desktop".into(), drawing, monitors, ..Observation::default() });
+            let title = "nothing, only the desktop".into();
+            let (picture, shows_all) = (everything, self.around.is_some());
+            return Ok(Observation { title, drawing, monitors, picture, shows_all, ..Observation::default() });
         };
         // An off limits window's title can say a lot too.
         let shown = |window: &HWND| if self.is_off_limits(*window) { "(private)".into() } else { open_windows::title(*window) };
         let mut seen =
             Observation { drawing, monitors, windows: self.windows.iter().map(shown).collect(), ..Observation::default() };
         if self.is_off_limits(window) {
-            seen.off_limits = true;
+            (seen.shows_all, seen.off_limits, seen.picture) = (everything.is_some(), true, everything);
             return Ok(seen);
         }
         seen.app = open_windows::program(window);
@@ -782,7 +859,9 @@ impl WinDesk {
         let (controls, elements) = self.reader.read(window);
         self.elements = elements;
         seen.controls = tidy(controls, area);
-        if picture || seen.is_bare() {
+        if everything.is_some() {
+            (seen.shows_all, seen.picture) = (true, everything);
+        } else if picture || seen.is_bare() {
             seen.picture = picture::take(area, &self.source());
         }
         note!("window", "{}, from {},{} to {},{}", about(window), area.left, area.top, area.right, area.bottom);
@@ -819,6 +898,11 @@ impl Drop for WinDesk {
 
 impl Desk for WinDesk {
     fn needs(&mut self, action: &Action, seen: &Observation) -> Needs {
+        let pointed_at = self.pointed_at(action, seen);
+        if let (Some(own), Some(window)) = (&mut self.own, pointed_at) {
+            (own.window, own.process, own.field) = (Some(window), open_windows::process(window), None);
+            self.expected = Some(window);
+        }
         let way = self.way(action, seen);
         let is_theirs = self.window().is_some_and(|window| window == unsafe { GetForegroundWindow() });
         let needs = match way {
@@ -858,6 +942,11 @@ impl Desk for WinDesk {
     }
 
     fn target(&mut self, action: &Action, seen: &Observation) -> Target {
+        if let Some(window) = self.pointed_at(action, seen).filter(|_| self.own.is_none())
+            && open_windows::bring_to_front(window)
+        {
+            self.expected = Some(window);
+        }
         let way = self.own.as_ref().and_then(|own| own.way.clone()).unwrap_or(Way::Hands);
         if matches!(way, Way::Hands) && uses_window(action) {
             // What has the keyboard is only known there. If it doesn't work, `perform` says so.
@@ -930,7 +1019,7 @@ impl Desk for WinDesk {
         let go_on = || !STOP.load(SeqCst);
         let result = match action {
             Action::Open(name, monitor) => self.open(name, *monitor),
-            Action::Place(window, monitor) => self.place(*window, *monitor),
+            Action::Place(window, room, monitor) => self.place(*window, *room, *monitor),
             Action::Switch(number) => {
                 let window = number
                     .checked_sub(1)
@@ -972,6 +1061,10 @@ impl Desk for WinDesk {
                     let number = name.map_or(Ok(number), |name| seen.meant(number, name))?;
                     seen.control(number).map(|control| control.rect).ok_or_else(|| "there's no control with that number".into())
                 };
+                let draft = match &draft.kind {
+                    Kind::Image(art) => &Draft { kind: Kind::Image(Art::Ready(self.image(art, seen)?)), ..draft.clone() },
+                    _ => draft,
+                };
                 return overlay::draw(draft, seen.picture.as_ref(), control);
             }
             Action::Draw(change) => return overlay::change(change),
@@ -981,6 +1074,7 @@ impl Desk for WinDesk {
             | Action::Note(_)
             | Action::Unnote(_)
             | Action::Look
+            | Action::LookAround(_)
             | Action::WaitFor(..)
             | Action::Say(_)
             | Action::Explain(_)
@@ -1013,6 +1107,20 @@ impl Desk for WinDesk {
         still
     }
 
+    fn look_around(&mut self, monitor: Option<usize>) -> Result<(), String> {
+        let monitor = match (monitor, self.window()) {
+            (Some(number), _) => self.monitors.get(number)?.clone(),
+            (None, Some(window)) => monitors::of(window),
+            (None, None) => monitors::at(hands::cursor()),
+        };
+        self.around = Some(monitor.area);
+        Ok(())
+    }
+
+    fn looked_around(&mut self) {
+        self.around = None;
+    }
+
     fn is_frozen(&mut self) -> bool {
         std::mem::take(&mut self.frozen)
     }
@@ -1022,6 +1130,11 @@ impl Desk for WinDesk {
     }
 
     fn light(&mut self, picture: &Picture) -> Option<Vec<u8>> {
+        if self.seen_around == Some(picture.area) {
+            let size = (picture.width, picture.height);
+            return picture::around(picture.area, &Source::Screen(self.ours), size, || self.private())
+                .map(|pixels| watch::light(&pixels));
+        }
         picture::light_now(picture, &self.source())
     }
 }

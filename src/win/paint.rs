@@ -6,11 +6,11 @@ use std::sync::OnceLock;
 use windows::Win32::Graphics::GdiPlus::*;
 use windows::core::{HSTRING, w};
 
-use crate::ink::{Color, Kind, LINE_HEIGHT, Mark, Point, TOUCH, is_dark};
+use crate::ink::{Art, Color, Image, Kind, LINE_HEIGHT, Mark, Point, TOUCH, is_dark};
 use crate::screen::Rect;
 
 /// Colors already multiplied by how solid they are, which is what see-through windows need.
-const FORMAT: i32 = 0xE_200B;
+pub(super) const FORMAT: i32 = 0xE_200B;
 /// Can't be seen, but Windows counts it as painted, so that the mouse can also take hold right next to a line.
 const UNSEEN: u32 = 0x0100_0000;
 /// The thin edge that keeps light ink visible on light windows, and dark ink on dark ones.
@@ -18,7 +18,7 @@ fn edge(color: Color) -> Color {
     if is_dark(color) { [1.0, 1.0, 1.0, 0.6] } else { [0.0, 0.0, 0.0, 0.5] }
 }
 
-fn start() -> bool {
+pub(super) fn start() -> bool {
     static STARTED: OnceLock<bool> = OnceLock::new();
     *STARTED.get_or_init(|| {
         let input = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
@@ -56,6 +56,7 @@ pub fn paint(marks: &[Mark], part: Rect, pixels: &mut [u8]) {
             for mark in marks {
                 match &mark.shape.kind {
                     Kind::Text(text) => painter.text(mark, text),
+                    Kind::Image(Art::Ready(image)) => painter.image(mark, image),
                     _ => painter.lines(mark),
                 }
             }
@@ -132,6 +133,61 @@ impl Painter {
             }
         }
         draw(argb(shape.color, mark.solid), shape.size);
+    }
+
+    fn image(&self, mark: &Mark, image: &Image) {
+        let (shape, bounds) = (&mark.shape, mark.shape.bounds());
+        let &[a, b] = shape.points.as_slice() else { return };
+        let (middle, wide, tall) = ((bounds.from, bounds.to), (b.x - a.x).abs(), (b.y - a.y).abs());
+        let (x, y) = ((middle.0.x + middle.1.x) / 2.0 - self.left, (middle.0.y + middle.1.y) / 2.0 - self.top);
+        unsafe {
+            let (mut bitmap, mut look) = (null_mut(), null_mut());
+            let pixels = Some(image.pixels.as_ptr());
+            GdipCreateBitmapFromScan0(image.width, image.height, image.width * 4, FORMAT, pixels, &mut bitmap);
+            if bitmap.is_null() {
+                return;
+            }
+            GdipCreateImageAttributes(&mut look);
+            // Without this its edges fade out.
+            GdipSetImageAttributesWrapMode(look, WrapModeTileFlipXY, 0, false);
+            let solid = mark.solid * mark.drawn;
+            if solid < 1.0 {
+                let mut matrix = ColorMatrix::default();
+                (0..5).for_each(|i| matrix.m[i * 5 + i] = if i == 3 { solid } else { 1.0 });
+                GdipSetImageAttributesColorMatrix(look, ColorAdjustTypeDefault, true, &matrix, null(), ColorMatrixFlagsDefault);
+            }
+            GdipSetInterpolationMode(self.graphics, InterpolationModeHighQualityBicubic);
+            GdipSetPixelOffsetMode(self.graphics, PixelOffsetModeHalf);
+            GdipTranslateWorldTransform(self.graphics, x, y, MatrixOrderPrepend);
+            GdipRotateWorldTransform(self.graphics, shape.angle, MatrixOrderPrepend);
+            let (width, height) = (image.width as f32, image.height as f32);
+            // Also where it's see-through, the user can take hold of it.
+            with_brush(UNSEEN, |brush| {
+                _ = GdipFillRectangle(self.graphics, brush, -wide / 2.0, -tall / 2.0, wide, tall);
+            });
+            let (left, top) = (-wide / 2.0, -tall / 2.0);
+            let from = (0.0, 0.0, width, height);
+            GdipDrawImageRectRect(
+                self.graphics,
+                bitmap.cast(),
+                left,
+                top,
+                wide,
+                tall,
+                from.0,
+                from.1,
+                from.2,
+                from.3,
+                UnitPixel,
+                look,
+                0,
+                null_mut(),
+            );
+            GdipResetWorldTransform(self.graphics);
+            GdipSetPixelOffsetMode(self.graphics, PixelOffsetModeDefault);
+            GdipDisposeImageAttributes(look);
+            GdipDisposeImage(bitmap.cast());
+        }
     }
 
     fn text(&self, mark: &Mark, text: &str) {
@@ -256,6 +312,30 @@ mod tests {
         assert_eq!(painted(line, SPACE, 10, 10), [0; 4], "clear everywhere else");
         let part = Rect { left: 90, top: 10, right: 160, bottom: 60 };
         assert_eq!(painted(line, part, 100, 20), [0x3A, 0x45, 255, 255], "also when only a part is painted");
+    }
+
+    #[test]
+    fn paints_a_picture_turned_and_half_faded() {
+        // Green on the left, and see-through on the right.
+        let pixels = (0..200).flat_map(|i| if i % 20 < 10 { [0, 255, 0, 255] } else { [0; 4] }).collect::<Vec<u8>>();
+        let image = Image { width: 20, height: 10, pixels: std::sync::Arc::new(pixels) };
+        let mut stage = Stage::new(SPACE);
+        let Some(Change::Draw(mut draft)) = parse("draw", "a image 20,0 180,100 clipboard turned 180") else { panic!() };
+        draft.kind = Kind::Image(Art::Ready(image));
+        let shape = stage.place(&draft, |_, _| None, |_, _| Err(String::new())).unwrap();
+        stage.draw(shape, 0.0);
+        let mut mark = stage.marks(100.0).remove(0);
+        let at = |mark: &Mark, x: usize, y: usize| {
+            let mut pixels = vec![0; 200 * 100 * 4];
+            paint(std::slice::from_ref(mark), SPACE, &mut pixels);
+            <[u8; 4]>::try_from(&pixels[(y * 200 + x) * 4..][..4]).unwrap()
+        };
+        assert_eq!(at(&mark, 170, 50), [0, 255, 0, 255], "it was turned around");
+        assert_eq!(at(&mark, 30, 50), [0, 0, 0, 1], "only the mouse finds something here");
+        assert_eq!(at(&mark, 10, 50), [0; 4], "it kept its proportions");
+        mark.solid = 0.5;
+        let half = at(&mark, 170, 50);
+        assert!((126..=130).contains(&half[1]) && (126..=130).contains(&half[3]), "{half:?}");
     }
 
     /// Windows gives the mouse to whatever is painted, even if nobody can see it.
