@@ -593,9 +593,23 @@ impl WinDesk {
         self.go_on_in(window, theirs)
     }
 
+    /// Whether what's under the mouse is what Claude meant: a part of its window, or in a picture of everything also
+    /// the desktop and the taskbar.
+    fn may_touch(&self, under: HWND, main: HWND) -> Result<(), String> {
+        let is_main = !main.is_invalid() && open_windows::process(under) == open_windows::process(main);
+        if is_main || self.seen_around.is_some() && open_windows::is_shell(under) {
+            return Ok(());
+        }
+        let title = open_windows::title(under);
+        Err(match title.as_str() {
+            "" if open_windows::is_shell(under) => "that's the desktop or the taskbar; for those, look screen first".into(),
+            _ => format!("the window \"{title}\" is in the way"),
+        })
+    }
+
     fn press(&mut self, press: Press, spot: Spot, held: Held, seen: &Observation) -> Result<(), String> {
         let (x, y) = self.spot(spot, seen)?;
-        let main = self.expected.or_else(open_windows::front).ok_or("no window is open")?;
+        let main = self.expected.or_else(open_windows::front).unwrap_or_default();
         let before = hands::cursor();
         // Passing over an open menu could open another part of it.
         let glide = if open_windows::popups(main).is_empty() { self.glide } else { Duration::ZERO };
@@ -603,8 +617,8 @@ impl WinDesk {
         let under = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
         let covered_by_us = open_windows::is_ours(under);
         note!("mouse", "at {x},{y}, on {}", about(under));
-        if !covered_by_us && open_windows::process(under) != open_windows::process(main) {
-            return Err(format!("the window \"{}\" is in the way", open_windows::title(under)));
+        if !covered_by_us {
+            self.may_touch(under, main)?;
         }
         let step_out = covered_by_us.then_some(under);
         show(step_out, false);
@@ -629,14 +643,12 @@ impl WinDesk {
     /// Leaves the mouse there. The box stays, so what's under it can't be pointed at.
     fn hover(&mut self, spot: Spot, seen: &Observation) -> Result<(), String> {
         let (x, y) = self.spot(spot, seen)?;
-        let main = self.expected.or_else(open_windows::front).ok_or("no window is open")?;
+        let main = self.expected.or_else(open_windows::front).unwrap_or_default();
         let under = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
         if open_windows::is_ours(under) {
             return Err("your own box is over that place, and pointing doesn't work through it".into());
         }
-        if open_windows::process(under) != open_windows::process(main) {
-            return Err(format!("the window \"{}\" is in the way", open_windows::title(under)));
-        }
+        self.may_touch(under, main)?;
         let before = hands::cursor();
         let glide = if open_windows::popups(main).is_empty() { self.glide } else { Duration::ZERO };
         self.travel((x, y), glide)?;
@@ -671,7 +683,7 @@ impl WinDesk {
         let ([first, .., last], main) = (points.as_slice(), self.expected.or_else(open_windows::front)) else {
             return Err("it needs a start and an end".into());
         };
-        let main = main.ok_or("no window is open")?;
+        let main = main.unwrap_or_default();
         let part = |at: &(i32, i32)| Rect { left: at.0, top: at.1, right: at.0 + 1, bottom: at.1 + 1 };
         let road = points.iter().fold(part(first), |road, at| road.union(part(at)));
         let in_the_way = self.ours.filter(|ours| !open_windows::bounds(*ours).overlap(road).is_empty());
@@ -694,9 +706,7 @@ impl WinDesk {
         self.travel(first, self.glide)?;
         let (from, to) = (at(first), at(last));
         note!("mouse", "drags from {first:?} on {} to {last:?} on {}", about(from), about(to));
-        if open_windows::process(from) != open_windows::process(main) {
-            return Err(format!("the window \"{}\" is in the way", open_windows::title(from)));
-        }
+        self.may_touch(from, main)?;
         if self.is_off_limits(to) {
             return Err("the window it would end on is off limits".into());
         }

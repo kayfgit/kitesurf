@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use kitesurf::action::{Action, Chord, Press, Spot, parse_line};
+use kitesurf::action::{Action, Chord, Press, Room, Spot, parse_line};
 use kitesurf::apps::SETTINGS;
 use kitesurf::brain::{ClaudeCode, Launch};
 use kitesurf::held::Held;
@@ -553,6 +553,64 @@ fn arranges_windows_and_shows_what_it_saw() {
     let (x, y) = on_picture_of(&picture, other.center());
     let light = picture.light[(y * picture.width + x) as usize];
     assert!(light < 8, "{light}");
+}
+
+/// On a picture of everything, also what isn't an app's window: from one window to another, and the taskbar.
+#[test]
+#[ignore = "uses the screen"]
+fn reaches_everything_on_the_screen() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return show_window(&title);
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let (_claudes, window) = Window::open("Claudes", "reaches_everything_on_the_screen");
+    let (_theirs, theirs) = Window::open("Theirs", "reaches_everything_on_the_screen");
+    let monitor = monitors::of(window);
+    for (window, across) in [(window, -1), (theirs, 1)] {
+        let goal = monitor.part(Room::Side { across, down: 0, percent: 40 }).unwrap();
+        monitors::arrange(window, goal, monitor.room).unwrap();
+    }
+    for own_mouse in [true, false] {
+        unsafe { _ = SetWindowTextW(window, w!("Claudes")) };
+        unsafe { _ = SetWindowTextW(theirs, w!("Theirs")) };
+        // Neither of them is the one it starts in when that's the other.
+        windows_list::bring_to_front(theirs);
+        let mut desk = WinDesk::new(&Settings { own_mouse, mouse_glide: 0, ..Settings::default() }, None).unwrap();
+        desk.observe(false).unwrap();
+        desk.look_around(None).unwrap();
+        let seen = desk.observe(true).unwrap();
+        desk.looked_around();
+        let on = |at: (i32, i32)| on_picture_of(seen.picture.as_ref().unwrap(), at);
+        let (from, to) = (on(windows_list::bounds(window).center()), on(windows_list::bounds(theirs).center()));
+        let taskbar = on((monitor.area.center().0, (monitor.room.bottom + monitor.area.bottom) / 2));
+        let lines =
+            [format!("drag {},{} {},{}", from.0, from.1, to.0, to.1), format!("hover {},{} \"taskbar\"", taskbar.0, taskbar.1)];
+        // Where the left button was let go.
+        let watcher = std::thread::spawn(|| {
+            let (began, mut held) = (Instant::now(), None);
+            loop {
+                let is_down = unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } < 0;
+                match held {
+                    Some(at) if !is_down => return Some(at),
+                    None if began.elapsed() > Duration::from_secs(10) => return None,
+                    _ => held = is_down.then(hands::cursor),
+                }
+                sleep(Duration::from_millis(2));
+            }
+        });
+        for line in lines.iter().take(if monitor.room.bottom < monitor.area.bottom { 2 } else { 1 }) {
+            let action = parse_line(line).unwrap().unwrap().action;
+            desk.needs(&action, &seen);
+            desk.target(&action, &seen);
+            desk.perform(&action, &seen).unwrap_or_else(|problem| panic!("{line}, own mouse {own_mouse}: {problem}"));
+        }
+        sleep(Duration::from_millis(200));
+        assert_eq!(windows_list::title(window), "Pressed the empty part", "own mouse {own_mouse}");
+        let (x, y) = watcher.join().unwrap().expect("something was dragged");
+        let goal = windows_list::bounds(theirs).center();
+        assert!((x - goal.0).abs() <= 3 && (y - goal.1).abs() <= 3, "dropped at {x},{y} and not at {goal:?}, {own_mouse}");
+    }
 }
 
 fn on_picture_of(picture: &kitesurf::screen::Picture, (x, y): (i32, i32)) -> (i32, i32) {

@@ -6,6 +6,7 @@
 
 - Claude can arrange your windows: side by side, in a corner, maximized, minimized, or anywhere with any size
 - It can look at the whole screen, to compare windows. What's off limits is black, and `see_screen` turns this off
+- On that picture it can also use the desktop and the taskbar, and drag from one window into another
 - It can put real pictures on the screen: cut out of what it sees, from a file, or copied. You can drag, resize and delete them like drawings
 - For larger requests it looks things up, puts windows side by side and compares its work before it's done. `go_further` turns this off
 

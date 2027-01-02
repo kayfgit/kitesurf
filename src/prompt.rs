@@ -22,7 +22,7 @@ scroll down 3    scroll what the mouse is over in the window (up, down, left, ri
 wait 10          wait until something new has come up or what was moving has stopped, at most 10 seconds. It ends by itself, so give it plenty of time, such as 30 if it can take a while
 wait 10 until "Results"  wait until the window says that, at most 10 seconds
 look             get a picture of the window; without a list of controls you always get one
-look screen      get a picture of the whole screen with every window on it, to compare things or to see how they're arranged; with several monitors also look M2
+look screen      get a picture of the whole screen with every window on it, to compare things, to drag from one window to another, or to use the desktop or the taskbar; with several monitors also look M2
 click X,Y "Save"  press a point on the last picture; X and Y are where you see it, in pixels; always with the name of what's there
 draw NAME KIND POINTS COLOR fill COLOR size N  draw on the screen, over everything; how is explained below
 scale house 1.25  make something you've drawn bigger, or smaller below 1
@@ -139,7 +139,7 @@ impl Talk {
 fn about_pictures(seen: &Observation) -> String {
     let mut out = count_pictures(seen);
     if seen.shows_all && seen.picture.is_some() {
-        out += "This time the picture shows the whole monitor. Points on it count for every window in it, and a click goes on in the one it's in. The list is only about the window in front.\n";
+        out += "This time the picture shows the whole monitor. Points on it count for every window in it, also for the desktop and the taskbar, and a click goes on in the one it's in. The list is only about the window in front.\n";
     }
     out
 }

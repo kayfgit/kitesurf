@@ -150,6 +150,19 @@ pub fn every() -> Vec<HWND> {
     all().into_iter().filter(is_app).collect()
 }
 
+/// Whether it's the desktop, the taskbar, or what the arrow next to the clock shows.
+pub fn is_shell(window: HWND) -> bool {
+    const SHELL: [&str; 6] = [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+    ];
+    SHELL.contains(&class(window).as_str())
+}
+
 /// Whether what's in it is made with the newer controls that Microsoft calls Windows UI.
 pub fn is_windows_ui(window: HWND) -> bool {
     unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
