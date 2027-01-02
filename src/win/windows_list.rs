@@ -2,8 +2,11 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, HWND, LPARAM, POINT, RECT, SetLastError, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::{
@@ -12,9 +15,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetClientRect, GetDlgItem, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
+    IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SW_RESTORE,
+    SendMessageTimeoutW, SetForegroundWindow, ShowWindow, ShowWindowAsync, WM_NULL, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -129,11 +133,17 @@ pub fn open() -> Vec<HWND> {
     windows
 }
 
+/// The desktop, and what newer apps show their menus and dialogs in.
+const IS_NONE: [&str; 2] = ["Progman", "Microsoft.UI.Content."];
+
 /// All of them.
 pub fn every() -> Vec<HWND> {
     let is_app = |window: &HWND| unsafe {
         let style = GetWindowLongPtrW(*window, GWL_EXSTYLE) as u32;
-        style & WS_EX_TOOLWINDOW.0 == 0 && !is_ours(*window) && !title(*window).is_empty() && class(*window) != "Progman"
+        style & WS_EX_TOOLWINDOW.0 == 0
+            && !is_ours(*window)
+            && !title(*window).is_empty()
+            && !IS_NONE.iter().any(|start| class(*window).starts_with(start))
     };
     all().into_iter().filter(is_app).collect()
 }
@@ -196,13 +206,36 @@ pub fn is_minimized(window: HWND) -> bool {
     unsafe { IsIconic(window) }.as_bool()
 }
 
+/// Whether an app still takes what Windows tells it, within this time. Most of what one does with a window waits for
+/// that, also forever.
+pub fn responds(window: HWND, patience: Duration) -> bool {
+    let (patience, nothing) = (patience.as_millis() as u32, (WPARAM(0), LPARAM(0)));
+    unsafe {
+        if IsHungAppWindow(window).as_bool() {
+            return false;
+        }
+        SetLastError(ERROR_SUCCESS);
+        let answer = SendMessageTimeoutW(window, WM_NULL, nothing.0, nothing.1, SMTO_ABORTIFHUNG, patience, None);
+        // Those of an administrator don't let anyone ask.
+        answer.0 != 0 || GetLastError() != ERROR_TIMEOUT && !IsHungAppWindow(window).as_bool()
+    }
+}
+
+/// Long enough for an app that's only busy drawing.
+pub const MOMENT: Duration = Duration::from_millis(400);
+
 pub fn bring_to_front(window: HWND) -> bool {
     unsafe {
+        let frozen = !responds(window, MOMENT);
         if IsIconic(window).as_bool() {
-            _ = ShowWindow(window, SW_RESTORE);
+            _ = if frozen { ShowWindowAsync(window, SW_RESTORE) } else { ShowWindow(window, SW_RESTORE) };
         }
         if SetForegroundWindow(window).as_bool() && GetForegroundWindow() == window {
             return true;
+        }
+        // Joined with one that's frozen, this would freeze too.
+        if frozen || !responds(GetForegroundWindow(), MOMENT) {
+            return GetForegroundWindow() == window;
         }
         // Windows only lets the program in front hand over, so join its input for a moment.
         let (ours, theirs) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));

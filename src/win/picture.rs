@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::overlay;
-use super::windows_list::bounds;
+use super::windows_list::{MOMENT, bounds, responds};
 use crate::film::Shot;
 use crate::screen::{Picture, Rect};
 use crate::watch::light;
@@ -209,7 +209,7 @@ pub fn printed(windows: &[HWND], area: Rect, width: i32, height: i32) -> Option<
         let place = Rect::from(rect);
         let one = Canvas::new(place.width(), place.height())?;
         unsafe {
-            if PrintWindow(*window, one.0, EVERYTHING).as_bool() {
+            if responds(*window, MOMENT) && PrintWindow(*window, one.0, EVERYTHING).as_bool() {
                 let (x, y) = (place.left - area.left, place.top - area.top);
                 _ = BitBlt(whole.0, x, y, place.width(), place.height(), Some(one.0), 0, 0, SRCCOPY);
             }

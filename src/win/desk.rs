@@ -125,6 +125,9 @@ enum Way {
     Hands,
 }
 
+/// How long an app may be busy before Claude hears that it doesn't respond.
+const PATIENCE: Duration = Duration::from_secs(3);
+
 /// Whether a window lists nothing but its title bar.
 fn is_blank(window: HWND, controls: &[Control]) -> bool {
     let inside = open_windows::inside(window);
@@ -176,6 +179,7 @@ impl WinDesk {
     pub fn wake(&mut self) {
         if let Some(window) = open_windows::front()
             && !self.is_off_limits(window)
+            && open_windows::responds(window, open_windows::MOMENT)
         {
             self.reader.page_is_listed(window);
         }
@@ -268,6 +272,9 @@ impl WinDesk {
         // One that paints everything itself has nothing in it that would listen for it.
         let is_deaf = |to: HWND| to == main && !browser && is_blank(main, &seen.controls);
         let messages = |to: Option<HWND>| to.filter(|to| listens && !is_deaf(*to)).map(Way::Messages);
+        if uses_window(action) && !open_windows::responds(main, open_windows::MOMENT) {
+            return Way::Hands;
+        }
         let way = match action {
             Action::Switch(_) | Action::Place(..) | Action::Wait(_) => Some(Way::Nothing),
             // Messages can't hold a key, and only the real mouse has a middle button everywhere.
@@ -482,6 +489,9 @@ impl WinDesk {
         };
         if self.is_off_limits(window) {
             return Err("that window is off limits".into());
+        }
+        if !open_windows::responds(window, PATIENCE) {
+            return Err("the app isn't responding".into());
         }
         let theirs = open_windows::front();
         match room {
@@ -898,12 +908,20 @@ impl WinDesk {
         }
         seen.app = open_windows::program(window);
         seen.title = open_windows::title(window);
+        if !open_windows::responds(window, PATIENCE) {
+            note!("window", "{} doesn't respond", about(window));
+            let whole = || picture::take(open_windows::bounds(window), &Source::Screen(self.ours));
+            (seen.frozen, seen.shows_all) = (true, everything.is_some());
+            seen.picture = everything.or_else(whole);
+            return Ok(seen);
+        }
         self.wait_for_page(window);
         let popups = open_windows::popups(window);
         let area = popups.iter().fold(open_windows::bounds(window), |area, popup| area.union(open_windows::bounds(*popup)));
         let (controls, elements) = self.list(window, area, popups.is_empty());
         self.elements = elements;
         seen.controls = tidy(controls, area);
+        seen.place = Some((window.0 as isize, area, popups.len()));
         if everything.is_some() {
             (seen.shows_all, seen.picture) = (true, everything);
         } else if picture || seen.is_bare() {
@@ -985,7 +1003,11 @@ impl Desk for WinDesk {
         self.uncover()?;
         // It may be waiting for something to come up.
         self.blank = None;
-        self.read(false)
+        let seen_around = self.seen_around;
+        let seen = self.read(false);
+        // Claude still goes by the picture it has.
+        self.seen_around = seen_around;
+        seen
     }
 
     fn target(&mut self, action: &Action, seen: &Observation) -> Target {
@@ -1002,6 +1024,7 @@ impl Desk for WinDesk {
         let window = self.window().unwrap_or_default();
         let field = self.own.as_ref().and_then(|own| own.field.as_ref()).filter(|_| !matches!(way, Way::Hands));
         let focus = match action {
+            _ if !open_windows::responds(window, open_windows::MOMENT) => Default::default(),
             _ if matches!(action, Action::Type(_) | Action::Key(_)) || action.held().chords().next().is_some() => {
                 field.map_or_else(|| self.reader.focus(), |field| self.reader.focus_on(field))
             }
@@ -1035,6 +1058,12 @@ impl Desk for WinDesk {
 
     fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String> {
         let way = self.own.as_mut().and_then(|own| own.way.take());
+        if let (Action::Type(_), Some(window)) = (action, self.window())
+            && !open_windows::responds(window, PATIENCE)
+        {
+            // It would all come out later, wherever the keyboard is by then. Nobody knows either if it's a password field.
+            return Err("the app isn't responding".into());
+        }
         self.acted |= uses_window(action) || matches!(action, Action::Open(..) | Action::Switch(_) | Action::Place(..));
         if let Some(own) = &mut self.own {
             own.front = own.front.or_else(open_windows::front);

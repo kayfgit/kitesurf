@@ -61,6 +61,8 @@ unsafe extern "system" fn on_game_message(window: HWND, message: u32, wparam: WP
                 return DefWindowProcW(window, message, wparam, lparam);
             }
             WM_LBUTTONDOWN => {}
+            // It never comes back from this.
+            WM_RBUTTONDOWN => sleep(Duration::from_secs(60)),
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(window, message, wparam, lparam),
         }
@@ -117,6 +119,49 @@ fn plays_a_game_that_only_knows_the_real_mouse() {
     assert_eq!(windows_list::title(window), "Game: jumped");
     assert_ne!(needs, Needs::Nothing, "the user has to let go of the mouse for it");
     assert!(took < Duration::from_millis(350), "it doesn't ask that slow window again at once: {took:?}");
+}
+
+/// Like an app that stopped responding: nothing may wait for it, and Claude hears what's wrong.
+#[test]
+#[ignore = "uses the screen"]
+fn a_frozen_app_freezes_nothing_else() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return if title == "Game" { show_game() } else { show_window(&title) };
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let (_theirs, theirs) = Window::open("Theirs", "a_frozen_app_freezes_nothing_else");
+    let (_game, window) = Window::open("Game", "a_frozen_app_freezes_nothing_else");
+    windows_list::bring_to_front(window);
+    let mut desk = WinDesk::new(&Settings { own_mouse: true, ..Settings::default() }, None).unwrap();
+    let seen = desk.observe(true).unwrap();
+    assert!(!seen.frozen && seen.title.starts_with("Game"), "{}", seen.title);
+    unsafe { PostMessageW(Some(window), WM_RBUTTONDOWN, WPARAM(0), LPARAM(0)) }.unwrap();
+    sleep(Duration::from_millis(300));
+
+    let timed = |what: &str, began: Instant| {
+        println!("{what}: {:?}", began.elapsed());
+        assert!(began.elapsed() < Duration::from_secs(5), "{what} waited for it");
+    };
+    let began = Instant::now();
+    let seen = desk.observe(true).unwrap();
+    timed("looking", began);
+    assert!(seen.frozen && seen.picture.is_some() && seen.describe().contains("isn't responding"), "{}", seen.describe());
+    for line in ["click 300,200 \"target\"", "type hello", "place front left", "place front away"] {
+        let (action, began) = (parse_line(line).unwrap().unwrap().action, Instant::now());
+        desk.needs(&action, &seen);
+        desk.target(&action, &seen);
+        println!("{:?}", desk.perform(&action, &seen));
+        timed(line, began);
+    }
+    let began = Instant::now();
+    windows_list::bring_to_front(theirs);
+    windows_list::bring_to_front(window);
+    timed("switching", began);
+    let began = Instant::now();
+    desk.observe(true).unwrap();
+    drop(desk);
+    timed("the end", began);
 }
 
 fn show_window(title: &str) {

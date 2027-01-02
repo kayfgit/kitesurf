@@ -151,6 +151,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `film_pictures` | `6` | How many small pictures Claude gets of what happened while it wasn't looking, up to 9. `0` turns the watching off |
 | `go_further` | `on` | For larger requests, Claude looks things up, arranges windows and compares its work before it's done. `off` does only what you asked for, in as few steps as possible |
 | `plan_ahead` | `5` | How many seconds Kitesurf waits for a button that Claude named before it was there. `0` makes Claude look at each window first |
+| `most_looks` | `150` | How many times Claude may look and go on in one request before Kitesurf stops it |
 | `wait_still` | `3` | After how many seconds a wait ends if Claude's last action changed nothing on the screen. `0` turns that off |
 | `drawing_speed` | `100` | How fast it draws, in percent, from `10` to `1000`. `0` shows everything at once |
 | `drawing_touch` | `on` | Lets you move and change drawings with the mouse. `off` lets every click through to what's below |

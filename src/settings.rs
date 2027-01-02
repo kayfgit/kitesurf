@@ -71,6 +71,8 @@ pub struct Settings {
     pub film_pictures: u32,
     /// How many seconds it waits for something Claude names before it's there. Without them, Claude can't.
     pub plan_ahead: u32,
+    /// Answers of Claude in one request.
+    pub most_looks: u32,
     /// After so many seconds, a wait ends if what was done before it changed nothing.
     pub wait_still: u32,
     pub drawing_speed: u32,
@@ -137,6 +139,7 @@ impl Default for Settings {
             pause_time: 1000,
             film_pictures: 6,
             plan_ahead: 5,
+            most_looks: 150,
             wait_still: 3,
             drawing_speed: 100,
             drawing_touch: true,
@@ -354,6 +357,13 @@ pub const ALL: &[Setting] = &[
         number(0, 30, (15, 1), "s", "Off"),
         "Plan ahead",
         "Claude can name a button before it's there, and Kitesurf presses it as soon as it comes up. That saves asking Claude again after each window. This is how long it waits for one. When it's off, Claude looks at each window first.",
+    ),
+    setting(
+        Page::General,
+        "most_looks",
+        number(10, 500, (150, 10), "", ""),
+        "Longest request",
+        "How many times Claude may look and go on before Kitesurf stops a request. More lets it finish larger ones, and one that goes wrong uses more of your plan.",
     ),
     setting(
         Page::General,
@@ -716,6 +726,7 @@ impl Settings {
             "hold_longest" => self.hold_longest = number()?,
             "film_pictures" => self.film_pictures = number()?,
             "plan_ahead" => self.plan_ahead = number()?,
+            "most_looks" => self.most_looks = number()?,
             "wait_still" => self.wait_still = number()?,
             "box_place" => {
                 let known = PLACES.iter().find(|(name, _)| *name == value.to_lowercase()).map(|(_, place)| *place);
@@ -786,6 +797,7 @@ impl Settings {
             "hold_longest" => self.hold_longest.to_string(),
             "film_pictures" => self.film_pictures.to_string(),
             "plan_ahead" => self.plan_ahead.to_string(),
+            "most_looks" => self.most_looks.to_string(),
             "wait_still" => self.wait_still.to_string(),
             "box_place" => match self.box_place {
                 Place::At(x, y) => format!("{x},{y}"),
@@ -1081,6 +1093,7 @@ mod tests {
             pause_time: 0,
             film_pictures: 3,
             plan_ahead: 12,
+            most_looks: 60,
             wait_still: 0,
             drawing_speed: 250,
             drawing_touch: false,

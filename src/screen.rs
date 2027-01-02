@@ -228,6 +228,9 @@ pub struct Observation {
     pub windows: Vec<String>,
     pub monitors: Monitors,
     pub picture: Option<Picture>,
+    /// Which window this is, where, and with how many others over it. Points on a picture of it count for as long as
+    /// that's the same.
+    pub place: Option<(isize, Rect, usize)>,
     /// The picture is of a whole monitor, and not only of the window.
     pub shows_all: bool,
     /// Another from a moment earlier, if the screen keeps changing, so that Claude can see how.
@@ -238,6 +241,8 @@ pub struct Observation {
     pub drawing: String,
     /// The window in front is one Kitesurf doesn't look at.
     pub off_limits: bool,
+    /// The app doesn't respond, so nobody knows what's in its window.
+    pub frozen: bool,
 }
 
 /// Enough for any normal window, while keeping each step small.
@@ -385,6 +390,9 @@ impl Observation {
         }
         let here = self.monitors.on(Some(&self.monitors.front));
         _ = writeln!(out, "In front: \"{}\" ({}){here}", one_line(&self.title), self.app);
+        if self.frozen {
+            out.push_str("This app isn't responding, so it takes no clicks or keys right now. Wait first: it may only be busy. Closing it would lose what isn't saved in it.\n");
+        }
         for (index, control) in self.controls.iter().enumerate() {
             _ = write!(out, "[{}] {} \"{}\"", index + 1, control.role.word(), control.name);
             if !control.value.is_empty() {
