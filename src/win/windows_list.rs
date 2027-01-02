@@ -14,10 +14,10 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetClientRect, GetDlgItem, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
-    IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SW_RESTORE,
-    SendMessageTimeoutW, SetForegroundWindow, ShowWindow, ShowWindowAsync, WM_NULL, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetClientRect, GetDlgItem, GetForegroundWindow,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
+    IsWindow, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG,
+    SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, ShowWindowAsync, WM_NULL, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
@@ -134,7 +134,9 @@ pub fn open() -> Vec<HWND> {
 }
 
 /// The desktop, and what newer apps show their menus and dialogs in.
-const IS_NONE: [&str; 2] = ["Progman", "Microsoft.UI.Content."];
+const IS_NONE: [&str; 2] = ["Progman", WINDOWS_UI];
+/// The class of the parts that Windows UI shows itself in starts with this.
+const WINDOWS_UI: &str = "Microsoft.UI.Content.";
 
 /// All of them.
 pub fn every() -> Vec<HWND> {
@@ -146,6 +148,22 @@ pub fn every() -> Vec<HWND> {
             && !IS_NONE.iter().any(|start| class(*window).starts_with(start))
     };
     all().into_iter().filter(is_app).collect()
+}
+
+/// Whether what's in it is made with the newer controls that Microsoft calls Windows UI.
+pub fn is_windows_ui(window: HWND) -> bool {
+    unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
+        let is_one = class(window).starts_with(WINDOWS_UI);
+        if is_one {
+            unsafe { *(found.0 as *mut bool) = true };
+        }
+        (!is_one).into()
+    }
+    let mut found = class(window).starts_with(WINDOWS_UI);
+    if !found {
+        unsafe { _ = EnumChildWindows(Some(window), Some(look), LPARAM((&raw mut found) as isize)) };
+    }
+    found
 }
 
 /// Menus and other small windows an app shows over its main one.

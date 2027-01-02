@@ -27,6 +27,11 @@
 - Clicks and keys now work in games. They were shorter than a game can notice, and some games only got a message they ignore
 - On a screen that always moves, one click held back for nothing is enough, and looking at a slow game takes a second less
 - Text typed right after clicking a field no longer gets lost in some apps
+- Claude can do many steps in one answer again when it picks things by name in between, such as a color for each shape
+- Kitesurf no longer freezes along with an app that stops responding, and tells Claude about it
+- A request can take up to 150 looks at the screen instead of 40. `most_looks` changes that
+- Looking at Paint's color window made Paint freeze for good. Other apps built with the same Microsoft controls could freeze too
+- Claude can open an app by the name of its program, such as mspaint
 - Clicks and drags were sometimes held back although nothing had changed: a picture of the screen can come out with black rows across it. Kitesurf notices that now and takes it again, so Claude doesn't get such pictures either
 - After pointing at a place, Kitesurf goes on from there even if that changed how it looks, such as a game that draws a line to the mouse
 - It looks again before it holds a click or drag back, so a flicker on the screen no longer gets in the way

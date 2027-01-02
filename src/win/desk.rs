@@ -545,7 +545,8 @@ impl WinDesk {
             run(page)?;
         } else {
             let installed = self.installed.get_or_insert_with(Installed::list);
-            let index = find(name, &installed.names).ok_or("no installed app has that name")?;
+            let index = find(name, &installed.names).or_else(|| installed.by_program(name));
+            let index = index.ok_or("no installed app has that name")?;
             note!("open", "the app {}", installed.names[index]);
             installed.open(index)?;
             id = installed.id(index).to_owned();
