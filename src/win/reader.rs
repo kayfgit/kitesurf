@@ -1,8 +1,12 @@
 //! Reads a window's controls through UI Automation, the way screen readers do. That's far lighter than
 //! looking at pictures, and gives exact places and names.
 
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
 use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
 use windows::Win32::UI::Accessibility::*;
 use windows::core::{BSTR, Interface, Result};
@@ -38,6 +42,9 @@ pub struct Reader {
     wanted: IUIAutomationCondition,
     page: IUIAutomationCondition,
     details: IUIAutomationCacheRequest,
+    /// What's needed on the way from one to the next.
+    steps: IUIAutomationCacheRequest,
+    walker: IUIAutomationTreeWalker,
 }
 
 /// What has the keyboard.
@@ -84,7 +91,11 @@ impl Reader {
             ] {
                 details.AddProperty(property)?;
             }
-            Ok(Self { automation, wanted, page, details })
+            let steps = details.Clone()?;
+            steps.AddProperty(UIA_IsOffscreenPropertyId)?;
+            steps.AddProperty(UIA_IsEnabledPropertyId)?;
+            let walker = automation.ControlViewWalker()?;
+            Ok(Self { automation, wanted, page, details, steps, walker })
         }
     }
 
@@ -100,6 +111,18 @@ impl Reader {
 
     fn read_one(&self, window: HWND, controls: &mut Vec<Control>, elements: &mut Vec<IUIAutomationElement>) -> Result<()> {
         unsafe {
+            if windows_::is_windows_ui(window) {
+                let root = self.automation.ElementFromHandleBuildCache(window, &self.steps)?;
+                let mut found = Vec::new();
+                self.walk(&root, &mut Walk::new(), &mut found);
+                for element in found {
+                    if let Some(control) = control(&element, elements.len()) {
+                        controls.push(control);
+                        elements.push(element);
+                    }
+                }
+                return Ok(());
+            }
             let root = self.automation.ElementFromHandle(window)?;
             let found = root.FindAllBuildCache(TreeScope_Descendants, &self.wanted, &self.details)?;
             for index in 0..found.Length()? {
@@ -111,6 +134,23 @@ impl Reader {
             }
         }
         Ok(())
+    }
+
+    /// Everything in it that's wanted, step by step. In apps made with Windows' own newer controls, a list with the same
+    /// thing in it twice says that the one after it is the first again. Asked for all at once, such an app never comes
+    /// to an end, and freezes for good.
+    fn walk(&self, parent: &IUIAutomationElement, walk: &mut Walk, found: &mut Vec<IUIAutomationElement>) {
+        let mut next = unsafe { self.walker.GetFirstChildElementBuildCache(parent, &self.steps) };
+        while let Ok(element) = next {
+            if !walk.goes_on(unsafe { runtime_id(&element) }) {
+                return;
+            }
+            if is_wanted(&element) {
+                found.push(element.clone());
+            }
+            self.walk(&element, walk, found);
+            next = unsafe { self.walker.GetNextSiblingElementBuildCache(&element, &self.steps) };
+        }
     }
 
     /// Whether a browser has listed what's on its page yet. Asking is also what makes it start.
@@ -130,6 +170,49 @@ impl Reader {
     /// The same for a field that has the keyboard only within its own window.
     pub fn focus_on(&self, field: &IUIAutomationElement) -> Focus {
         described(unsafe { field.BuildUpdatedCache(&self.details) })
+    }
+}
+
+/// What has been seen on the way through a window.
+struct Walk {
+    seen: HashSet<Vec<i32>>,
+    began: Instant,
+}
+
+impl Walk {
+    fn new() -> Self {
+        Self { seen: HashSet::new(), began: Instant::now() }
+    }
+
+    /// Whether there's any sense in going on after this one: it wasn't there before, and there's time left.
+    fn goes_on(&mut self, id: Option<Vec<i32>>) -> bool {
+        const MOST: usize = 3000;
+        const LONGEST: Duration = Duration::from_secs(2);
+        id.is_some_and(|id| self.seen.insert(id)) && self.seen.len() < MOST && self.began.elapsed() < LONGEST
+    }
+}
+
+unsafe fn runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
+    let id = unsafe { element.GetRuntimeId() }.ok()?;
+    let numbers = unsafe {
+        let (first, last) = (SafeArrayGetLBound(id, 1).ok()?, SafeArrayGetUBound(id, 1).ok()?);
+        let number = |at: i32| {
+            let mut number = 0i32;
+            SafeArrayGetElement(id, &at, (&raw mut number).cast()).ok().map(|()| number)
+        };
+        (first..=last).map(number).collect::<Option<Vec<_>>>()
+    };
+    unsafe { _ = SafeArrayDestroy(id) };
+    numbers.filter(|numbers| !numbers.is_empty())
+}
+
+/// The same as the condition that other windows look for by themselves.
+fn is_wanted(element: &IUIAutomationElement) -> bool {
+    unsafe {
+        let is_kind = element.CachedControlType().is_ok_and(|kind| ROLES.iter().any(|(wanted, _)| *wanted == kind));
+        is_kind
+            && element.CachedIsOffscreen().is_ok_and(|is| !is.as_bool())
+            && element.CachedIsEnabled().is_ok_and(|is| is.as_bool())
     }
 }
 
@@ -205,5 +288,18 @@ fn control(element: &IUIAutomationElement, source: usize) -> Option<Control> {
             focused: element.CachedHasKeyboardFocus().is_ok_and(|is| is.as_bool()),
             source,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn going_through_a_window_ends_where_it_repeats() {
+        let mut walk = Walk::new();
+        assert!(walk.goes_on(Some(vec![42, 1])) && walk.goes_on(Some(vec![42, 2])));
+        assert!(!walk.goes_on(Some(vec![42, 2])), "it's the one after itself");
+        assert!(!walk.goes_on(None), "one that doesn't say which it is could be any");
     }
 }

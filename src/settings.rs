@@ -71,11 +71,17 @@ pub struct Settings {
     pub film_pictures: u32,
     /// How many seconds it waits for something Claude names before it's there. Without them, Claude can't.
     pub plan_ahead: u32,
+    /// Answers of Claude in one request.
+    pub most_looks: u32,
     /// After so many seconds, a wait ends if what was done before it changed nothing.
     pub wait_still: u32,
     pub drawing_speed: u32,
     /// The user can move, turn and resize drawings, instead of clicking through them.
     pub drawing_touch: bool,
+    /// Claude does more than the least it takes, such as looking things up and comparing.
+    pub go_further: bool,
+    /// Claude may look at a whole monitor, with everything on it.
+    pub see_screen: bool,
     pub box_place: Place,
     pub box_drag: bool,
     pub box_width: u32,
@@ -133,9 +139,12 @@ impl Default for Settings {
             pause_time: 1000,
             film_pictures: 6,
             plan_ahead: 5,
+            most_looks: 150,
             wait_still: 3,
             drawing_speed: 100,
             drawing_touch: true,
+            go_further: true,
+            see_screen: true,
             box_place: Place::Bottom,
             box_drag: true,
             box_width: 560,
@@ -337,10 +346,24 @@ pub const ALL: &[Setting] = &[
     ),
     setting(
         Page::General,
+        "go_further",
+        Kind::Switch,
+        "Go further",
+        "For larger requests, Claude looks things up, puts windows side by side and compares its work before it's done. That takes longer and uses more of your plan. When it's off, it does only what you asked for, in as few steps as it can.",
+    ),
+    setting(
+        Page::General,
         "plan_ahead",
         number(0, 30, (15, 1), "s", "Off"),
         "Plan ahead",
         "Claude can name a button before it's there, and Kitesurf presses it as soon as it comes up. That saves asking Claude again after each window. This is how long it waits for one. When it's off, Claude looks at each window first.",
+    ),
+    setting(
+        Page::General,
+        "most_looks",
+        number(10, 500, (150, 10), "", ""),
+        "Longest request",
+        "How many times Claude may look and go on before Kitesurf stops a request. More lets it finish larger ones, and one that goes wrong uses more of your plan.",
     ),
     setting(
         Page::General,
@@ -391,6 +414,13 @@ pub const ALL: &[Setting] = &[
         Kind::Text,
         "Off limits",
         "Programs Claude may never see or use, such as bank.exe. Password managers always are.",
+    ),
+    setting(
+        Page::Safety,
+        "see_screen",
+        Kind::Switch,
+        "See the whole screen",
+        "Claude can look at everything on a monitor when it needs to, such as to compare two windows. What's off limits is black. When it's off, it only sees the window it works in.",
     ),
     setting(
         Page::Mouse,
@@ -696,6 +726,7 @@ impl Settings {
             "hold_longest" => self.hold_longest = number()?,
             "film_pictures" => self.film_pictures = number()?,
             "plan_ahead" => self.plan_ahead = number()?,
+            "most_looks" => self.most_looks = number()?,
             "wait_still" => self.wait_still = number()?,
             "box_place" => {
                 let known = PLACES.iter().find(|(name, _)| *name == value.to_lowercase()).map(|(_, place)| *place);
@@ -710,6 +741,8 @@ impl Settings {
                 self.drawing_speed = if speed == 0 { 0 } else { speed.max(10) };
             }
             "drawing_touch" => self.drawing_touch = is_on(value)?,
+            "go_further" => self.go_further = is_on(value)?,
+            "see_screen" => self.see_screen = is_on(value)?,
             "box_width" => self.box_width = number()?,
             "box_height" => self.box_height = number()?,
             "box_size" => self.box_size = number()?,
@@ -764,6 +797,7 @@ impl Settings {
             "hold_longest" => self.hold_longest.to_string(),
             "film_pictures" => self.film_pictures.to_string(),
             "plan_ahead" => self.plan_ahead.to_string(),
+            "most_looks" => self.most_looks.to_string(),
             "wait_still" => self.wait_still.to_string(),
             "box_place" => match self.box_place {
                 Place::At(x, y) => format!("{x},{y}"),
@@ -775,6 +809,8 @@ impl Settings {
             "pause_time" => self.pause_time.to_string(),
             "drawing_speed" => self.drawing_speed.to_string(),
             "drawing_touch" => on_off(self.drawing_touch),
+            "go_further" => on_off(self.go_further),
+            "see_screen" => on_off(self.see_screen),
             "box_width" => self.box_width.to_string(),
             "box_height" => self.box_height.to_string(),
             "box_size" => self.box_size.to_string(),
@@ -847,7 +883,7 @@ impl Settings {
         let waits_less = (before.pause_mouse && !self.pause_mouse)
             || (before.pause_keyboard && !self.pause_keyboard)
             || self.pause_time < before.pause_time;
-        asks_less || forgets || waits_less
+        asks_less || forgets || waits_less || (self.see_screen && !before.see_screen)
     }
 
     /// What a setting would be after `set NAME VALUE` from Claude, as it's written in the file. Besides what the
@@ -1057,9 +1093,12 @@ mod tests {
             pause_time: 0,
             film_pictures: 3,
             plan_ahead: 12,
+            most_looks: 60,
             wait_still: 0,
             drawing_speed: 250,
             drawing_touch: false,
+            go_further: false,
+            see_screen: false,
             box_place: Place::At(-400, 1010),
             box_drag: false,
             box_width: 800,
@@ -1246,6 +1285,8 @@ mod tests {
         for (name, value) in [("off_limits", "Bank.exe, other.exe"), ("model", "claude-opus-5-6"), ("box_color", "white")] {
             assert!(!with(name, value).protects_less_than(&now), "{name} {value}");
         }
+        let hidden = with("see_screen", "off");
+        assert!(now.protects_less_than(&hidden) && !hidden.protects_less_than(&now));
         let off = with("safe_mode", "off");
         assert!(!Settings { ask_before: vec![Risk::Money], ..off.clone() }.protects_less_than(&off), "nothing asks already");
     }

@@ -9,6 +9,7 @@ use crate::settings;
 const SYSTEM: &str = r#"You control a Windows PC for its user. Each message lists the controls of the window in front. Answer only with actions, one per line, nothing else:
 open NAME        open an app by name, a web address, or a page of the Windows settings, such as ms-settings:display
 switch W2        bring an open window to the front
+place W2 left    put an open window along a side of the screen, over the others and with that size, so that two or more can be seen at once: left, right, top, bottom, middle, topleft, bottomright and so on. With how many percent of the screen: place W2 left 30. front instead of W2 is the window you're in, such as one you've just opened. You stay in that one when you put another next to it. Also: place W2 full to maximize it, place W2 away to minimize it, or place W2 X,Y X,Y for two opposite corners on the whole screen
 click 12 "Save"  press control 12, "Save"; always both, copied from its line in the list (also: doubleclick, rightclick, middleclick). With a key: click 12 "Save" holding ctrl (or shift, alt), such as to select several
 click "Save"     press what isn't in the list yet, but will be after the lines before this one; it's pressed as soon as it's there. Only its exact name, without a number (also: doubleclick, rightclick, hover)
 hover 12 "File"  only point at it and stay there, for menus and tips that show up under the mouse; also: hover X,Y "File"
@@ -21,6 +22,7 @@ scroll down 3    scroll what the mouse is over in the window (up, down, left, ri
 wait 10          wait until something new has come up or what was moving has stopped, at most 10 seconds. It ends by itself, so give it plenty of time, such as 30 if it can take a while
 wait 10 until "Results"  wait until the window says that, at most 10 seconds
 look             get a picture of the window; without a list of controls you always get one
+look screen      get a picture of the whole screen with every window on it, to compare things, to drag from one window to another, or to use the desktop or the taskbar; with several monitors also look M2
 click X,Y "Save"  press a point on the last picture; X and Y are where you see it, in pixels; always with the name of what's there
 draw NAME KIND POINTS COLOR fill COLOR size N  draw on the screen, over everything; how is explained below
 scale house 1.25  make something you've drawn bigger, or smaller below 1
@@ -62,12 +64,14 @@ Rules:
 - Kinds of draw: line, curve and arrow go through points; shape and blob (a smooth shape) are closed; rect and oval take two opposite corners; circle its middle and radius; text its middle and "WORDS". Then, if needed: a color for the line, fill COLOR for the inside, size N for the thickness of the line or the height of letters.
 - Points are of the whole screen. For a point on the picture, write p before it. The list doesn't say where controls are, so to mark one, always write around 12 "Save" instead of points: draw tip circle around 12 "Save" red, or draw tip arrow around 12 "Save", or for words next to it, draw tip.words text "WORDS" around 12 "Save"
 - Name all parts of one thing alike, as in house.roof, but give what isn't part of it, like a sun, a name of its own. Draw from back to front. Draw the largest part first, and work out the points of every later part from its numbers, so that they fit together. What's the same on both sides needs the same distance from the middle. Make it large enough to see, and in the middle unless there's a reason. Write no names or labels unless asked. Don't cover what's drawn already, and leave the lowest 200 pixels free.
+- To put a real picture on the screen, such as one you found in the browser, so that it stays next to what you or the user work on: draw NAME image, then two opposite corners of where it goes, then what it is. That's either two opposite corners on the last picture, each with p before it, to cut that part out of it; or the full path of a file on this PC in quotes, which can start with %USERPROFILE%; or clipboard, for what was copied last. It keeps its proportions.
 - To change a drawing, use scale, move, turn, color, outline, fill or erase, and never draw it again. "It" is what you drew last. Parts keep their places in it when it changes. To add something, go by the numbers in the list of what's drawn.
 - An answer to read on the screen is one text of at most a few short lines, in white letters on a black card: draw note text X,Y "WORDS" white fill black. \n starts a new line.
 - Kitesurf is the app the user talks to you through, in a small box over the other windows. "You", "yourself" and "your box" mean Kitesurf, whose settings are never on the screen: change them with set, and never open anything for that. They are: {settings}, startup on/off. COLOR is a name such as red, or #00aaff. A number can also be more or less than now, as in set box_width +60, and normal brings back what it was at first. "A white box" is box_color white; box_text and box_border_color then fit by themselves. Round corners are box_corners, and the kite is box_icon.
 - To move your box, use set box_place top, middle or bottom, or set box_place X,Y for the middle of its edge on the screen, or set box_place by X,Y to move it by this much; negative is left and up. Change settings only when the user asks for it.
 - Write to the user in the language of their request, even when the screen or their windows are in another.
-- Do only what was asked. When it's done, or was already the case, say done. If something fails twice, try another way or ask."#;
+- You can do everything on this PC that a person at it can. Do what was asked the way someone would who is good at it and cares how it turns out, and use whatever helps with that. Before you make something that has a model in the real world or online, such as a person, a thing, a place or a style, look at a picture of it in the browser first, also if you think you know it, and keep that in sight next to your work: with draw NAME image, or its window beside yours. Also look up what you aren't sure about. Before you say done, compare what you made with it in one picture, and correct what's off. Leave the user with something they can see and use: what you went by, or how it turned out, next to it. What's small stays small: one click or a short question needs none of this.
+- Never change, send, buy, delete or install something they didn't ask for. When it's done, or was already the case, say done. If something fails twice, try another way or ask."#;
 
 pub fn system() -> String {
     SYSTEM.replace("{settings}", &settings::names())
@@ -133,6 +137,14 @@ impl Talk {
 }
 
 fn about_pictures(seen: &Observation) -> String {
+    let mut out = count_pictures(seen);
+    if seen.shows_all && seen.picture.is_some() {
+        out += "This time the picture shows the whole monitor. Points on it count for every window in it, also for the desktop and the taskbar, and a click goes on in the one it's in. The list is only about the window in front.\n";
+    }
+    out
+}
+
+fn count_pictures(seen: &Observation) -> String {
     if let (Some(now), Some(missed)) = (&seen.picture, &seen.missed) {
         let ago = missed.ago.iter().map(|ago| format!("{}.{}", ago / 10, ago % 10)).collect::<Vec<_>>().join(", ");
         let still = if seen.earlier.is_some() { "and is still changing" } else { "and has come to rest" };
@@ -174,7 +186,7 @@ mod tests {
     #[test]
     fn the_prompt_teaches_real_actions() {
         let examples = SYSTEM.lines().skip(1).take_while(|line| !line.is_empty()).collect::<Vec<_>>();
-        assert_eq!(examples.len(), 31);
+        assert_eq!(examples.len(), 33);
         for line in examples {
             let example = line.split("  ").next().unwrap().replace("X,Y", "3,4").replace("hold w N", "hold w 2");
             let example = example.replace("KIND POINTS COLOR fill COLOR size N", "line 3,4 5,6 red fill red size 7");

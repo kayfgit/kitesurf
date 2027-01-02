@@ -1,7 +1,8 @@
 //! Drawings on the screen: what Claude can draw, and how it changes. Everything drawn keeps its name and its
 //! exact places, so "a little bigger" is a sum done here, and nothing has to be drawn again.
 
-use std::fmt::Write;
+use std::fmt::{self, Write};
+use std::sync::Arc;
 
 use crate::screen::Rect;
 
@@ -81,6 +82,40 @@ pub enum Kind {
     Arrow,
     /// Around its point.
     Text(String),
+    /// A real picture, as large as fits between two opposite corners.
+    Image(Art),
+}
+
+/// Where a picture comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Art {
+    /// On this PC.
+    File(String),
+    /// Two corners of a part of the picture Claude was sent.
+    Cut(Point, Point),
+    /// What was copied last.
+    Clipboard,
+    Ready(Image),
+}
+
+/// Blue, green, red and how solid, already multiplied by the last, row after row.
+#[derive(Clone)]
+pub struct Image {
+    pub width: i32,
+    pub height: i32,
+    pub pixels: Arc<Vec<u8>>,
+}
+
+impl PartialEq for Image {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pixels, &other.pixels)
+    }
+}
+
+impl fmt::Debug for Image {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        write!(out, "{}x{}", self.width, self.height)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +174,7 @@ impl Change {
         match self {
             Self::Draw(draft) => match &draft.kind {
                 Kind::Text(_) => "Write on the screen".into(),
+                Kind::Image(_) => "Show a picture".into(),
                 _ => format!("Draw {}", group(&draft.name)),
             },
             Self::Scale(name, by) => format!("Make {} {}", group(name), if *by < 1.0 { "smaller" } else { "bigger" }),
@@ -161,6 +197,7 @@ impl Change {
         match self {
             Self::Draw(draft) if draft.name.split('.').next() == Some("tip") => "Showing you where".into(),
             Self::Draw(draft) if matches!(draft.kind, Kind::Text(_)) => "Writing on the screen".into(),
+            Self::Draw(draft) if matches!(draft.kind, Kind::Image(_)) => "Showing you a picture".into(),
             Self::Draw(draft) => format!("Drawing {}", thing(&draft.name)).replace(" the drawing", ""),
             Self::Scale(name, by) => format!("Making {} {}", thing(name), if *by < 1.0 { "smaller" } else { "bigger" }),
             Self::Move(name, ..) | Self::MoveTo(name, _) => format!("Moving {}", thing(name)),
@@ -183,7 +220,9 @@ pub fn is_verb(verb: &str) -> bool {
 }
 
 pub fn parse(verb: &str, argument: &str) -> Option<Change> {
-    let words = words(argument);
+    // In the name of a file, \ is no sign for what comes after it.
+    let is_image = verb == "draw" && argument.split_whitespace().nth(1).is_some_and(is_image);
+    let words = if is_image { words(&argument.replace('\\', "/")) } else { words(argument) };
     let mut words = words.iter().map(String::as_str);
     let name = words.next()?.trim_end_matches(':').to_lowercase();
     let number = |word: Option<&str>| word?.trim_end_matches(['x', '°']).parse::<f32>().ok().filter(|n| n.is_finite());
@@ -206,6 +245,10 @@ pub fn parse(verb: &str, argument: &str) -> Option<Change> {
     })
 }
 
+fn is_image(word: &str) -> bool {
+    matches!(word.to_lowercase().as_str(), "image" | "picture" | "photo")
+}
+
 fn draft<'a>(name: String, mut words: impl Iterator<Item = &'a str>) -> Option<Draft> {
     let word = words.next()?.to_lowercase();
     let kind = match word.as_str() {
@@ -217,6 +260,7 @@ fn draft<'a>(name: String, mut words: impl Iterator<Item = &'a str>) -> Option<D
         "circle" | "oval" | "ellipse" => Kind::Oval,
         "arrow" => Kind::Arrow,
         "text" => Kind::Text(String::new()),
+        word if is_image(word) => Kind::Image(Art::File(String::new())),
         _ => return None,
     };
     let mut draft = Draft { name, kind, place: Place::Points(Vec::new()), angle: 0.0, color: WHITE, fill: None, size: None };
@@ -225,7 +269,7 @@ fn draft<'a>(name: String, mut words: impl Iterator<Item = &'a str>) -> Option<D
         if let Some(said) = word.strip_prefix('"') {
             match (&mut draft.kind, &mut draft.place) {
                 (_, Place::Around(_, name @ None)) => *name = Some(said.into()),
-                (Kind::Text(text), _) => *text = said.into(),
+                (Kind::Text(text) | Kind::Image(Art::File(text)), _) => *text = said.into(),
                 _ => return None,
             }
         } else if let Some(at) = word.strip_prefix('p').and_then(point) {
@@ -236,6 +280,7 @@ fn draft<'a>(name: String, mut words: impl Iterator<Item = &'a str>) -> Option<D
             radius = Some(number.abs());
         } else {
             match word {
+                "clipboard" if matches!(draft.kind, Kind::Image(_)) => draft.kind = Kind::Image(Art::Clipboard),
                 "fill" => draft.fill = fill(words.next()?)?,
                 "size" => draft.size = Some(words.next()?.parse::<f32>().ok()?.clamp(1.0, 600.0)),
                 "turned" => draft.angle = words.next()?.parse().ok()?,
@@ -253,14 +298,26 @@ fn draft<'a>(name: String, mut words: impl Iterator<Item = &'a str>) -> Option<D
         let corner = |by: f32| (Point { x: middle.x + by, y: middle.y + by }, *on_picture);
         points = vec![corner(-radius), corner(radius)];
     }
+    if matches!(draft.kind, Kind::Image(_)) {
+        // The ones on the picture say what to cut out of it.
+        let cut = points.iter().filter(|(_, on_picture)| *on_picture).map(|(p, _)| *p).collect::<Vec<_>>();
+        points.retain(|(_, on_picture)| !on_picture);
+        match cut[..] {
+            [] => {}
+            [a, b] => draft.kind = Kind::Image(Art::Cut(a, b)),
+            _ => return None,
+        }
+    }
     let fewest = match &draft.kind {
-        Kind::Text(text) if text.is_empty() => return None,
+        Kind::Text(text) | Kind::Image(Art::File(text)) if text.is_empty() => return None,
         Kind::Text(_) => 1,
         Kind::Shape | Kind::Blob => 3,
         _ => 2,
     };
     if let Place::Points(place) = &mut draft.place {
-        if points.len() < fewest || (matches!(draft.kind, Kind::Rect | Kind::Oval | Kind::Text(_)) && points.len() > fewest) {
+        if points.len() < fewest
+            || (matches!(draft.kind, Kind::Rect | Kind::Oval | Kind::Text(_) | Kind::Image(_)) && points.len() > fewest)
+        {
             return None;
         }
         *place = points;
@@ -427,7 +484,7 @@ impl Shape {
             (Kind::Curve, points) => vec![smooth(points, false)],
             (Kind::Shape, points) => vec![closed(points.to_vec())],
             (Kind::Blob, points) => vec![smooth(points, true)],
-            (Kind::Rect, &[a, b]) => {
+            (Kind::Rect | Kind::Image(_), &[a, b]) => {
                 let middle = self.middle();
                 let corners = [a, Point { x: b.x, y: a.y }, b, Point { x: a.x, y: b.y }];
                 vec![closed(corners.map(|corner| turned(corner, middle, self.angle)).to_vec())]
@@ -498,6 +555,7 @@ impl Shape {
             Kind::Oval => ("oval", None),
             Kind::Arrow => ("arrow", None),
             Kind::Text(text) => ("text", Some(text)),
+            Kind::Image(_) => ("image", None),
         };
         let mut out = format!("draw {} {word}", self.name);
         for point in &self.points {
@@ -505,6 +563,9 @@ impl Shape {
         }
         if let Some(text) = text {
             _ = write!(out, " \"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"));
+        }
+        if matches!(self.kind, Kind::Image(_)) {
+            return out;
         }
         _ = write!(out, " {}", color_name(self.color));
         if let Some(fill) = self.fill {
@@ -907,18 +968,23 @@ impl Stage {
                         let (x, y) = (w * 0.71 + size + 4.0, h * 0.71 + size + 4.0);
                         vec![Point { x: middle.x - x, y: middle.y - y }, Point { x: middle.x + x, y: middle.y + y }]
                     }
-                    Kind::Rect | Kind::Shape | Kind::Blob => {
+                    Kind::Rect | Kind::Shape | Kind::Blob | Kind::Image(_) => {
                         let around = bounds.grown(size + 4.0);
                         vec![around.from, around.to]
                     }
                 }
             }
         };
-        if let (Kind::Rect | Kind::Oval, [a, b]) = (&draft.kind, points.as_slice())
+        if let (Kind::Rect | Kind::Oval | Kind::Image(_), [a, b]) = (&draft.kind, points.as_slice())
             && ((a.x - b.x).abs() < 1.0 || (a.y - b.y).abs() < 1.0)
         {
             return Err("it needs two opposite corners, with a different X and a different Y".into());
         }
+        let points = match (&draft.kind, points.as_slice()) {
+            (Kind::Image(Art::Ready(image)), &[a, b]) => fitted(image, a, b).to_vec(),
+            (Kind::Image(_), _) => return Err("there's no such picture".into()),
+            _ => points,
+        };
         let (mut points, is_closed) = (points, points_meet(&draft.place));
         if is_closed && matches!(draft.kind, Kind::Line | Kind::Curve) {
             points.pop();
@@ -936,6 +1002,15 @@ impl Stage {
         let fill = draft.fill.or_else(|| if is_sentence { color(card) } else { None });
         Ok(Shape { name: draft.name.clone(), kind, points, angle: draft.angle, color: draft.color, fill, size })
     }
+}
+
+/// The corners of a picture with its own proportions, in the middle between these.
+fn fitted(image: &Image, a: Point, b: Point) -> [Point; 2] {
+    let bounds = Bounds::around([a, b]).expect("two corners");
+    let ((wide, tall), middle) = (bounds.size(), bounds.middle());
+    let by = (wide / image.width.max(1) as f32).min(tall / image.height.max(1) as f32) / 2.0;
+    let (x, y) = (image.width as f32 * by, image.height as f32 * by);
+    [Point { x: middle.x - x, y: middle.y - y }, Point { x: middle.x + x, y: middle.y + y }]
 }
 
 /// Whether a line of at least three corners ends where it began.
@@ -965,6 +1040,44 @@ fn wrap(text: &str, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn image_of(line: &str) -> Option<(Art, Vec<(Point, bool)>)> {
+        let Some(Change::Draw(Draft { kind: Kind::Image(art), place: Place::Points(points), .. })) = parse("draw", line) else {
+            return None;
+        };
+        Some((art, points))
+    }
+
+    #[test]
+    fn a_picture_comes_from_a_file_the_clipboard_or_what_claude_sees() {
+        let at = |x: f32, y: f32| Point { x, y };
+        let place = vec![(at(10.0, 20.0), false), (at(300.0, 400.0), false)];
+        let file = r#"ref image 10,20 300,400 "C:\new\top 1.png""#;
+        assert_eq!(image_of(file), Some((Art::File("C:/new/top 1.png".into()), place.clone())));
+        assert_eq!(image_of("ref image 10,20 300,400 clipboard"), Some((Art::Clipboard, place.clone())));
+        let cut = Art::Cut(at(5.0, 6.0), at(70.0, 80.0));
+        assert_eq!(image_of("ref picture 10,20 300,400 from p5,6 to p70,80"), Some((cut, place)));
+        for no in ["ref image 10,20 300,400", "ref image 10,20 clipboard", "ref image 10,20 300,400 p5,6"] {
+            assert_eq!(image_of(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn a_picture_keeps_its_proportions_and_can_be_changed() {
+        let mut stage = Stage::new(Rect { left: 0, top: 0, right: 1000, bottom: 1000 });
+        let image = Image { width: 200, height: 100, pixels: Arc::new(vec![0; 200 * 100 * 4]) };
+        let Some(Change::Draw(mut draft)) = parse("draw", "ref image 100,100 300,500 clipboard") else { panic!() };
+        let none = |_: usize, _: Option<&str>| Err(String::new());
+        assert!(stage.place(&draft, |_, _| None, none).is_err(), "it has to be loaded first");
+        draft.kind = Kind::Image(Art::Ready(image));
+        let shape = stage.place(&draft, |_, _| None, none).unwrap();
+        assert_eq!(shape.points, [Point { x: 100.0, y: 250.0 }, Point { x: 300.0, y: 350.0 }]);
+        stage.draw(shape, 0.0);
+        stage.apply(&Change::Scale("ref".into(), 2.0), 1.0).unwrap();
+        assert!(stage.describe().contains("draw ref image 0,200 400,400\n"), "{}", stage.describe());
+        stage.apply(&Change::Erase("ref".into()), 2.0).unwrap();
+        assert!(!stage.describe().contains("ref"));
+    }
 
     const SPACE: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
 

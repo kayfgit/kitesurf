@@ -3,7 +3,7 @@
 
 use std::mem::size_of;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -71,9 +71,20 @@ pub fn listener(main: HWND, (x, y): (i32, i32)) -> Option<HWND> {
 
 /// The part of a window that gets its keys, if it listens.
 pub fn typing_in(main: HWND) -> Option<HWND> {
+    /// An app may take that long to notice a click on one of its fields.
+    const LONGEST: Duration = Duration::from_millis(200);
     let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     let thread = unsafe { GetWindowThreadProcessId(main, None) };
-    unsafe { GetGUIThreadInfo(thread, &mut info) }.ok()?;
+    let began = Instant::now();
+    loop {
+        unsafe { GetGUIThreadInfo(thread, &mut info) }.ok()?;
+        // All of a browser's page is in its main window.
+        let is_inside = !info.hwndFocus.is_invalid() && info.hwndFocus != main;
+        if is_inside || is_browser(main) || began.elapsed() > LONGEST {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
     let window = if info.hwndFocus.is_invalid() { main } else { info.hwndFocus };
     listens(&class(window)).then_some(window)
 }

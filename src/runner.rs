@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::action::{Action, ENTER, Lines, Press, Spot, Step, Stop, parse_line};
+use crate::action::{Action, ENTER, Lines, Press, Room, Spot, Step, Stop, parse_line};
 use crate::brain::{Brain, Event};
 use crate::film::Missed;
 use crate::ink::{self, Change};
@@ -37,6 +37,12 @@ pub trait Desk {
     }
     /// With a picture if asked for, and also whenever the list of controls says too little.
     fn observe(&mut self, picture: bool) -> Result<Observation, String>;
+    /// The pictures up to the next answer show a whole monitor, and not only the window.
+    fn look_around(&mut self, _monitor: Option<usize>) -> Result<(), String> {
+        Err("there's only this window".into())
+    }
+    /// Claude has what it asked for, and the next picture is an ordinary one again.
+    fn looked_around(&mut self) {}
     /// Like `observe` without a picture, in the middle of an answer. What the person did since then still counts.
     fn glance(&mut self) -> Result<Observation, String> {
         self.observe(false)
@@ -116,7 +122,6 @@ pub enum Outcome {
     Failed(String),
 }
 
-const MOST_TURNS: u32 = 40;
 /// Turns in a row where nothing worked before giving up.
 const MOST_USELESS_TURNS: u32 = 4;
 /// How far apart the two pictures of a moving screen are.
@@ -217,10 +222,16 @@ struct Turn {
     typing: Typing,
     /// A click wasn't done because its place looks different by now.
     held_back: bool,
+    /// Where that was, until Claude's next click.
+    held_at: Option<(i32, i32)>,
+    /// Claude clicked there all the same once it had seen how it looks now.
+    false_alarm: bool,
     /// Click even where the screen changed.
     trusting: bool,
     /// Where it has just pointed, and how the screen looked right after. Games and buttons react to that.
     pointed: Option<(Spot, Picture)>,
+    /// The parts of the picture it dragged something over.
+    dragged: Vec<Rect>,
     /// No more actions from this answer: one failed, or the screen isn't what Claude thinks.
     broken: bool,
     outcome: Option<Outcome>,
@@ -247,11 +258,15 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         if self.person.settings().box_steps == Steps::Simple {
             message += "The user doesn't want to read along, so never use say.\n";
         }
+        if !self.person.settings().go_further {
+            message += "The user wants only what they asked for, in as few steps as possible, and nothing beyond it.\n";
+        }
         let ahead = Duration::from_secs(self.person.settings().plan_ahead.into());
         let mut known = String::new();
         message += &self.notes(&seen, &mut known);
+        let mut false_alarm = false;
         let (mut useless, mut held_back, mut before) = (0, 0, Turn { drawn: Some(Vec::new()), ..Turn::default() });
-        for _ in 0..MOST_TURNS {
+        for _ in 0..self.person.settings().most_looks {
             if self.stopped() {
                 return Ok(Outcome::Stopped);
             }
@@ -260,9 +275,20 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             note!("to Claude", "{message}");
             pictures.iter().for_each(|picture| crate::log::picture(picture));
             self.brain.send(&message, &pictures)?;
-            let trusting = held_back >= MOST_HELD_BACK;
+            self.desk.looked_around();
+            // On a screen that never stands still, something behind it may move slowly.
+            let moves = seen.earlier.is_some();
+            let trusting = held_back >= if moves { 1 } else { MOST_HELD_BACK } || (moves && false_alarm);
             let (drawn, typing) = (before.drawn.take(), std::mem::take(&mut before.typing));
-            let mut turn = Turn { trusting, drawn, typing, sent_back: before.sent_back, ahead, ..Turn::default() };
+            let mut turn = Turn {
+                trusting,
+                drawn,
+                typing,
+                sent_back: before.sent_back,
+                ahead,
+                held_at: before.held_at.take(),
+                ..Turn::default()
+            };
             self.take_turn(&seen, &mut turn)?;
             if let Some(outcome) = turn.outcome.take() {
                 return Ok(outcome);
@@ -271,11 +297,12 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             if useless == MOST_USELESS_TURNS {
                 return Ok(Outcome::Failed("Claude got stuck, so Kitesurf stopped.".into()));
             }
+            false_alarm |= turn.false_alarm;
             held_back = if turn.held_back { held_back + 1 } else { 0 };
             // Its own drawing and its own box are no reason to wait for the screen.
             let still = (turn.did == 0 && turn.drew + turn.own > 0) || self.desk.settle();
             note!("screen", "{}", if still { "has settled" } else { "is still changing" });
-            seen = self.desk.observe(turn.look || turn.held_back)?;
+            seen = self.desk.observe(turn.look || turn.broken)?;
             if !still && seen.picture.is_some() {
                 seen = self.watch(seen)?;
             }
@@ -287,7 +314,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             message = prompt::update(&turn.news, &seen) + &self.notes(&seen, &mut known);
             before = turn;
         }
-        Ok(Outcome::Failed("This took too many steps, so Kitesurf stopped.".into()))
+        Ok(Outcome::Failed(
+            "This took too many steps, so Kitesurf stopped. You can allow more in the settings, as \"Longest request\".".into(),
+        ))
     }
 
     /// The notes about the app in front, unless it's the one Claude was last told about.
@@ -315,18 +344,13 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
     fn is_outdated(&mut self, step: &Step, seen: &Observation, turn: &Turn) -> bool {
         const LOOKS: usize = 3;
         const BETWEEN_LOOKS: Duration = Duration::from_millis(150);
-        let spots = match &step.action {
-            Action::Press(_, spot, _) | Action::Hover(spot) => vec![*spot],
-            Action::Drag(stops, _) => [stops.first(), stops.last()].into_iter().flatten().map(|stop| stop.spot).collect(),
-            _ => return false,
-        };
-        let points = spots.iter().filter_map(|spot| if let Spot::Point(x, y) = spot { Some((*x, *y)) } else { None });
-        let (points, Some(picture)) = (points.collect::<Vec<_>>(), &seen.picture) else { return false };
+        let (points, Some(picture)) = (points(&step.action), &seen.picture) else { return false };
         if turn.trusting || points.is_empty() {
             return false;
         }
         // What pointing at a spot changed is no reason not to go on from that same spot.
-        let pointed = turn.pointed.as_ref().filter(|(spot, _)| spots.first() == Some(spot));
+        let pointed =
+            turn.pointed.as_ref().filter(|(spot, _)| matches!(*spot, Spot::Point(x, y) if points.first() == Some(&(x, y))));
         let then = pointed.map_or(picture, |(_, then)| then);
         let parts = points.into_iter().map(|(x, y)| watch::around(picture, x, y, turn.did == 0));
         // It was already moving when Claude chose it, so another change says nothing.
@@ -338,7 +362,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             if look > 0 {
                 sleep(BETWEEN_LOOKS);
             }
-            let Some(now) = self.desk.light(picture) else { return false };
+            let Some(mut now) = self.desk.light(picture) else { return false };
+            // What it drew or moved there itself is what Claude meant to happen.
+            turn.dragged.iter().for_each(|part| watch::keep(picture, *part, &mut now));
             if !parts.iter().any(|part| watch::has_changed(then, *part, &now)) {
                 return false;
             }
@@ -420,6 +446,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 Action::Explain(text) => turn.explained = Some(text),
                 Action::Ask(text) => turn.outcome = Some(Outcome::Question(text)),
                 Action::Look => turn.look = true,
+                Action::LookAround(monitor) => self.look_around(monitor, line.trim(), turn),
                 Action::Forget => {
                     self.person.forget();
                     turn.own += 1;
@@ -435,6 +462,20 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 Action::WaitFor(text, seconds) => self.wait_for(&text, seconds, line.trim(), seen, turn),
                 _ => self.act(step, line.trim(), seen, turn),
             },
+        }
+    }
+
+    /// Everything on a monitor, also other windows, if the user doesn't mind.
+    fn look_around(&mut self, monitor: Option<usize>, line: &str, turn: &mut Turn) {
+        let may = self.person.settings().see_screen;
+        let done =
+            if may { self.desk.look_around(monitor) } else { Err("the user doesn't want that (see_screen is off)".into()) };
+        match done {
+            Ok(()) => turn.look = true,
+            Err(problem) => {
+                turn.broken = true;
+                turn.news.push(format!("\"{line}\" didn't work: {problem}. What followed wasn't done."));
+            }
         }
     }
 
@@ -512,8 +553,12 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
     }
 
     /// Looks again in the middle of an answer.
-    fn look_again(&mut self, turn: &mut Turn) -> Result<Rc<Observation>, String> {
-        let now = Rc::new(self.desk.glance()?);
+    fn look_again(&mut self, sent: &Observation, turn: &mut Turn) -> Result<Rc<Observation>, String> {
+        let mut now = self.desk.glance()?;
+        // Claude's points are on the picture it was sent, and nowhere else.
+        let still_fits = now.place.is_some() && now.place == sent.place;
+        (now.picture, now.earlier) = if still_fits { (sent.picture.clone(), sent.earlier.clone()) } else { (None, None) };
+        let now = Rc::new(now);
         (turn.now, turn.did_then) = (Some(now.clone()), turn.did);
         Ok(now)
     }
@@ -542,7 +587,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         let began = Instant::now();
         loop {
             let looked = Instant::now();
-            let now = self.look_again(turn)?;
+            let now = self.look_again(sent, turn)?;
             let waited = began.elapsed();
             let is_old = acted && !known.is_empty() && now.lists_the_same(before);
             let may_be_late = is_old && waited < REACTS.min(turn.ahead);
@@ -579,7 +624,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 return;
             }
             let looked = Instant::now();
-            let now = match self.look_again(turn) {
+            let now = match self.look_again(sent, turn) {
                 Ok(now) => now,
                 Err(problem) => break Err(format!("\"{line}\" didn't work: {problem}.")),
             };
@@ -624,7 +669,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         // Claude's numbers and points are those of what it was sent.
         let (seen, looked_again) = (now.as_deref().unwrap_or(sent), now.is_some());
         let is_other = looked_again && !seen.lists_the_same(sent);
-        if let Action::Switch(number) | Action::Place(number, _) = &mut step.action
+        if let Action::Switch(number) | Action::Place(Some(number), ..) = &mut step.action
             && seen.windows != sent.windows
         {
             let title = number.checked_sub(1).and_then(|index| sent.windows.get(index));
@@ -641,7 +686,9 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         };
         for (spot, name) in spots {
             match (spot, name) {
-                (Spot::Point(..), _) if looked_again => return Err("the window has changed since that picture".into()),
+                (Spot::Point(..), _) if looked_again && seen.picture.is_none() => {
+                    return Err("the window has changed since that picture".into());
+                }
                 (Spot::Control(number), Some(name)) if is_other => match seen.called(name)[..] {
                     [only] => *number = only,
                     _ => return Err(format!("the window has changed, and there's not exactly one \"{name}\" in it")),
@@ -681,7 +728,14 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             return;
         }
         if self.is_outdated(&step, seen, turn) {
-            return hold_back(line, turn);
+            return hold_back(line, &step.action, turn);
+        }
+        if !turn.held_back
+            && let Some((held, now)) = turn.held_at.take().zip(points(&step.action).first())
+        {
+            // Claude looked again and means the same place, so what changed there didn't matter.
+            const NEAR: i32 = 12;
+            turn.false_alarm = held.0.abs_diff(now.0).max(held.1.abs_diff(now.1)) <= NEAR as u32;
         }
         let mut target = self.desk.target(&step.action, seen);
         target.runs |= turn.typing.in_run_box;
@@ -725,7 +779,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                 }
                 // Answering takes a while.
                 if self.is_outdated(&step, seen, turn) {
-                    return hold_back(line, turn);
+                    return hold_back(line, &step.action, turn);
                 }
             }
         }
@@ -756,6 +810,14 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                         let (width, height) = (picture.width, picture.height);
                         let light = self.desk.light(picture);
                         turn.pointed = light.map(|light| (*spot, Picture { width, height, light, ..Picture::default() }));
+                    }
+                    (Action::Drag(stops, _), Some(_)) => {
+                        turn.pointed = None;
+                        let points = stops.iter().filter_map(|stop| match stop.spot {
+                            Spot::Point(x, y) => Some(Rect { left: x, top: y, right: x + 1, bottom: y + 1 }),
+                            _ => None,
+                        });
+                        turn.dragged.extend(points.reduce(Rect::union));
                     }
                     _ => turn.pointed = None,
                 }
@@ -795,9 +857,20 @@ fn cut_short(line: &str, turn: &Turn) -> String {
     )
 }
 
-fn hold_back(line: &str, turn: &mut Turn) {
+/// Where on the picture an action begins and ends.
+fn points(action: &Action) -> Vec<(i32, i32)> {
+    let spots = match action {
+        Action::Press(_, spot, _) | Action::Hover(spot) => vec![*spot],
+        Action::Drag(stops, _) => [stops.first(), stops.last()].into_iter().flatten().map(|stop| stop.spot).collect(),
+        _ => vec![],
+    };
+    spots.iter().filter_map(|spot| if let Spot::Point(x, y) = spot { Some((*x, *y)) } else { None }).collect()
+}
+
+fn hold_back(line: &str, action: &Action, turn: &mut Turn) {
     note!("held back", "the place changed since the picture");
     (turn.broken, turn.held_back) = (true, true);
+    turn.held_at = points(action).first().copied();
     turn.news.push(format!(
         "\"{line}\" and what followed wasn't done: that place doesn't look like it did in the picture anymore. This is how it looks now."
     ));
@@ -883,7 +956,10 @@ fn simplify(action: &Action, seen: &Observation) -> String {
     let after = |verb: &str| summary.strip_prefix(verb).unwrap_or_default().to_owned();
     match action {
         Action::Open(..) => format!("Opening{}", after("Open")),
-        Action::Place(..) => format!("Moving{}", after("Move")),
+        Action::Place(_, Room::Same, _) => format!("Moving{}", after("Move")),
+        Action::Place(_, Room::Full, _) => format!("Maximizing{}", after("Maximize")),
+        Action::Place(_, Room::Away, _) => format!("Minimizing{}", after("Minimize")),
+        Action::Place(..) => format!("Arranging{}", after("Arrange")),
         Action::Switch(_) => format!("Switching{}", after("Switch")),
         Action::Press(..) => {
             // After "Click", "Double-click" or "Ctrl+click".
@@ -913,7 +989,15 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
     match action {
         Action::Open(name, _) => format!("Open {}", short(name)),
         Action::Switch(number) => format!("Switch to {}", window(*number)),
-        Action::Place(number, _) => format!("Move {} to another monitor", window(*number)),
+        Action::Place(number, room, _) => {
+            let window = number.map_or_else(|| "the window".into(), window);
+            match room {
+                Room::Same => format!("Move {window} to another monitor"),
+                Room::Full => format!("Maximize {window}"),
+                Room::Away => format!("Minimize {window}"),
+                Room::Side { .. } | Room::Between(..) => format!("Arrange {window}"),
+            }
+        }
         Action::Press(press, spot, held) => {
             let verb = match press {
                 Press::Click => "Click",
@@ -963,6 +1047,7 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
         Action::Unnote(Some(number)) => format!("Take out note {number} about {}", app_name(&seen.app)),
         Action::Unnote(None) => format!("Take out all notes about {}", app_name(&seen.app)),
         Action::Look => "Look closer".into(),
+        Action::LookAround(_) => "Look at the whole screen".into(),
         Action::Say(text) | Action::Explain(text) | Action::Done(text) | Action::Ask(text) => text.clone(),
     }
 }
@@ -1033,6 +1118,8 @@ mod tests {
         films: VecDeque<Option<Missed>>,
         /// What's listed at each look, if it isn't those two buttons; it stays at the last.
         pages: VecDeque<Vec<Control>>,
+        /// Those pages are of a window that stays in this place, one after another, with a picture of it.
+        places: VecDeque<isize>,
         /// The windows that are open, from the second look on.
         later_windows: Option<Vec<String>>,
         windows: Vec<String>,
@@ -1069,7 +1156,10 @@ mod tests {
             if let Some(controls) = page {
                 let windows = self.windows.clone();
                 self.windows = self.later_windows.clone().unwrap_or(windows.clone());
-                return Ok(Observation { controls, windows, ..Observation::default() });
+                let place = if self.places.len() > 1 { self.places.pop_front() } else { self.places.front().copied() };
+                let place = place.map(|window| (window, Rect::default(), 0));
+                let picture = place.map(|_| Picture { light, width: 40, height: 40, ..Picture::default() });
+                return Ok(Observation { controls, windows, place, picture, ..Observation::default() });
             }
             Ok(Observation {
                 app: self.app.into(),
@@ -1704,6 +1794,47 @@ mod tests {
         let mut brain = Script::new(&["click 20,20", "click 20,20", "click 20,20", "done"]);
         assert_eq!(run(&mut brain, &mut desk, &mut FakePerson::default()), Outcome::Done(String::new()));
         assert_eq!(desk.done.len(), 1);
+    }
+
+    /// Clouds behind a game move too slowly to show in two pictures, and far enough until Claude has answered.
+    #[test]
+    fn on_a_screen_that_never_stands_still_a_false_alarm_is_the_last() {
+        // Two alike for each of Claude's looks, and three others when a click wonders whether it's still the same.
+        let shades = [10, 10, 90, 90, 90, 170, 170, 250, 250, 10, 10, 10, 90];
+        for (second, done, why) in [
+            ("click 21,19", 2, "the same place once more, so the third click goes ahead too"),
+            ("click 36,36", 1, "Claude chose another place, so there was a reason"),
+        ] {
+            let mut desk = FakeDesk { bare: true, moving: true, shades: shades.into(), ..FakeDesk::default() };
+            let mut brain = Script::new(&["click 20,20", second, "click 5,5", "done"]);
+            run(&mut brain, &mut desk, &mut FakePerson::default());
+            assert_eq!(desk.done.len(), done, "{why}: {:?}", desk.done);
+        }
+    }
+
+    /// Picking a color by name, and then painting with it, over and over in one answer.
+    #[test]
+    fn points_still_count_after_a_click_by_name_in_the_same_window() {
+        let answer = "drag 1,1 39,39\nclick \"Red\"\ndrag 10,10 30,30\nclick \"Blue\"\ndrag 20,20 35,35";
+        let pages = || VecDeque::from([page(&["Red", "Blue", "Undo"]), page(&["Red", "Blue", "Undo", "Redo"])]);
+        for (places, done) in [(vec![7], 5), (vec![7, 8], 2)] {
+            // What it paints changes the picture.
+            let shades = VecDeque::from([10, 10, 200]);
+            let mut desk = FakeDesk { pages: pages(), places: places.into(), shades, ..FakeDesk::default() };
+            let mut brain = Script::new(&[answer, "done"]);
+            run(&mut brain, &mut desk, &mut FakePerson::default());
+            assert_eq!(desk.done.len(), done, "{:?} {}", desk.done, brain.sent[1].0);
+        }
+    }
+
+    #[test]
+    fn a_long_request_may_take_as_long_as_the_user_allows() {
+        let mut person = FakePerson { settings: Settings { most_looks: 12, ..Settings::default() }, ..FakePerson::default() };
+        let mut brain = Script::new(&["click 1"; 20]);
+        assert!(
+            matches!(run(&mut brain, &mut FakeDesk::default(), &mut person), Outcome::Failed(why) if why.contains("too many"))
+        );
+        assert_eq!(brain.sent.len(), 12);
     }
 
     /// As in a video: both pictures already showed that this place never looks the same.

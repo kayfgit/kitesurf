@@ -217,6 +217,7 @@ pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
             Action::Wait(_)
                 | Action::WaitFor(..)
                 | Action::Look
+                | Action::LookAround(_)
                 | Action::Say(_)
                 | Action::Explain(_)
                 | Action::Done(_)

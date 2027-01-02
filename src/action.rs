@@ -36,14 +36,29 @@ pub enum Direction {
     Right,
 }
 
+/// Where a window goes on its monitor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// The same place, only on another monitor.
+    Same,
+    /// All of it.
+    Full,
+    /// Out of sight, down in the taskbar.
+    Away,
+    /// -1 is left or top, 1 is right or bottom, and 0 is neither. Of each side it's at, it gets this many percent.
+    Side { across: i32, down: i32, percent: i32 },
+    /// Two opposite corners, counted from the monitor's upper left one.
+    Between((i32, i32), (i32, i32)),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// Start an app by name, or open a web address, maybe on a certain monitor.
     Open(String, Option<usize>),
     /// Bring an open window to the front.
     Switch(usize),
-    /// Move an open window to a monitor.
-    Place(usize, usize),
+    /// Move an open window, or the one in front, and maybe change its size. Without a monitor it stays on its own.
+    Place(Option<usize>, Room, Option<usize>),
     /// With Ctrl, Shift or Alt held, or nothing.
     Press(Press, Spot, Held),
     /// Move the mouse there and leave it, for what only shows up under it.
@@ -75,6 +90,8 @@ pub enum Action {
     Unnote(Option<usize>),
     /// Ask for a picture, when the list of controls isn't enough.
     Look,
+    /// Ask for a picture of a whole monitor: this one, or the one with this number.
+    LookAround(Option<usize>),
     /// Tell the user what's being done and why, while going on.
     Say(String),
     /// What the command that comes next does, for the user to read before they allow it.
@@ -249,10 +266,7 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
             text(name).map(|name| Action::Open(name, monitor))
         }
         "switch" => argument.trim_start_matches(['W', 'w']).parse().ok().map(Action::Switch),
-        "place" => argument.split_once(char::is_whitespace).and_then(|(window, monitor)| {
-            let monitor = monitor.trim().trim_start_matches("on ").trim_start_matches("to ");
-            Some(Action::Place(numbered(window, 'W')?, numbered(monitor, 'M')?))
-        }),
+        "place" => arrange(argument),
         "click" => press(Press::Click),
         "doubleclick" => press(Press::Double),
         "rightclick" => press(Press::Right),
@@ -270,7 +284,8 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
             let quoted = argument.split_once("until ").and_then(|(_, said)| quoted(said));
             Some(quoted.map_or_else(|| Action::Wait(within(USUAL_WAIT)), |said| Action::WaitFor(said, within(USUAL_WAIT_FOR))))
         }
-        "look" => Some(Action::Look),
+        "look" if argument.eq_ignore_ascii_case("screen") => Some(Action::LookAround(None)),
+        "look" => Some(numbered(argument, 'M').map_or(Action::Look, |monitor| Action::LookAround(Some(monitor)))),
         "set" => argument.split_once([' ', '=']).and_then(|(name, value)| {
             let value = value.trim().trim_start_matches('=').trim();
             (!value.is_empty()).then(|| Action::Set(name.to_lowercase().replace('-', "_"), value.into()))
@@ -288,6 +303,51 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
         _ => None,
     };
     Some(action.map(|action| Step { action, flagged, name }).ok_or_else(|| format!("not an action: {line}")))
+}
+
+/// "W2 left 30 on M2", "front full" or "W2 0,0 800,600".
+fn arrange(argument: &str) -> Option<Action> {
+    let argument = argument.to_lowercase();
+    let (window, room) = argument.split_once(char::is_whitespace)?;
+    let window = if window == "front" { None } else { Some(numbered(window, 'W')?) };
+    let room = room.trim().trim_start_matches("on ").trim_start_matches("to ");
+    if let Some(monitor) = numbered(room, 'M') {
+        return Some(Action::Place(window, Room::Same, Some(monitor)));
+    }
+    let (room, monitor) = match room.rsplit_once(" on ") {
+        Some((room, monitor)) => (room, Some(numbered(monitor.trim(), 'M')?)),
+        None => (room, None),
+    };
+    let mut words = room.split_whitespace();
+    let side = |across, down, percent| Some(Room::Side { across, down, percent });
+    let place = match words.next()? {
+        "full" => Some(Room::Full),
+        "away" => Some(Room::Away),
+        "left" => side(-1, 0, 50),
+        "right" => side(1, 0, 50),
+        "top" => side(0, -1, 50),
+        "bottom" => side(0, 1, 50),
+        "middle" => side(0, 0, 70),
+        "topleft" => side(-1, -1, 50),
+        "topright" => side(1, -1, 50),
+        "bottomleft" => side(-1, 1, 50),
+        "bottomright" => side(1, 1, 50),
+        corner => Some(Room::Between(corner_at(corner)?, corner_at(words.next()?)?)),
+    }?;
+    let place = match (place, words.next()) {
+        (Room::Side { across, down, .. }, Some(percent)) => {
+            let percent = percent.trim_end_matches('%').parse::<i32>().ok()?.clamp(10, 100);
+            Room::Side { across, down, percent }
+        }
+        (place, None) => place,
+        _ => return None,
+    };
+    Some(Action::Place(window, place, monitor))
+}
+
+fn corner_at(word: &str) -> Option<(i32, i32)> {
+    let (x, y) = word.split_once(',')?;
+    Some((x.parse().ok()?, y.parse().ok()?))
 }
 
 fn text(argument: &str) -> Option<String> {
@@ -624,8 +684,18 @@ mod tests {
         assert_eq!(action("open notepad"), Action::Open("notepad".into(), None));
         assert_eq!(action("open notepad on M2"), Action::Open("notepad".into(), Some(2)));
         assert_eq!(action("open Hands on Math"), Action::Open("Hands on Math".into(), None));
-        assert_eq!(action("place W2 M1"), Action::Place(2, 1));
-        assert_eq!(action("place w2 on m3"), Action::Place(2, 3));
+        assert_eq!(action("place W2 M1"), Action::Place(Some(2), Room::Same, Some(1)));
+        assert_eq!(action("place w2 on m3"), Action::Place(Some(2), Room::Same, Some(3)));
+        let side = |across, down, percent| Room::Side { across, down, percent };
+        assert_eq!(action("place W2 left"), Action::Place(Some(2), side(-1, 0, 50), None));
+        assert_eq!(action("place front right 30%"), Action::Place(None, side(1, 0, 30), None));
+        assert_eq!(action("place W2 topright on M2"), Action::Place(Some(2), side(1, -1, 50), Some(2)));
+        assert_eq!(action("place front full"), Action::Place(None, Room::Full, None));
+        assert_eq!(action("place W3 away"), Action::Place(Some(3), Room::Away, None));
+        assert_eq!(action("place W3 0,40 800,600"), Action::Place(Some(3), Room::Between((0, 40), (800, 600)), None));
+        for no in ["place W2 left a", "place W2 full 30", "place W2 0,40", "place left", "place W2 away on 2"] {
+            assert!(parse_line(no).unwrap().is_err(), "{no}");
+        }
         assert!(parse_line("place 2 1").unwrap().is_err() && parse_line("place W2").unwrap().is_err());
         assert_eq!(action("switch W2"), Action::Switch(2));
         assert_eq!(action("click 12"), Action::Press(Press::Click, Spot::Control(12), Held::default()));
@@ -636,6 +706,9 @@ mod tests {
         assert_eq!(action("scroll up 99"), Action::Scroll(Direction::Up, 30, Held::default()));
         assert_eq!(action("wait"), Action::Wait(USUAL_WAIT));
         assert_eq!(action("look"), Action::Look);
+        assert_eq!(action("look closer"), Action::Look);
+        assert_eq!(action("look screen"), Action::LookAround(None));
+        assert_eq!(action("look M2"), Action::LookAround(Some(2)));
         for line in ["set box_width 700", "set box-width = 700", "set Box_Width=700"] {
             assert_eq!(action(line), Action::Set("box_width".into(), "700".into()), "{line}");
         }

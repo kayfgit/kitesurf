@@ -275,6 +275,23 @@ pub fn around(picture: &Picture, x: i32, y: i32, first: bool) -> Rect {
     part.overlap(whole)
 }
 
+/// Leaves out a part of it, and what's right around that, when the picture is compared with how bright it is `now`.
+pub fn keep(picture: &Picture, part: Rect, now: &mut [u8]) {
+    const AROUND: i32 = 14;
+    let whole = Rect { left: 0, top: 0, right: picture.width, bottom: picture.height };
+    let Rect { left, top, right, bottom } = part;
+    let part = Rect { left: left - AROUND, top: top - AROUND, right: right + AROUND, bottom: bottom + AROUND }.overlap(whole);
+    if part.is_empty() || now.len() != picture.light.len() {
+        return;
+    }
+    for y in part.top..part.bottom {
+        let row = (y * picture.width + part.left) as usize..(y * picture.width + part.right) as usize;
+        if let Some(before) = picture.light.get(row.clone()) {
+            now[row].copy_from_slice(before);
+        }
+    }
+}
+
 /// Whether part of a picture looks different by now. `now` is how bright the whole of it is on the screen.
 pub fn has_changed(picture: &Picture, part: Rect, now: &[u8]) -> bool {
     if picture.light.len() != (picture.width * picture.height) as usize || now.len() != picture.light.len() || part.is_empty() {

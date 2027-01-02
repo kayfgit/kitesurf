@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use kitesurf::action::{Action, Chord, Press, Spot};
+use kitesurf::action::{Action, Chord, Press, Room, Spot, parse_line};
 use kitesurf::apps::SETTINGS;
 use kitesurf::brain::{ClaudeCode, Launch};
 use kitesurf::held::Held;
@@ -39,6 +40,128 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
         }
     }
     LRESULT(0)
+}
+
+/// Like a game: it paints everything itself, asks Windows where the mouse really is, and takes long to answer.
+unsafe extern "system" fn on_game_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match message {
+            WM_TIMER => {
+                let mut at = POINT::default();
+                _ = GetCursorPos(&mut at);
+                if GetAsyncKeyState(VK_LBUTTON.0.into()) < 0 && WindowFromPoint(at) == window {
+                    _ = SetWindowTextW(window, w!("Game: hit"));
+                }
+                if GetAsyncKeyState(b'J'.into()) < 0 && GetForegroundWindow() == window {
+                    _ = SetWindowTextW(window, w!("Game: jumped"));
+                }
+            }
+            WM_GETOBJECT => {
+                sleep(Duration::from_millis(15));
+                return DefWindowProcW(window, message, wparam, lparam);
+            }
+            WM_LBUTTONDOWN => {}
+            // It never comes back from this.
+            WM_RBUTTONDOWN => sleep(Duration::from_secs(60)),
+            WM_DESTROY => PostQuitMessage(0),
+            _ => return DefWindowProcW(window, message, wparam, lparam),
+        }
+    }
+    LRESULT(0)
+}
+
+fn show_game() {
+    const GAME: PCWSTR = w!("WindowsForms10.Window.Game");
+    unsafe {
+        _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_game_message), lpszClassName: GAME, ..Default::default() });
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let window = CreateWindowExW(WS_EX_TOPMOST, GAME, w!("Game"), style, 100, 100, 600, 400, None, None, None, None).unwrap();
+        // About thirty times a second.
+        SetTimer(Some(window), 1, 33, None);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+/// The class of its window is one that listens to messages, but it doesn't.
+#[test]
+#[ignore = "uses the screen"]
+fn plays_a_game_that_only_knows_the_real_mouse() {
+    if std::env::var(SHOW).is_ok() {
+        return show_game();
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let (_game, window) = Window::open("Game", "plays_a_game_that_only_knows_the_real_mouse");
+    windows_list::bring_to_front(window);
+    let mut desk = WinDesk::new(&Settings { own_mouse: true, ..Settings::default() }, None).unwrap();
+    let seen = desk.observe(true).unwrap();
+    assert!(seen.title.starts_with("Game"), "{}", seen.title);
+    let began = Instant::now();
+    let again = desk.observe(true).unwrap();
+    let took = began.elapsed();
+    assert_eq!(again.controls.len(), seen.controls.len());
+    let press = parse_line("click 300,200 \"target\"").unwrap().unwrap().action;
+    let needs = desk.needs(&press, &again);
+    desk.target(&press, &again);
+    desk.perform(&press, &again).unwrap();
+    sleep(Duration::from_millis(200));
+    println!("looking again took {took:?}, and it needed {needs:?}");
+    assert_eq!(windows_list::title(window), "Game: hit");
+    let jump = parse_line("key j").unwrap().unwrap().action;
+    desk.needs(&jump, &again);
+    desk.target(&jump, &again);
+    desk.perform(&jump, &again).unwrap();
+    sleep(Duration::from_millis(200));
+    assert_eq!(windows_list::title(window), "Game: jumped");
+    assert_ne!(needs, Needs::Nothing, "the user has to let go of the mouse for it");
+    assert!(took < Duration::from_millis(350), "it doesn't ask that slow window again at once: {took:?}");
+}
+
+/// Like an app that stopped responding: nothing may wait for it, and Claude hears what's wrong.
+#[test]
+#[ignore = "uses the screen"]
+fn a_frozen_app_freezes_nothing_else() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return if title == "Game" { show_game() } else { show_window(&title) };
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let (_theirs, theirs) = Window::open("Theirs", "a_frozen_app_freezes_nothing_else");
+    let (_game, window) = Window::open("Game", "a_frozen_app_freezes_nothing_else");
+    windows_list::bring_to_front(window);
+    let mut desk = WinDesk::new(&Settings { own_mouse: true, ..Settings::default() }, None).unwrap();
+    let seen = desk.observe(true).unwrap();
+    assert!(!seen.frozen && seen.title.starts_with("Game"), "{}", seen.title);
+    unsafe { PostMessageW(Some(window), WM_RBUTTONDOWN, WPARAM(0), LPARAM(0)) }.unwrap();
+    sleep(Duration::from_millis(300));
+
+    let timed = |what: &str, began: Instant| {
+        println!("{what}: {:?}", began.elapsed());
+        assert!(began.elapsed() < Duration::from_secs(5), "{what} waited for it");
+    };
+    let began = Instant::now();
+    let seen = desk.observe(true).unwrap();
+    timed("looking", began);
+    assert!(seen.frozen && seen.picture.is_some() && seen.describe().contains("isn't responding"), "{}", seen.describe());
+    for line in ["click 300,200 \"target\"", "type hello", "place front left", "place front away"] {
+        let (action, began) = (parse_line(line).unwrap().unwrap().action, Instant::now());
+        desk.needs(&action, &seen);
+        desk.target(&action, &seen);
+        println!("{:?}", desk.perform(&action, &seen));
+        timed(line, began);
+    }
+    let began = Instant::now();
+    windows_list::bring_to_front(theirs);
+    windows_list::bring_to_front(window);
+    timed("switching", began);
+    let began = Instant::now();
+    desk.observe(true).unwrap();
+    drop(desk);
+    timed("the end", began);
 }
 
 fn show_window(title: &str) {
@@ -342,6 +465,158 @@ fn works_on_another_monitor() {
     monitors::put(window, main).unwrap();
     sleep(Duration::from_millis(400));
     assert_eq!((windows_list::bounds(window).width(), monitors::of(window)), (main.room.width(), main.clone()));
+}
+
+/// Two windows next to each other, everything on the screen in one picture, and a part of it back on the screen.
+#[test]
+#[ignore = "uses the screen"]
+fn arranges_windows_and_shows_what_it_saw() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return show_window(&title);
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let (_claudes, window) = Window::open("Claudes", "arranges_windows_and_shows_what_it_saw");
+    let (_theirs, theirs) = Window::open("Theirs", "arranges_windows_and_shows_what_it_saw");
+    let room = monitors::of(window).room;
+    let mut desk = WinDesk::new(&Settings { own_mouse: true, ..Settings::default() }, None).unwrap();
+    let give = |desk: &mut WinDesk, line: &str| {
+        let seen = desk.observe(true).unwrap();
+        let line = ["Claudes", "Theirs"].iter().fold(line.to_owned(), |line, title| {
+            let number = seen.windows.iter().position(|window| window == title).map_or(0, |index| index + 1);
+            line.replace(title, &format!("W{number}"))
+        });
+        let action = parse_line(&line).unwrap().unwrap().action;
+        desk.needs(&action, &seen);
+        desk.target(&action, &seen);
+        desk.perform(&action, &seen).unwrap_or_else(|problem| panic!("{line}: {problem}"));
+    };
+    give(&mut desk, "place Claudes left");
+    give(&mut desk, "place Theirs right 30");
+    let (one, other) = (windows_list::bounds(window), windows_list::bounds(theirs));
+    let near = |a: i32, b: i32| (a - b).abs() <= 3;
+    assert!(near(one.left, room.left) && near(one.width(), room.width() / 2) && near(one.height(), room.height()), "{one:?}");
+    assert!(near(other.right, room.right) && near(other.width(), room.width() * 3 / 10), "{other:?}");
+    assert_eq!(desk.observe(false).unwrap().title, "Claudes", "it stays in its window");
+    give(&mut desk, "place Claudes away");
+    assert!(windows_list::is_minimized(window));
+    give(&mut desk, "place Claudes full");
+    assert!(near(windows_list::bounds(window).width(), room.width()));
+    give(&mut desk, "place Claudes 40,40 640,540");
+    let one = windows_list::bounds(window);
+    assert!(near(one.width(), 600) && near(one.height(), 500), "{one:?}");
+
+    // A point in the other window goes on there.
+    desk.look_around(None).unwrap();
+    let seen = desk.observe(true).unwrap();
+    desk.looked_around();
+    let picture = seen.picture.as_ref().unwrap();
+    assert!(seen.shows_all && picture.area.width() >= room.width());
+    let on_picture = |x: i32, y: i32| (x * picture.width / picture.area.width(), y * picture.height / picture.area.height());
+    let (x, y) = on_picture(other.center().0 - picture.area.left, other.center().1 - picture.area.top);
+    assert!(desk.light(picture).is_some());
+    let press = parse_line(&format!("click {x},{y} \"empty\"")).unwrap().unwrap().action;
+    desk.needs(&press, &seen);
+    desk.target(&press, &seen);
+    desk.perform(&press, &seen).unwrap();
+    sleep(Duration::from_millis(200));
+    assert_eq!(windows_list::title(theirs), "Pressed the empty part");
+
+    // What's in the picture can stay on the screen.
+    let ((x1, y1), (x2, y2)) = (on_picture(one.left + 20, one.top + 20), on_picture(one.left + 220, one.top + 120));
+    let show = format!("draw seen image 700,300 1100,500 from p{x1},{y1} p{x2},{y2}");
+    desk.perform(&parse_line(&show).unwrap().unwrap().action, &seen).unwrap();
+    sleep(Duration::from_millis(900));
+    let now = desk.observe(false).unwrap();
+    assert!(now.drawing.contains("draw seen image"), "{}", now.drawing);
+    let (was, is) =
+        (pixels(Rect { left: one.left + 20, top: one.top + 20, right: one.left + 220, bottom: one.top + 120 }, 20, 10), {
+            let corner = monitors::of(window).area;
+            pixels(
+                Rect { left: corner.left + 700, top: corner.top + 300, right: corner.left + 1100, bottom: corner.top + 500 },
+                20,
+                10,
+            )
+        });
+    let (was, is) = (was.unwrap(), is.unwrap());
+    let off = was.iter().zip(&is).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>() / was.len() as u64;
+    assert!(off < 25, "it looks like what it was cut from: {off}");
+    desk.perform(&parse_line("erase all").unwrap().unwrap().action, &seen).unwrap();
+
+    // What's off limits stays so.
+    let program = windows_list::program(theirs);
+    drop(desk);
+    let mut desk = WinDesk::new(&Settings { own_mouse: true, off_limits: vec![program], ..Settings::default() }, None).unwrap();
+    desk.observe(false).unwrap();
+    desk.look_around(None).unwrap();
+    let seen = desk.observe(true).unwrap();
+    let picture = seen.picture.unwrap();
+    let (x, y) = on_picture_of(&picture, other.center());
+    let light = picture.light[(y * picture.width + x) as usize];
+    assert!(light < 8, "{light}");
+}
+
+/// On a picture of everything, also what isn't an app's window: from one window to another, and the taskbar.
+#[test]
+#[ignore = "uses the screen"]
+fn reaches_everything_on_the_screen() {
+    if let Ok(title) = std::env::var(SHOW) {
+        return show_window(&title);
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let (_claudes, window) = Window::open("Claudes", "reaches_everything_on_the_screen");
+    let (_theirs, theirs) = Window::open("Theirs", "reaches_everything_on_the_screen");
+    let monitor = monitors::of(window);
+    for (window, across) in [(window, -1), (theirs, 1)] {
+        let goal = monitor.part(Room::Side { across, down: 0, percent: 40 }).unwrap();
+        monitors::arrange(window, goal, monitor.room).unwrap();
+    }
+    for own_mouse in [true, false] {
+        unsafe { _ = SetWindowTextW(window, w!("Claudes")) };
+        unsafe { _ = SetWindowTextW(theirs, w!("Theirs")) };
+        // Neither of them is the one it starts in when that's the other.
+        windows_list::bring_to_front(theirs);
+        let mut desk = WinDesk::new(&Settings { own_mouse, mouse_glide: 0, ..Settings::default() }, None).unwrap();
+        desk.observe(false).unwrap();
+        desk.look_around(None).unwrap();
+        let seen = desk.observe(true).unwrap();
+        desk.looked_around();
+        let on = |at: (i32, i32)| on_picture_of(seen.picture.as_ref().unwrap(), at);
+        let (from, to) = (on(windows_list::bounds(window).center()), on(windows_list::bounds(theirs).center()));
+        let taskbar = on((monitor.area.center().0, (monitor.room.bottom + monitor.area.bottom) / 2));
+        let lines =
+            [format!("drag {},{} {},{}", from.0, from.1, to.0, to.1), format!("hover {},{} \"taskbar\"", taskbar.0, taskbar.1)];
+        // Where the left button was let go.
+        let watcher = std::thread::spawn(|| {
+            let (began, mut held) = (Instant::now(), None);
+            loop {
+                let is_down = unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } < 0;
+                match held {
+                    Some(at) if !is_down => return Some(at),
+                    None if began.elapsed() > Duration::from_secs(10) => return None,
+                    _ => held = is_down.then(hands::cursor),
+                }
+                sleep(Duration::from_millis(2));
+            }
+        });
+        for line in lines.iter().take(if monitor.room.bottom < monitor.area.bottom { 2 } else { 1 }) {
+            let action = parse_line(line).unwrap().unwrap().action;
+            desk.needs(&action, &seen);
+            desk.target(&action, &seen);
+            desk.perform(&action, &seen).unwrap_or_else(|problem| panic!("{line}, own mouse {own_mouse}: {problem}"));
+        }
+        sleep(Duration::from_millis(200));
+        assert_eq!(windows_list::title(window), "Pressed the empty part", "own mouse {own_mouse}");
+        let (x, y) = watcher.join().unwrap().expect("something was dragged");
+        let goal = windows_list::bounds(theirs).center();
+        assert!((x - goal.0).abs() <= 3 && (y - goal.1).abs() <= 3, "dropped at {x},{y} and not at {goal:?}, {own_mouse}");
+    }
+}
+
+fn on_picture_of(picture: &kitesurf::screen::Picture, (x, y): (i32, i32)) -> (i32, i32) {
+    let area = picture.area;
+    ((x - area.left) * picture.width / area.width(), (y - area.top) * picture.height / area.height())
 }
 
 /// It may be in front already, or Windows doesn't let it come there, so there's nothing new to wait for.

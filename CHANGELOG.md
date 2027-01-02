@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### New
+
+- Claude can arrange your windows: side by side, in a corner, maximized, minimized, or anywhere with any size
+- It can look at the whole screen, to compare windows. What's off limits is black, and `see_screen` turns this off
+- On that picture it can also use the desktop and the taskbar, and drag from one window into another
+- It can put real pictures on the screen: cut out of what it sees, from a file, or copied. You can drag, resize and delete them like drawings
+- For larger requests it looks things up, puts windows side by side and compares its work before it's done. `go_further` turns this off
+
 ### Faster
 
 - Claude can plan past a new window. It names a button that isn't there yet, and Kitesurf presses it as soon as it comes up, instead of asking Claude again after each window. If there's no such button, or more than one, nothing is pressed and Claude looks again. "Plan ahead" on the General page sets how long Kitesurf waits for it, or turns this off
@@ -17,6 +25,14 @@
 
 ### Fixed
 
+- Clicks and keys now work in games. They were shorter than a game can notice, and some games only got a message they ignore
+- On a screen that always moves, one click held back for nothing is enough, and looking at a slow game takes a second less
+- Text typed right after clicking a field no longer gets lost in some apps
+- Claude can do many steps in one answer again when it picks things by name in between, such as a color for each shape
+- Kitesurf no longer freezes along with an app that stops responding, and tells Claude about it
+- A request can take up to 150 looks at the screen instead of 40. `most_looks` changes that
+- Looking at Paint's color window made Paint freeze for good. Other apps built with the same Microsoft controls could freeze too
+- Claude can open an app by the name of its program, such as mspaint
 - Clicks and drags were sometimes held back although nothing had changed: a picture of the screen can come out with black rows across it. Kitesurf notices that now and takes it again, so Claude doesn't get such pictures either
 - After pointing at a place, Kitesurf goes on from there even if that changed how it looks, such as a game that draws a line to the mouse
 - It looks again before it holds a click or drag back, so a flicker on the screen no longer gets in the way
