@@ -214,7 +214,13 @@ pub fn judge(step: &Step, target: &Target, asked: &[Risk]) -> Verdict {
     let changes_something = !only_moves
         && !matches!(
             step.action,
-            Action::Wait(_) | Action::Look | Action::Say(_) | Action::Explain(_) | Action::Done(_) | Action::Ask(_)
+            Action::Wait(_)
+                | Action::WaitFor(..)
+                | Action::Look
+                | Action::Say(_)
+                | Action::Explain(_)
+                | Action::Done(_)
+                | Action::Ask(_)
         );
     // Whatever the rules know and the user doesn't want to be asked about needs no asking for Claude's sake either.
     if verdict == Verdict::Go && step.flagged && changes_something && asked.contains(&Risk::Unsure) && judged(&ALL) == Verdict::Go

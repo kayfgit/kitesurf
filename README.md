@@ -148,6 +148,8 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `pause_mouse`, `pause_keyboard` | `on` | Waits while you use the mouse or the keyboard |
 | `pause_time` | `1000` | How long after your last touch it goes on, in thousandths of a second |
 | `film_pictures` | `6` | How many small pictures Claude gets of what happened while it wasn't looking, up to 9. `0` turns the watching off |
+| `plan_ahead` | `5` | How many seconds Kitesurf waits for a button that Claude named before it was there. `0` makes Claude look at each window first |
+| `wait_still` | `3` | After how many seconds a wait ends if Claude's last action changed nothing on the screen. `0` turns that off |
 | `drawing_speed` | `100` | How fast it draws, in percent, from `10` to `1000`. `0` shows everything at once |
 | `drawing_touch` | `on` | Lets you move and change drawings with the mouse. `off` lets every click through to what's below |
 | `box_place` | `bottom` | Where the box opens: `top`, `middle`, `bottom`, or a point such as `960,1000` after you've moved it |
@@ -276,7 +278,7 @@ The last command uses the screen, mouse and keyboard for a few seconds. `cargo r
 
 <br>
 
-`cargo run --release --example bench` tries thirteen made-up apps and games that exist only in memory and say nothing about their buttons, so everything depends on pictures. It uses your Claude plan, but not your screen. The first nine of them, three tries each with Haiku 5.5, on a PC with a Core i5-9400F:
+`cargo run --release --example bench` tries fifteen made-up apps and games that exist only in memory. Thirteen say nothing about their buttons, so everything depends on pictures; the last two list them, as most windows do. It uses your Claude plan, but not your screen. The first nine of them, three tries each with Haiku 5.5, on a PC with a Core i5-9400F:
 
 | | Before watching | With watching |
 | --- | --- | --- |

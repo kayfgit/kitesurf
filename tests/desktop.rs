@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -30,6 +30,9 @@ const TITLE: PCWSTR = w!("Kitesurf test window");
 const SLOW_FIELD: PCWSTR = w!("RichEditD2DPT");
 const PLUS: usize = 1;
 const SEND: usize = 2;
+/// Opens a dialog, but not at once.
+const MORE: usize = 3;
+const SAVE: usize = 4;
 
 unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
@@ -37,6 +40,12 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
             // The title says what was pressed, so the test can see it.
             WM_COMMAND if (wparam.0 & 0xFFFF) == PLUS => _ = SetWindowTextW(window, w!("Pressed plus")),
             WM_COMMAND if (wparam.0 & 0xFFFF) == SEND => _ = SetWindowTextW(window, w!("Pressed send")),
+            WM_COMMAND if (wparam.0 & 0xFFFF) == MORE => _ = SetTimer(Some(window), MORE, 700, None),
+            WM_COMMAND if (wparam.0 & 0xFFFF) == SAVE => _ = SetWindowTextW(window, w!("Pressed save")),
+            WM_TIMER => {
+                _ = KillTimer(Some(window), MORE);
+                show_dialog();
+            }
             WM_MBUTTONDOWN => _ = SetWindowTextW(window, w!("Middle down")),
             WM_MBUTTONUP => {
                 let (x, y) = at(lparam);
@@ -86,6 +95,16 @@ unsafe extern "system" fn on_slow_field(window: HWND, message: u32, wparam: WPAR
 
 static EDIT_PROC: AtomicIsize = AtomicIsize::new(0);
 
+fn show_dialog() {
+    let (class, title, style) = (w!("KitesurfTest"), w!("Kitesurf test dialog"), WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+    unsafe {
+        let window = CreateWindowExW(WS_EX_TOPMOST, class, title, style, 300, 250, 400, 200, None, None, None, None).unwrap();
+        let (menu, style) = (HMENU(SAVE as *mut _), WS_CHILD | WS_VISIBLE | WS_TABSTOP);
+        let (none, parent) = (WINDOW_EX_STYLE(0), Some(window));
+        _ = CreateWindowExW(none, w!("BUTTON"), w!("Save"), style, 20, 60, 200, 40, parent, Some(menu), None, None);
+    }
+}
+
 fn show_window() {
     unsafe {
         let mut slow = WNDCLASSW::default();
@@ -98,7 +117,7 @@ fn show_window() {
         RegisterClassW(&class);
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
         let window =
-            CreateWindowExW(WS_EX_TOPMOST, w!("KitesurfTest"), TITLE, style, 100, 100, 460, 290, None, None, None, None).unwrap();
+            CreateWindowExW(WS_EX_TOPMOST, w!("KitesurfTest"), TITLE, style, 100, 100, 460, 340, None, None, None, None).unwrap();
         let child = |class: PCWSTR, name: PCWSTR, extra: u32, y: i32, id: usize| {
             let menu = HMENU(id as *mut _);
             let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(extra);
@@ -108,6 +127,7 @@ fn show_window() {
         child(w!("BUTTON"), w!("Plus one"), 0, 70, PLUS);
         child(w!("BUTTON"), w!("Send"), 0, 120, SEND);
         child(SLOW_FIELD, w!(""), ES_MULTILINE as u32, 170, 10);
+        child(w!("BUTTON"), w!("More"), 0, 220, MORE);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             // Tab goes from one to the next, as in any dialog.
@@ -235,4 +255,31 @@ fn reads_clicks_types_and_asks() {
     thread::sleep(Duration::from_millis(500));
     assert_ne!(windows_list::first_on_screen(), Some(window), "a minimized window isn't what they're in");
     assert!(seen.picture.is_some_and(|picture| picture.jpeg.starts_with(&[0xFF, 0xD8]) && picture.width > 300));
+
+    // Waiting ends early only where something was done and nothing came of it.
+    assert!(windows_list::bring_to_front(window));
+    let seen = desk.observe(true).unwrap();
+    let mut wait = |first: Option<&str>| {
+        desk.settle();
+        if let Some(line) = first {
+            desk.perform(&parse_line(line).unwrap().unwrap().action, &seen).unwrap();
+        }
+        let began = Instant::now();
+        desk.perform(&Action::Wait(5), &seen).unwrap();
+        (desk.is_frozen(), began.elapsed().as_secs())
+    };
+    assert_eq!(wait(None), (false, 5));
+    assert_eq!(wait(Some("scroll down 1")), (true, 3));
+
+    // All in one answer, with a dialog that isn't there yet.
+    let answers = r#"click "More";click "Save";wait 5 until "Pressed save"|done ok"#;
+    unsafe { std::env::set_var("KITESURF_TEST_ANSWERS", answers) };
+    let mut program = PathBuf::from(env!("CARGO_BIN_EXE_kitesurf"));
+    program.set_file_name("examples");
+    program.push("fake-claude.exe");
+    let mut brain = ClaudeCode::start(&Launch { program: program.into(), model: "m".into(), system: "s".into() }).unwrap();
+    let outcome =
+        Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &guard::STOP, ask_before: &[] }.run("test");
+    assert_eq!(outcome, Outcome::Done("ok".into()));
+    assert!(unsafe { FindWindowW(w!("KitesurfTest"), w!("Pressed save")) }.is_ok(), "the dialog's button was pressed");
 }

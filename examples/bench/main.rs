@@ -1,4 +1,4 @@
-//! Measures Kitesurf on made-up apps that only exist in memory and give no list of controls, so everything
+//! Measures Kitesurf on made-up apps that only exist in memory. Most give no list of controls, so everything
 //! depends on pictures. It uses the real Claude and the real task loop, but never the screen, the mouse or
 //! the keyboard: `cargo run --release --example bench -- [rounds] [part of an app's name]`.
 //! `-- draw` only saves what the apps look like, in `target/bench`.
@@ -9,6 +9,8 @@ mod apps;
 mod canvas;
 #[cfg(windows)]
 mod desk;
+#[cfg(windows)]
+mod listed;
 
 #[cfg(windows)]
 fn main() {

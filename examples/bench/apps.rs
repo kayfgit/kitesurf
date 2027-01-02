@@ -1,6 +1,10 @@
-//! The made-up apps. None says what's on it, so Claude only has pictures to go by.
+//! The made-up apps. These don't say what's on them, so Claude only has pictures to go by. Those that do are in
+//! `listed.rs`.
+
+use kitesurf::screen::Control;
 
 use crate::canvas::{Canvas, HEIGHT, WIDTH};
+use crate::listed;
 
 const BACK: u32 = 0x1B1D21;
 const PANEL: u32 = 0x2A2D33;
@@ -27,6 +31,14 @@ pub trait App {
     fn moved(&mut self, _: &[(i32, i32)], _with_button: bool) {}
     fn typed(&mut self, _: &str, _: f64) {}
     fn key(&mut self, _: &str, _: f64) {}
+    /// Opens another app. False if there's none with that name.
+    fn open(&mut self, _: &str, _: f64) -> bool {
+        false
+    }
+    /// What it says is on it. None if it's one of the many that say nothing.
+    fn controls(&self, _: f64) -> Option<Vec<Control>> {
+        None
+    }
     /// The first picture was taken.
     fn seen(&mut self, _: f64) {}
     fn passed(&self, answer: &str) -> bool;
@@ -49,6 +61,8 @@ pub fn all(round: usize) -> Vec<(&'static str, Box<dyn App>)> {
         ("cards", Box::new(Cards::default())),
         ("pool", Box::new(Pool::default())),
         ("target", Box::new(Range::default())),
+        ("pages", Box::new(listed::Pages::default())),
+        ("note", Box::new(listed::Note::default())),
     ]
 }
 

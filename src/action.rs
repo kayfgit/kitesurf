@@ -8,6 +8,8 @@ use crate::ink::{self, Change};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
     Control(usize),
+    /// Whatever has the name Claude gives, once it's there. It wasn't in the list yet.
+    Named,
     Point(i32, i32),
 }
 
@@ -57,6 +59,8 @@ pub enum Action {
     Scroll(Direction, u32, Held),
     /// Until something new has come up on the screen, at most this many seconds.
     Wait(u32),
+    /// Until the window says this, at most this many seconds.
+    WaitFor(String, u32),
     /// On the screen itself, over everything.
     Draw(Change),
     /// Change one of Kitesurf's own settings: its name and its new value.
@@ -145,6 +149,7 @@ const KEYS: &[(&str, u16)] = &[
 
 /// In seconds.
 const USUAL_WAIT: u32 = 5;
+const USUAL_WAIT_FOR: u32 = 10;
 const LONGEST_WAIT: u32 = 60;
 
 pub const ENTER: u16 = 0x0D;
@@ -259,9 +264,12 @@ pub fn parse_line(line: &str) -> Option<Result<Step, String>> {
         "type" => text(argument).map(Action::Type),
         "key" => Chord::parse(argument).map(Action::Key),
         "scroll" => scroll(argument),
-        "wait" => Some(Action::Wait(
-            argument.split(' ').next().and_then(|s| s.parse().ok()).unwrap_or(USUAL_WAIT).clamp(1, LONGEST_WAIT),
-        )),
+        "wait" => {
+            let seconds = argument.split(' ').next().and_then(|s| s.parse::<u32>().ok());
+            let within = |usual| seconds.unwrap_or(usual).clamp(1, LONGEST_WAIT);
+            let quoted = argument.split_once("until ").and_then(|(_, said)| quoted(said));
+            Some(quoted.map_or_else(|| Action::Wait(within(USUAL_WAIT)), |said| Action::WaitFor(said, within(USUAL_WAIT_FOR))))
+        }
         "look" => Some(Action::Look),
         "set" => argument.split_once([' ', '=']).and_then(|(name, value)| {
             let value = value.trim().trim_start_matches('=').trim();
@@ -309,8 +317,18 @@ fn unescape(argument: &str) -> String {
     out
 }
 
-/// `12`, `[12] "Save"`, or `X,Y "Save"` on a picture: what to press, and what Claude says it's called.
+/// What's between the quotes, if that's all there is.
+fn quoted(text: &str) -> Option<String> {
+    let inner = text.trim().strip_prefix('"')?.strip_suffix('"')?.trim();
+    (!inner.is_empty()).then(|| inner.into())
+}
+
+/// `12`, `[12] "Save"`, or `X,Y "Save"` on a picture: what to press, and what Claude says it's called. Only `"Save"`
+/// is for what isn't there yet.
 fn named_spot(argument: &str) -> Option<(Spot, Option<String>)> {
+    if let Some(name) = quoted(argument) {
+        return Some((Spot::Named, Some(name)));
+    }
     let (spot, rest) = spot(argument)?;
     let name = rest.trim();
     let name = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')).unwrap_or(name).trim();
@@ -564,6 +582,33 @@ mod tests {
         assert_eq!(wait("wait"), Action::Wait(USUAL_WAIT));
         assert_eq!(wait("wait 12"), Action::Wait(12));
         assert_eq!(wait("wait 9999"), Action::Wait(LONGEST_WAIT));
+    }
+
+    #[test]
+    fn what_is_not_there_yet_has_only_a_name() {
+        let held = |what: &str| Held::parse(what, true).unwrap();
+        for (line, expected) in [
+            ("click \"Save\"", Action::Press(Press::Click, Spot::Named, Held::default())),
+            ("! click \"Save\"", Action::Press(Press::Click, Spot::Named, Held::default())),
+            ("rightclick \"Save\" holding ctrl", Action::Press(Press::Right, Spot::Named, held("ctrl"))),
+            ("hover \"Save\"", Action::Hover(Spot::Named)),
+        ] {
+            let step = step(line);
+            assert_eq!((step.action, step.name.as_deref()), (expected, Some("Save")), "{line}");
+        }
+        for line in ["click Save", "click \"\"", "click \" \"", "hover \"Save"] {
+            assert!(parse_line(line).unwrap().is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn waiting_can_be_for_a_text() {
+        let for_text = |text: &str, seconds| Action::WaitFor(text.into(), seconds);
+        assert_eq!(action("wait 20 until \"2 results\""), for_text("2 results", 20));
+        assert_eq!(action("wait until \"Done\""), for_text("Done", USUAL_WAIT_FOR));
+        assert_eq!(action("wait 9999 until \"Done\""), for_text("Done", LONGEST_WAIT));
+        assert_eq!(action("wait 7 until \"\""), Action::Wait(7));
+        assert_eq!(action("wait 7 until it's there"), Action::Wait(7));
     }
 
     fn step(line: &str) -> Step {
