@@ -124,10 +124,10 @@ impl Default for Settings {
             hotkey: "alt+w".into(),
             model: "claude-sonnet-5-6".into(),
             text_size: 100,
-            safe_mode: false,
-            ask_before: risk::ALL.to_vec(),
+            safe_mode: true,
+            ask_before: risk::USUAL.to_vec(),
             off_limits: Vec::new(),
-            own_mouse: false,
+            own_mouse: true,
             cursor_stays: true,
             other_monitor: false,
             mouse_trail: true,
@@ -404,14 +404,14 @@ pub const ALL: &[Setting] = &[
         "safe_mode",
         Kind::Switch,
         "Safe mode",
-        "Asks you before risky things. When it's off, a misunderstood request is sent or deleted right away. Passwords and the programs below stay protected either way.",
+        "Asks you before risky things. When it's off, a misunderstood request is paid or deleted right away. Passwords and the programs below stay protected either way.",
     ),
     setting(
         Page::Safety,
         "ask_before",
         Kind::Risks,
         "Ask me before",
-        "What safe mode asks about. \"Unsure\" is whatever Claude itself wants to check with you.",
+        "What safe mode asks about. \"Unsure\" is whatever Claude itself wants to check with you. Without it, Claude still talks to you when it isn't clear what you want.",
     )
     .needs("safe_mode"),
     setting(
@@ -447,7 +447,7 @@ pub const ALL: &[Setting] = &[
         Page::Mouse,
         "own_mouse",
         Kind::Switch,
-        "Its own cursor (experimental)",
+        "Its own cursor",
         "Claude clicks and types with a cursor of its own while you use yours. Games, drags and some apps still need your mouse.",
     ),
     setting(
@@ -1246,11 +1246,12 @@ mod tests {
     #[test]
     fn bad_values_fall_back() {
         let text = "\u{FEFF}hotkey = w\nmodel = x --dangerously\nnonsense\noff_limits = , ,\nother = 1\nsafe_mode = maybe
-            ask_before = sending, deletin\ncursor_color = blurple-ish\ncursor_ball = big\nmouse_glide = -5
+            cursor_color = blurple-ish\ncursor_ball = big\nmouse_glide = -5
             box_place = left\nbox_text = loud\nbox_steps = some\nbox_corners = 101\nbox_width = wide\nbox_size = 301\nbox_seconds = 99999999999\npause_mouse = sometimes
             pause_time = 60001\ndrawing_speed = fast\n; mouse_trail = off";
         assert_eq!(Settings::parse(text), Settings::default());
         assert_eq!(Settings::parse("ask_before =").ask_before, risk::ALL, "that's what safe_mode is for");
+        assert_eq!(Settings::parse("ask_before = money, deletin").ask_before, risk::ALL, "rather once too often");
     }
 
     #[test]
@@ -1325,8 +1326,11 @@ mod tests {
     fn without_safe_mode_nothing_asks() {
         assert_eq!(Settings::parse("safe_mode = on\nask_before = Money, deleting").asks(), [Risk::Money, Risk::Deleting]);
         assert!(Settings::parse("safe_mode = off").asks().is_empty());
-        assert!(Settings::default().asks().is_empty(), "off at first");
-        assert_eq!(Settings::parse("safe_mode = on").asks(), risk::ALL);
+        assert_eq!(Settings::default().asks(), risk::USUAL, "on at first");
+        // It's what can't be taken back, and not what the user just told Claude to say to someone.
+        assert!([Risk::Deleting, Risk::Money, Risk::Commands].iter().all(|risk| risk::USUAL.contains(risk)));
+        assert!(![Risk::Sending, Risk::Posting, Risk::Unsure].iter().any(|risk| risk::USUAL.contains(risk)));
+        assert_eq!(Settings::parse("safe_mode = on").asks(), risk::USUAL);
     }
 
     #[test]

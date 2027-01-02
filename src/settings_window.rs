@@ -371,7 +371,7 @@ mod tests {
         view.set_page(1);
         items.set_vec(list(1, &normal));
         screen.picture(width, height);
-        press(400.0, 362.0);
+        press(400.0, 382.0);
         for letter in ["a", ".", "e", "x", "e", "\n"] {
             screen.0.dispatch_event(WindowEvent::KeyPressed { text: letter.into() });
             screen.0.dispatch_event(WindowEvent::KeyReleased { text: letter.into() });

@@ -195,7 +195,7 @@ fn reads_clicks_types_and_asks() {
     program.push("fake-claude.exe");
     let mut brain = ClaudeCode::start(&Launch { program: program.into(), model: "m".into(), system: "s".into() }).unwrap();
 
-    let mut desk = WinDesk::new(&kitesurf::settings::Settings::default(), None).unwrap();
+    let mut desk = WinDesk::new(&kitesurf::settings::Settings { own_mouse: false, ..Default::default() }, None).unwrap();
     let mut person = SaysNo(Vec::new());
     let outcome =
         Runner { brain: &mut brain, desk: &mut desk, person: &mut person, stop: &guard::STOP, ask_before: &kitesurf::risk::ALL }

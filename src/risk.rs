@@ -43,6 +43,10 @@ pub enum Risk {
 pub const ALL: [Risk; 7] =
     [Risk::Sending, Risk::Deleting, Risk::Money, Risk::Posting, Risk::Account, Risk::Commands, Risk::Unsure];
 
+/// What safe mode asks about at first: what costs something or can't be taken back. What Claude sends or posts is what
+/// it was told to, and where it isn't sure, it talks to the user instead.
+pub const USUAL: [Risk; 4] = [Risk::Deleting, Risk::Money, Risk::Account, Risk::Commands];
+
 impl Risk {
     /// As it's written in the settings.
     pub fn name(self) -> &'static str {

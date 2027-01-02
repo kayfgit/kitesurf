@@ -36,7 +36,7 @@
 - **What it does:** press **Alt+W**, type something like "open Notepad and write a shopping list", and press Enter. It works in the apps you already have, by clicking and typing like you would.
 - **It draws too:** ask for "a little house", then "make it a little bigger". Or let it circle the button you're looking for.
 - **It changes itself:** say "make your box white", "move it up a little" or "change your shortcut to Alt+C".
-- **You stay in charge:** **Escape** stops it at once, and it pauses while you use the mouse or keyboard. Turn on safe mode and it also asks before it sends, buys or deletes something.
+- **You stay in charge:** **Escape** stops it at once, and it pauses while you use the mouse or keyboard. It also asks before it buys or deletes something or runs a command.
 - **What it costs you:** no API key, just the Claude plan you have, through Claude Code. While it waits, it takes about 2 MB of memory and no processor time.
 
 ## Start
@@ -136,8 +136,8 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | --- | --- | --- |
 | `hotkey` | `alt+w` | The shortcut. It needs Ctrl, Alt or Win |
 | `model` | `claude-sonnet-5-6` | Which Claude; see [how they compare](#building-and-measuring) |
-| `safe_mode` | `off` | Asks before risky actions. `off` never asks |
-| `ask_before` | everything | What safe mode asks about: `sending`, `deleting`, `money`, `posting`, `account`, `commands`, and `unsure` for what Claude itself wants to check |
+| `safe_mode` | `on` | Asks before risky actions. `off` only asks before commands that run out of sight |
+| `ask_before` | `deleting`, `money`, `account`, `commands` | What safe mode asks about: `sending`, `deleting`, `money`, `posting`, `account`, `commands`, and `unsure` for what Claude itself wants to check |
 | `off_limits` | | Programs Claude may never see or use |
 | `see_screen` | `on` | Claude can look at a whole monitor when it needs to, with what's off limits in black. `off` only shows it the window it works in |
 | `run_commands` | `on` | Claude can run a command and read what it says. It always asks you first, also without safe mode. `off` never runs one this way |
@@ -146,7 +146,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 | `cursor_ball`, `cursor_tail` | `14`, `100` | How wide the ball is and how long its tail gets, in pixels |
 | `cursor_color` | `black` | The ball, its tail, and Kitesurf's own cursor |
 | `mouse_trail_recorded` | `off` | Whether screenshots and recordings show the ball and Kitesurf's own cursor |
-| `own_mouse` | `off` | Works with a cursor of its own where that's possible; see [Its own cursor](#its-own-cursor) |
+| `own_mouse` | `on` | Works with a cursor of its own where that's possible; see [Its own cursor](#its-own-cursor) |
 | `cursor_stays` | `on` | That cursor stays on the screen when Claude is done, until you close the box with your shortcut |
 | `other_monitor` | `off` | With more than one monitor, what Claude opens goes to one you're not using |
 | `mouse_glide` | `200` | How long the mouse takes to cross the screen, in thousandths of a second. `0` makes it jump |
@@ -186,15 +186,16 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 
 ## Staying in control
 
-- **It can ask first** before it sends, deletes, posts, pays, changes an account or runs commands. That's safe mode, which is off at first: whatever it misunderstands is then sent or deleted right away. Turn it on on the Safety page of the settings, and choose what it asks about.
-- **You see what you're allowing.** With safe mode on, before a command runs, Claude says in plain words what it does, such as "This command moves the screenshot from Downloads to your Pictures folder." The command is below that, cut to one line; click it to see all of it. Before a message is sent, you see the message. The description is Claude's own, so check the command itself when it matters.
+- **It asks first** before it deletes, pays, installs, changes an account or runs commands. That's safe mode. Sending and posting go through without a question, so a message it misunderstood is sent right away. On the Safety page of the settings you can have it ask about those too, or turn safe mode off.
+- **It talks to you when it isn't sure** what or whom you mean, and waits for your answer.
+- **You see what you're allowing.** Before a command runs, Claude says in plain words what it does, such as "This command moves the screenshot from Downloads to your Pictures folder." The command is below that, cut to one line; click it to see all of it. If you have it ask about sending, you see the message first. The description is Claude's own, so check the command itself when it matters.
 - **Commands it runs out of sight always ask**, also with safe mode off. Nobody sees those happen, so Kitesurf asks each time, and refuses a command with hidden characters in it. Escape ends one that's running, but doesn't undo what it did. Without safe mode, commands typed into a console or the Run box don't ask.
 - **It steps aside** while you use the mouse or keyboard. You can turn that off too, but then your click or typing can get mixed up with its own. Escape always stops it.
 - **It can't lower its own guard.** Changing a setting so that it asks less, pauses less or sees more programs always needs your yes, even with safe mode off.
 - **Passwords are never read or typed.** Password managers, and the programs you put off limits, are never read or used, whatever the other settings say. A command you allow is the exception: it can open any file you can.
 
 > [!WARNING]
-> Safe mode is off at first, so nothing asks you before a risky action. With it on, the checks go by the names of buttons, in English and Portuguese, and by Claude itself pointing them out. A button with an unusual name, or one with only a picture on it, can slip through. Keep an eye on it for things that matter.
+> Messages and posts are sent without asking at first. The checks for everything else go by the names of buttons, in English and Portuguese, and by Claude itself pointing them out. A button with an unusual name, or one with only a picture on it, can slip through. Keep an eye on it for things that matter.
 
 ### What Claude sees
 
@@ -228,7 +229,7 @@ The logs stay on your PC, but they hold whatever was on the screen and what you 
 
 ### Its own cursor
 
-This is an experiment, and off until you turn it on in the settings, on the Mouse page. Kitesurf then gets a black cursor of its own and stays in the window it started in, while you use another one with your mouse and keyboard.
+Kitesurf has a black cursor of its own and stays in the window it started in, while you use another one with your mouse and keyboard. You can turn it off on the Mouse page of the settings; then it uses yours.
 
 | | |
 | --- | --- |
@@ -239,7 +240,7 @@ When it's done, its cursor stays where it was, and goes on from there with your 
 
 Escape still stops Kitesurf, whichever window you're in. If you click or type in the window Kitesurf is working in, it waits for you.
 
-It's at its best with a second monitor, where nothing covers anything: ask for "open the calculator on the other monitor" or "move this to the other monitor", or let everything Claude opens go there with `other_monitor`. There's still only one keyboard, so opening an app takes it for a moment, once you pause. You get it back right after.
+It should be at its best with a second monitor, where nothing covers anything, but hasn't been tried on one yet: ask for "open the calculator on the other monitor" or "move this to the other monitor", or let everything Claude opens go there with `other_monitor`. There's still only one keyboard, so opening an app takes it for a moment, once you pause. You get it back right after.
 
 ## How it works
 

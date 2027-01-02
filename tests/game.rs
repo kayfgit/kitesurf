@@ -207,7 +207,7 @@ fn aims_and_shoots() {
     unsafe { std::env::set_var("KITESURF_TEST_ANSWERS", answers) };
     let program = PathBuf::from(env!("CARGO_BIN_EXE_kitesurf")).with_file_name("examples").join("fake-claude.exe");
     let mut brain = ClaudeCode::start(&Launch { program: program.into(), model: "m".into(), system: "s".into() }).unwrap();
-    let mut desk = WinDesk::new(&Settings::default(), None).unwrap();
+    let mut desk = WinDesk::new(&Settings { own_mouse: false, ..Settings::default() }, None).unwrap();
     let (stop, ask_before) = (&guard::STOP, &kitesurf::risk::ALL);
     let outcome = Runner { brain: &mut brain, desk: &mut desk, person: &mut Nobody, stop, ask_before }.run("shoot");
     assert_eq!(outcome, Outcome::Done(String::new()));
@@ -228,7 +228,7 @@ fn aims_and_shoots() {
 
 /// Not a test of its own, because it uses the same game.
 fn walks(window: HWND) {
-    let mut desk = WinDesk::new(&Settings { hold_longest: 1, ..Settings::default() }, None).unwrap();
+    let mut desk = WinDesk::new(&Settings { own_mouse: false, hold_longest: 1, ..Settings::default() }, None).unwrap();
     let seen = desk.observe(true).unwrap();
     let mut give = |line: &str| desk.perform(&parse_line(line).unwrap().unwrap().action, &seen);
     let is_down = |key: u8| unsafe { GetAsyncKeyState(key.into()) } < 0;
@@ -259,7 +259,7 @@ fn walks(window: HWND) {
     assert!(walked().0 < 800, "{:?}", walked());
     assert!(!is_down(b'W') && !is_down(1) && !is_down(0x10), "everything is let go");
 
-    let mut never = WinDesk::new(&Settings { hold_longest: 0, ..Settings::default() }, None).unwrap();
+    let mut never = WinDesk::new(&Settings { own_mouse: false, hold_longest: 0, ..Settings::default() }, None).unwrap();
     assert!(never.perform(&parse_line("hold w 1").unwrap().unwrap().action, &seen).is_err());
 }
 
@@ -271,7 +271,7 @@ fn sees_what_happens(window: HWND) {
         desk.perform(&action, &seen).unwrap();
         began.elapsed()
     };
-    let mut desk = WinDesk::new(&Settings::default(), None).unwrap();
+    let mut desk = WinDesk::new(&Settings { own_mouse: false, ..Settings::default() }, None).unwrap();
     desk.observe(true).unwrap();
     assert!(!desk.settle(), "the leaf moves");
     _ = desk.missed();
@@ -302,7 +302,7 @@ fn sees_what_happens(window: HWND) {
     assert!(unsafe { GetAsyncKeyState(i32::from(b'W')) } >= 0);
 
     // When it's turned off, nothing is kept.
-    let mut off = WinDesk::new(&Settings { film_pictures: 0, ..Settings::default() }, None).unwrap();
+    let mut off = WinDesk::new(&Settings { own_mouse: false, film_pictures: 0, ..Settings::default() }, None).unwrap();
     off.observe(true).unwrap();
     give(&mut off, "aim 0,100 holding left");
     let took = give(&mut off, "wait 15");
