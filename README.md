@@ -196,7 +196,7 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 
 When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. If a lot has happened in that window since the last picture, a film of up to six small ones comes with it. A picture shows everything you can see in that window. Your drawings are left out of the pictures, and sent as a short list of what's in them.
 
-Claude can also ask for a picture of a whole monitor, for example to compare two windows or to use the taskbar. Everything on that monitor is in it then, except programs that are off limits: those are black. Turn off "See the whole screen" (`see_screen`), and Claude only ever sees the window it works in.
+Claude can also ask for a picture of a whole monitor, for example to compare two windows or to use the taskbar. Everything on that monitor is in it then, except programs that are off limits: those are black. Turn off "See the whole screen" (`see_screen`), and Claude only ever gets pictures of the window it works in.
 
 Nothing is sent while no request is running.
 
