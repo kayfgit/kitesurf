@@ -87,7 +87,7 @@ pub fn request(task: &str, seen: &Observation, asked: &[Risk]) -> String {
         let left = asked.iter().map(|risk| risk.name()).collect::<Vec<_>>().join(", ");
         let left = if left.is_empty() { String::new() } else { format!(" The user is still asked about: {left}.") };
         format!(
-            "The user chose to have things done without being asked first, also after !.{left} So do what they asked for, and use ask only if it isn't clear what or whom they mean.\n"
+            "The user chose to have things done without being asked first, also after !.{left} So do what they asked for. Only if you really aren't sure what or whom they mean, or whether they'd want it, talk to them first with ask, in your own words.\n"
         )
     };
     format!("The user's request: {}\n\n{safe_mode}{}{}", task.trim(), about_pictures(seen), seen.describe())
@@ -255,6 +255,8 @@ mod tests {
         assert!(!first(&risk::ALL).contains("asked"));
         assert!(!first(&[]).contains("still asked"));
         assert!(first(&[Risk::Money]).contains("still asked about: money."));
+        let usual = first(&risk::USUAL);
+        assert!(usual.contains("asked about: deleting, money, account, commands.") && usual.contains("with ask"), "{usual}");
     }
 
     #[test]
