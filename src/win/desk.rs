@@ -507,7 +507,12 @@ impl WinDesk {
             }
             room => {
                 let goal = monitor.part(room).ok_or("that's no place for a window")?;
+                let current = self.window();
                 monitors::arrange(window, goal, monitor.room)?;
+                if current.is_some_and(|current| current != window && apart(current, window)) {
+                    // It was only put next to the one Claude works in.
+                    return Ok(());
+                }
             }
         }
         note!("place", "{} is at {:?}", about(window), open_windows::bounds(window));

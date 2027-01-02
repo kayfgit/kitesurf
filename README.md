@@ -71,6 +71,9 @@ The last three are typed into the box. A `/` lists them, and the first letter is
 | **Find something** | "where do I turn off notifications here? circle it" |
 | **Draw** | "make a little house", "a blue door", "without the windows" |
 | **Drag** | "take a screenshot of the first comment", "move that card to Done" |
+| **Arrange your windows** | "put the browser next to my notes", "make this one smaller, top right" |
+| **Show a picture** | "put a photo of the Eiffel Tower on the right side of my screen". It stays over everything, and you can drag, resize or delete it |
+| **Make something like the real thing** | "draw a red panda in Paint". It looks one up, puts the photo next to its work and compares the two |
 | **Select and open like you do** | "select the invoice and the report", "open that link in a new tab", "what's in that menu? It opens when you point at it" |
 | **Walk in a game** | "run forward for 3 seconds and turn right on the way" |
 | **Learn an app** | "remember that Z takes back a shot in this game" |
@@ -192,6 +195,8 @@ The window changes `%APPDATA%\Kitesurf\kitesurf.ini`, which you can also edit yo
 ### What Claude sees
 
 When you ask for something, Kitesurf sends Claude the names of the buttons, fields and texts in the window in front, and the titles of your open windows. It sends a picture of the window when that list isn't enough: when Claude asks for one, or when the app says too little about itself, as games and drawing apps do. If a lot has happened in that window since the last picture, a film of up to six small ones comes with it. A picture shows everything you can see in that window. Your drawings are left out of the pictures, and sent as a short list of what's in them.
+
+Claude can also ask for a picture of a whole monitor, for example to compare two windows or to use the taskbar. Everything on that monitor is in it then, except programs that are off limits: those are black. Turn off "See the whole screen" (`see_screen`), and Claude only ever sees the window it works in.
 
 Nothing is sent while no request is running.
 

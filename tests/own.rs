@@ -497,6 +497,7 @@ fn arranges_windows_and_shows_what_it_saw() {
     let near = |a: i32, b: i32| (a - b).abs() <= 3;
     assert!(near(one.left, room.left) && near(one.width(), room.width() / 2) && near(one.height(), room.height()), "{one:?}");
     assert!(near(other.right, room.right) && near(other.width(), room.width() * 3 / 10), "{other:?}");
+    assert_eq!(desk.observe(false).unwrap().title, "Claudes", "it stays in its window");
     give(&mut desk, "place Claudes away");
     assert!(windows_list::is_minimized(window));
     give(&mut desk, "place Claudes full");
