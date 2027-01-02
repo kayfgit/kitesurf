@@ -42,6 +42,12 @@ pub fn differs(before: &[u8], now: &[u8]) -> bool {
     before.len() != now.len() || before.iter().zip(now).any(|(a, b)| a.abs_diff(*b) > FAINT)
 }
 
+/// Whether anything at all is different between two fine pictures.
+fn stirs(before: &[u8], now: &[u8]) -> bool {
+    let (one, two) = (before.as_chunks::<4>().0, now.as_chunks::<4>().0);
+    before.len() != now.len() || one.iter().zip(two).any(|(a, b)| is_apart(a, b, FINE_SHADES))
+}
+
 /// Which part of it moved between two small pictures.
 pub fn moved(before: &[u8], now: &[u8]) -> f32 {
     if before.len() != now.len() {
@@ -159,7 +165,15 @@ pub fn settle(mut look: impl FnMut() -> Vec<u8>, stopped: impl Fn() -> bool) -> 
 /// Waits until something has happened, or `longest` has passed. That's when the screen is different from `known` and
 /// has come to rest, when what was moving has stopped even though something else never does, or when something new
 /// stays there.
-pub fn wait_for_news(known: &[u8], longest: Duration, mut look: impl FnMut() -> Look, stopped: impl Fn() -> bool) {
+///
+/// With `patience`, it also ends if nothing at all has changed for so long. True if that's why.
+pub fn wait_for_news(
+    known: &[u8],
+    longest: Duration,
+    patience: Option<Duration>,
+    mut look: impl FnMut() -> Look,
+    stopped: impl Fn() -> bool,
+) -> bool {
     const REST: Duration = Duration::from_millis(450);
     /// Longer than a ball that turns, or a player who thinks for a moment.
     const CALM: Duration = Duration::from_millis(1200);
@@ -176,7 +190,8 @@ pub fn wait_for_news(known: &[u8], longest: Duration, mut look: impl FnMut() -> 
     let began = Instant::now();
     let first = look();
     let mut looks = VecDeque::from([first.clone()]);
-    let first = first.small;
+    let Look { small: first, fine: fine_first } = first;
+    let mut is_frozen = !differs(known, &first);
     let mut paths = Paths::default();
     let (mut resting, mut calm, mut quiet, mut grew) = (began, began, began, began);
     let (mut has_moved, mut little_moved, mut most_new) = (false, false, 0);
@@ -185,6 +200,10 @@ pub fn wait_for_news(known: &[u8], longest: Duration, mut look: impl FnMut() -> 
         sleep(Duration::from_millis(120));
         let Look { small: now, fine } = look();
         let Look { small: before, fine: fine_before } = &looks[0];
+        is_frozen &= !differs(known, &now) && !stirs(&fine_first, &fine);
+        if is_frozen && patience.is_some_and(|patience| began.elapsed() >= patience) {
+            return true;
+        }
         let is_far = moved(before, &now) > FEW;
         if is_far {
             // The whole view is another, so nothing has been anywhere in it yet.
@@ -195,7 +214,7 @@ pub fn wait_for_news(known: &[u8], longest: Duration, mut look: impl FnMut() -> 
         if looks.back().is_none_or(|before| differs(&before.small, &now)) {
             resting = Instant::now();
         } else if resting.elapsed() >= REST && differs(known, &now) && !paths.lead_somewhere() {
-            return;
+            return false;
         }
         restless.learn(before, &now);
         if is_far {
@@ -222,20 +241,21 @@ pub fn wait_for_news(known: &[u8], longest: Duration, mut look: impl FnMut() -> 
                 (most_new, grew) = (new, Instant::now());
             }
             if new >= NEW && grew.elapsed() >= STAYS && calm.elapsed() >= CALM && (is_over || !has_moved) {
-                return;
+                return false;
             }
         }
         if has_moved && calm.elapsed() >= CALM && is_over {
-            return;
+            return false;
         }
         if little_moved && new >= LEAST_NEW && quiet.elapsed() >= CALM {
-            return;
+            return false;
         }
         if looks.len() == APART {
             looks.pop_front();
         }
         looks.push_back(Look { small: now, fine });
     }
+    false
 }
 
 /// How bright each pixel is, from blue, green, red and an unused byte.
@@ -389,7 +409,7 @@ mod tests {
             let began = Instant::now();
             let mut film = film(frames);
             let look = || Look { small: film(), ..Look::default() };
-            wait_for_news(&[known; 8], Duration::from_millis(longest), look, || false);
+            wait_for_news(&[known; 8], Duration::from_millis(longest), None, look, || false);
             began.elapsed().as_millis()
         };
         let loading = time(0, &[0, 0, 0, 20, 40, 60, 80, 100], 5000);
@@ -399,6 +419,22 @@ mod tests {
         let already_there = time(0, &[50], 5000);
         assert!((440..1000).contains(&already_there), "{already_there} ms");
         assert!(time(0, &[0], 0) < 200);
+    }
+
+    #[test]
+    fn gives_up_on_a_screen_where_nothing_happens() {
+        let time = |frames: &[u8], fine: &[u8]| {
+            let (began, mut small, mut fine) = (Instant::now(), film(frames), film(fine));
+            let look = || Look { small: small(), fine: fine() };
+            let patience = Some(Duration::from_millis(600));
+            let is_frozen = wait_for_news(&[0; 8], Duration::from_millis(1500), patience, look, || false);
+            (is_frozen, began.elapsed().as_millis())
+        };
+        let (is_frozen, took) = time(&[0], &[0]);
+        assert!(is_frozen && (600..1100).contains(&took), "{took} ms");
+        // Something loads, blinks or moves, however small, so something may still come of it.
+        assert!(!time(&[0, 0, 40, 0], &[0]).0);
+        assert!(!time(&[0], &[0, 0, 90, 0]).0);
     }
 
     /// A dark screen of the usual small size where `box_size` pixels are bright from `at` on, and a leaf in the wind.
@@ -417,7 +453,7 @@ mod tests {
             look += 1;
             Look { small: draw(look), ..Look::default() }
         };
-        wait_for_news(&known, Duration::from_secs(8), look, || false);
+        wait_for_news(&known, Duration::from_secs(8), None, look, || false);
         began.elapsed().as_millis()
     }
 
@@ -482,7 +518,7 @@ mod tests {
             look += 1;
             pool(look, 30).look()
         };
-        wait_for_news(&known, Duration::from_secs(20), draw, || false);
+        wait_for_news(&known, Duration::from_secs(20), None, draw, || false);
         // It rolls until look 38, and the view is back at 45.
         assert!(look > 45, "woken up at look {look}, after {:?}", began.elapsed());
         assert!(look < 70, "{look}");

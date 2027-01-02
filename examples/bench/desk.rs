@@ -8,6 +8,7 @@ use kitesurf::film::Shot;
 use kitesurf::risk::Target;
 use kitesurf::runner::{Check, Desk, Person};
 use kitesurf::screen::{Observation, Picture, Rect, tidy};
+use kitesurf::settings::Settings;
 use kitesurf::watch::{self, Look};
 
 use crate::apps::{App, background};
@@ -20,12 +21,15 @@ pub struct FakeDesk {
     pub pictures: u32,
     canvas: Canvas,
     known: Vec<u8>,
+    /// Something was done since `known`, and what the last wait said about it.
+    acted: bool,
+    frozen: bool,
     began: Instant,
 }
 
 impl FakeDesk {
     pub fn new(app: Box<dyn App>) -> Self {
-        Self { app, pictures: 0, canvas: Canvas::new(), known: Vec::new(), began: Instant::now() }
+        Self { app, pictures: 0, canvas: Canvas::new(), known: Vec::new(), acted: false, frozen: false, began: Instant::now() }
     }
 
     fn now(&self) -> f64 {
@@ -91,7 +95,7 @@ impl Desk for FakeDesk {
                 let picture = seen.picture.as_ref().ok_or("points only work right after a look")?;
                 let place = |stop: &kitesurf::action::Stop| match stop.spot {
                     Spot::Point(x, y) => picture.to_screen(x, y).ok_or("that's outside the picture"),
-                    Spot::Control(_) => Err("there's no control with that number"),
+                    Spot::Control(_) | Spot::Named => Err("there's no control with that number"),
                 };
                 let points = stops.iter().map(place).collect::<Result<Vec<_>, _>>()?;
                 self.app.drag(&points, now);
@@ -105,7 +109,10 @@ impl Desk for FakeDesk {
             Action::Type(text) => self.app.typed(text, now),
             Action::Key(chord) => self.app.key(&chord.name(), now),
             Action::Wait(seconds) => {
-                watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), || self.look(), || false);
+                let patience = self.acted.then(|| Duration::from_secs(Settings::default().wait_still.into()));
+                let longest = Duration::from_secs((*seconds).into());
+                self.frozen = watch::wait_for_news(&self.known, longest, patience, || self.look(), || false);
+                return Ok(());
             }
             Action::Open(name, _) => {
                 if !self.app.open(name, now) {
@@ -120,6 +127,7 @@ impl Desk for FakeDesk {
             Action::Switch(_) | Action::Place(..) => return Err("there's no window with that number".into()),
             _ => {}
         }
+        self.acted = true;
         // As on the real desk.
         sleep(Duration::from_millis(40));
         Ok(())
@@ -132,8 +140,12 @@ impl Desk for FakeDesk {
             last.clone()
         };
         let still = watch::settle(look, || false);
-        self.known = last;
+        (self.known, self.acted) = (last, false);
         still
+    }
+
+    fn is_frozen(&mut self) -> bool {
+        std::mem::take(&mut self.frozen)
     }
 
     fn light(&mut self, _: &Picture) -> Option<Vec<u8>> {

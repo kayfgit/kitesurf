@@ -44,6 +44,11 @@ pub struct WinDesk {
     expected: Option<HWND>,
     /// What the screen looked like, in small, when it was last read.
     known: Vec<u8>,
+    /// Something was done since then, and how long a wait may go on when nothing came of it.
+    acted: bool,
+    patience: Option<Duration>,
+    /// The last wait ended because of that.
+    frozen: bool,
     eyes: Eyes,
     /// Browser windows that turned out to have no page to wait for.
     pageless: Vec<HWND>,
@@ -122,6 +127,9 @@ impl WinDesk {
             windows,
             expected: None,
             known: Vec::new(),
+            acted: false,
+            patience: Some(Duration::from_secs(settings.wait_still.into())).filter(|patience| !patience.is_zero()),
+            frozen: false,
             eyes: Eyes::new(settings.film_pictures, ours),
             pageless: Vec::new(),
             mouse: None,
@@ -299,6 +307,7 @@ impl WinDesk {
         let control = match spot {
             Spot::Control(number) => seen.control(number),
             Spot::Point(x, y) => seen.at(x, y),
+            Spot::Named => None,
         };
         let control = control.filter(|control| matches!(control.role, Role::Edit | Role::Combo))?;
         self.elements.get(control.source).cloned()
@@ -499,6 +508,7 @@ impl WinDesk {
                 let control = seen.control(number).ok_or("there's no control with that number")?;
                 Ok(self.elements.get(control.source).and_then(place).ok_or("it's not there anymore")?)
             }
+            Spot::Named => Err("it isn't there yet".into()),
         }
     }
 
@@ -718,6 +728,45 @@ impl WinDesk {
         let first = self.mouse.map_or(before, |(first, left)| if left == before { first } else { before });
         self.mouse = Some((first, hands::cursor()));
     }
+
+    /// What's in the window and on the screen right now.
+    fn read(&mut self, picture: bool) -> Result<Observation, String> {
+        self.windows = open_windows::open();
+        self.elements.clear();
+        self.expected = self.window();
+        // Next to the user, it only looks when it needs to.
+        self.eyes.follow(self.expected.filter(|window| self.own.is_none() && !self.is_off_limits(*window)));
+        self.monitors = self.look_at_monitors(self.expected);
+        let monitors = self.monitors.clone();
+        let drawing = overlay::describe(self.expected);
+        let Some(window) = self.expected else {
+            return Ok(Observation { title: "nothing, only the desktop".into(), drawing, monitors, ..Observation::default() });
+        };
+        // An off limits window's title can say a lot too.
+        let shown = |window: &HWND| if self.is_off_limits(*window) { "(private)".into() } else { open_windows::title(*window) };
+        let mut seen =
+            Observation { drawing, monitors, windows: self.windows.iter().map(shown).collect(), ..Observation::default() };
+        if self.is_off_limits(window) {
+            seen.off_limits = true;
+            return Ok(seen);
+        }
+        seen.app = open_windows::program(window);
+        seen.title = open_windows::title(window);
+        self.wait_for_page(window);
+        let popups = open_windows::popups(window);
+        let area = popups.iter().fold(open_windows::bounds(window), |area, popup| area.union(open_windows::bounds(*popup)));
+        let (controls, elements) = self.reader.read(window);
+        self.elements = elements;
+        seen.controls = tidy(controls, area);
+        if picture || seen.is_bare() {
+            seen.picture = picture::take(area, &self.source());
+        }
+        note!("window", "{}, from {},{} to {},{}", about(window), area.left, area.top, area.right, area.bottom);
+        for popup in popups {
+            note!("over it", "{}", about(popup));
+        }
+        Ok(seen)
+    }
 }
 
 impl Drop for WinDesk {
@@ -767,41 +816,21 @@ impl Desk for WinDesk {
         // Before `forget`, because the user may go on with something until then.
         self.uncover()?;
         guard::forget();
-        self.windows = open_windows::open();
-        self.elements.clear();
-        self.expected = self.window();
-        // Next to the user, it only looks when it needs to.
-        self.eyes.follow(self.expected.filter(|window| self.own.is_none() && !self.is_off_limits(*window)));
-        self.monitors = self.look_at_monitors(self.expected);
-        let monitors = self.monitors.clone();
-        let drawing = overlay::describe(self.expected);
-        let Some(window) = self.expected else {
-            return Ok(Observation { title: "nothing, only the desktop".into(), drawing, monitors, ..Observation::default() });
-        };
-        // An off limits window's title can say a lot too.
-        let shown = |window: &HWND| if self.is_off_limits(*window) { "(private)".into() } else { open_windows::title(*window) };
-        let mut seen =
-            Observation { drawing, monitors, windows: self.windows.iter().map(shown).collect(), ..Observation::default() };
-        if self.is_off_limits(window) {
-            seen.off_limits = true;
-            return Ok(seen);
+        self.read(picture)
+    }
+
+    /// What the user did meanwhile still counts, because the rest of the answer was written before it.
+    fn glance(&mut self) -> Result<Observation, String> {
+        let before = self.own.as_ref().map(|own| (own.window, own.front));
+        self.choose_window();
+        if let (Some(own), Some((window, front))) = (&mut self.own, before)
+            && own.window == window
+        {
+            // What was done may still open another one, until the next look.
+            own.front = front;
         }
-        seen.app = open_windows::program(window);
-        seen.title = open_windows::title(window);
-        self.wait_for_page(window);
-        let popups = open_windows::popups(window);
-        let area = popups.iter().fold(open_windows::bounds(window), |area, popup| area.union(open_windows::bounds(*popup)));
-        let (controls, elements) = self.reader.read(window);
-        self.elements = elements;
-        seen.controls = tidy(controls, area);
-        if picture || seen.is_bare() {
-            seen.picture = picture::take(area, &self.source());
-        }
-        note!("window", "{}, from {},{} to {},{}", about(window), area.left, area.top, area.right, area.bottom);
-        for popup in popups {
-            note!("over it", "{}", about(popup));
-        }
-        Ok(seen)
+        self.uncover()?;
+        self.read(false)
     }
 
     fn target(&mut self, action: &Action, seen: &Observation) -> Target {
@@ -828,6 +857,7 @@ impl Desk for WinDesk {
             Some(Spot::Control(number)) => seen.control(number).and_then(pressed),
             // On a picture, whatever is listed at that point says what it is.
             Some(Spot::Point(x, y)) => seen.at(x, y).and_then(pressed),
+            Some(Spot::Named) => None,
             None if action.held().button.is_some() => seen.at_screen(hands::cursor()).and_then(pressed),
             None => None,
         };
@@ -845,6 +875,7 @@ impl Desk for WinDesk {
 
     fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String> {
         let way = self.own.as_mut().and_then(|own| own.way.take());
+        self.acted |= uses_window(action) || matches!(action, Action::Open(..) | Action::Switch(_) | Action::Place(..));
         if let Some(own) = &mut self.own {
             own.front = own.front.or_else(open_windows::front);
         }
@@ -908,7 +939,8 @@ impl Desk for WinDesk {
                 let (window, source) = (self.window(), self.source());
                 let may_remember = window.is_some_and(|window| !self.is_off_limits(window));
                 let look = || self.eyes.look(window, &source, may_remember);
-                watch::wait_for_news(&self.known, Duration::from_secs((*seconds).into()), look, || !go_on());
+                let (longest, patience) = (Duration::from_secs((*seconds).into()), self.patience.filter(|_| self.acted));
+                self.frozen = watch::wait_for_news(&self.known, longest, patience, look, || !go_on());
                 return Ok(());
             }
             Action::Draw(Change::Draw(draft)) => {
@@ -925,6 +957,7 @@ impl Desk for WinDesk {
             | Action::Note(_)
             | Action::Unnote(_)
             | Action::Look
+            | Action::WaitFor(..)
             | Action::Say(_)
             | Action::Explain(_)
             | Action::Done(_)
@@ -952,8 +985,12 @@ impl Desk for WinDesk {
             last.clone()
         };
         let still = watch::settle(look, || STOP.load(SeqCst));
-        self.known = last;
+        (self.known, self.acted) = (last, false);
         still
+    }
+
+    fn is_frozen(&mut self) -> bool {
+        std::mem::take(&mut self.frozen)
     }
 
     fn missed(&mut self) -> Option<Missed> {

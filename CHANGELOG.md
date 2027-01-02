@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Faster
+
+- Claude can plan past a new window. It names a button that isn't there yet, and Kitesurf presses it as soon as it comes up, instead of asking Claude again after each window. If there's no such button, or more than one, nothing is pressed and Claude looks again. "Plan ahead" on the General page sets how long Kitesurf waits for it, or turns this off
+- Claude can wait for a text, such as "Results", and goes on as soon as the window says it
+- When Claude's last action changed nothing on the screen, waiting for more ends after 3 seconds instead of up to 60, and Claude is told why. "Cut waits short" on the General page changes that or turns it off
+
 ### Safety
 
 - Safe mode is off at first while Kitesurf is being developed, so it no longer asks before it sends, deletes, posts, pays or runs a command. You can turn it on on the Safety page of the settings. If you already have a settings file, yours stays as it is

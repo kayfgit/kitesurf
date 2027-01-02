@@ -1,5 +1,6 @@
 //! Runs one request from start to finish: show Claude the screen, do what it says, show it the result.
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -36,12 +37,20 @@ pub trait Desk {
     }
     /// With a picture if asked for, and also whenever the list of controls says too little.
     fn observe(&mut self, picture: bool) -> Result<Observation, String>;
+    /// Like `observe` without a picture, in the middle of an answer. What the person did since then still counts.
+    fn glance(&mut self) -> Result<Observation, String> {
+        self.observe(false)
+    }
     /// What an action would touch right now, for the safety rules.
     fn target(&mut self, action: &Action, seen: &Observation) -> Target;
     /// Err holds what to tell Claude.
     fn perform(&mut self, action: &Action, seen: &Observation) -> Result<(), String>;
     /// Waits until the screen has stopped changing, though never for long. False if it's still changing.
     fn settle(&mut self) -> bool;
+    /// Whether the last wait ended early, because what was done before it changed nothing.
+    fn is_frozen(&mut self) -> bool {
+        false
+    }
     /// Which of these parts of a drawing touch nothing else of it.
     fn loose(&mut self, _: &[String]) -> Vec<String> {
         Vec::new()
@@ -191,6 +200,14 @@ struct Turn {
     /// apart from the others because the user wants it so.
     drawn: Option<Vec<String>>,
     look: bool,
+    /// How long to wait for what Claude names before it's there.
+    ahead: Duration,
+    /// The window as it is by now, if it was looked at again since Claude saw it, and how much was done by then.
+    now: Option<Rc<Observation>>,
+    did_then: u32,
+    /// The last line that did something, and the name of what was last pressed.
+    last: String,
+    pressed: Option<String>,
     /// What Claude said it's doing. That tells the user more than each of the steps for it.
     said: Option<String>,
     /// What Claude said the next command does.
@@ -230,6 +247,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         if self.person.settings().box_steps == Steps::Simple {
             message += "The user doesn't want to read along, so never use say.\n";
         }
+        let ahead = Duration::from_secs(self.person.settings().plan_ahead.into());
         let mut known = String::new();
         message += &self.notes(&seen, &mut known);
         let (mut useless, mut held_back, mut before) = (0, 0, Turn { drawn: Some(Vec::new()), ..Turn::default() });
@@ -244,7 +262,7 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             self.brain.send(&message, &pictures)?;
             let trusting = held_back >= MOST_HELD_BACK;
             let (drawn, typing) = (before.drawn.take(), std::mem::take(&mut before.typing));
-            let mut turn = Turn { trusting, drawn, typing, sent_back: before.sent_back, ..Turn::default() };
+            let mut turn = Turn { trusting, drawn, typing, sent_back: before.sent_back, ahead, ..Turn::default() };
             self.take_turn(&seen, &mut turn)?;
             if let Some(outcome) = turn.outcome.take() {
                 return Ok(outcome);
@@ -414,7 +432,8 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
                     (turn.own, turn.broken) = (turn.own + 1, true);
                     turn.news.push(format!("Kitesurf's settings are now:\n{}", self.person.settings().describe()));
                 }
-                _ => self.act(&step, line.trim(), seen, turn),
+                Action::WaitFor(text, seconds) => self.wait_for(&text, seconds, line.trim(), seen, turn),
+                _ => self.act(step, line.trim(), seen, turn),
             },
         }
     }
@@ -492,24 +511,162 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
         }
     }
 
-    fn act(&mut self, step: &Step, line: &str, seen: &Observation, turn: &mut Turn) {
-        let mut step = step.clone();
+    /// Looks again in the middle of an answer.
+    fn look_again(&mut self, turn: &mut Turn) -> Result<Rc<Observation>, String> {
+        let now = Rc::new(self.desk.glance()?);
+        (turn.now, turn.did_then) = (Some(now.clone()), turn.did);
+        Ok(now)
+    }
+
+    /// The number of what Claude calls by name only, because it wasn't there yet. Waits until it is.
+    fn find(&mut self, name: &str, sent: &Observation, turn: &mut Turn) -> Result<usize, String> {
+        /// For a window that still shows what it did before: it may not have reacted yet.
+        const REACTS: Duration = Duration::from_secs(1);
+        /// For a window that lists nothing. It may still be loading, but most never do.
+        const LISTS: Duration = Duration::from_secs(2);
+        let before = turn.now.clone();
+        let before = before.as_deref().unwrap_or(sent);
+        let known = before.called(name);
+        let acted = turn.did > turn.did_then;
+        if let ([only], false) = (&known[..], acted) {
+            return Ok(*only);
+        }
+        if turn.ahead.is_zero() {
+            return Err(format!("\"{name}\" has no number, and the user doesn't want you to plan ahead"));
+        }
+        if acted {
+            self.desk.settle();
+        }
+        // Once more on the same button is only right after the window has changed.
+        let is_repeated = turn.pressed.as_ref().is_some_and(|pressed| before.called(pressed) == known);
+        let began = Instant::now();
+        loop {
+            let looked = Instant::now();
+            let now = self.look_again(turn)?;
+            let waited = began.elapsed();
+            let is_old = acted && !known.is_empty() && now.lists_the_same(before);
+            let may_be_late = is_old && waited < REACTS.min(turn.ahead);
+            match now.called(name)[..] {
+                _ if self.stopped() => return Err("the user stopped it".into()),
+                _ if may_be_late => {}
+                [_] if is_old && is_repeated => return Err("the window hasn't changed since you last pressed that".into()),
+                [only] => return Ok(only),
+                [_, _, ..] => return Err(format!("there's more than one \"{name}\", so use the number")),
+                [] if waited >= if now.is_bare() { LISTS.min(turn.ahead) } else { turn.ahead } => {
+                    return Err(format!("nothing called \"{name}\" came up"));
+                }
+                [] => {}
+            }
+            rest(looked);
+        }
+    }
+
+    /// Waits until the window says something. Where it lists nothing, until there's anything new.
+    fn wait_for(&mut self, text: &str, seconds: u32, line: &str, sent: &Observation, turn: &mut Turn) {
+        if turn.ahead.is_zero() {
+            return self.act(Step { action: Action::Wait(seconds), flagged: false, name: None }, line, sent, turn);
+        }
+        let action = Action::WaitFor(text.into(), seconds);
+        self.person.show(turn.said.as_ref().unwrap_or(&simplify(&action, sent)), &summarize(&action, sent));
+        let (began, longest) = (Instant::now(), Duration::from_secs(seconds.into()));
+        if turn.did > turn.did_then {
+            self.desk.settle();
+        }
+        let mut is_blind = false;
+        let done = loop {
+            if self.stopped() {
+                turn.outcome = Some(Outcome::Stopped);
+                return;
+            }
+            let looked = Instant::now();
+            let now = match self.look_again(turn) {
+                Ok(now) => now,
+                Err(problem) => break Err(format!("\"{line}\" didn't work: {problem}.")),
+            };
+            // Nobody can tell there what it says. Something has happened, and Claude sees what.
+            if now.says(text) || (is_blind && now.is_bare()) {
+                break Ok(());
+            }
+            let left = longest.saturating_sub(began.elapsed());
+            if left.is_zero() {
+                break Err(format!("\"{text}\" didn't come up within {seconds} seconds."));
+            }
+            is_blind = now.is_bare();
+            if is_blind {
+                let wait = Action::Wait(left.as_secs_f32().ceil() as u32);
+                if let Err(problem) = self.desk.perform(&wait, &now) {
+                    break Err(format!("\"{line}\" didn't work: {problem}."));
+                }
+                if self.desk.is_frozen() {
+                    break Err(cut_short(line, turn));
+                }
+            } else {
+                rest(looked);
+            }
+        };
+        note!("did", "{}: {done:?}", summarize(&action, sent));
+        match done {
+            Ok(()) => (turn.did, turn.did_then) = (turn.did + 1, turn.did + 1),
+            Err(news) => {
+                turn.broken = true;
+                turn.news.push(format!("{news} What followed wasn't done."));
+            }
+        }
+    }
+
+    /// Finds what an action is about in the window as it is by now. Err holds what to tell Claude.
+    fn resolve(&mut self, step: &mut Step, sent: &Observation, turn: &mut Turn) -> Result<(), String> {
+        if let Action::Press(_, spot @ Spot::Named, _) | Action::Hover(spot @ Spot::Named) = &mut step.action {
+            *spot = Spot::Control(self.find(step.name.as_deref().unwrap_or_default(), sent, turn)?);
+            return Ok(());
+        }
+        let now = turn.now.clone();
+        // Claude's numbers and points are those of what it was sent.
+        let (seen, looked_again) = (now.as_deref().unwrap_or(sent), now.is_some());
+        let is_other = looked_again && !seen.lists_the_same(sent);
+        if let Action::Switch(number) | Action::Place(number, _) = &mut step.action
+            && seen.windows != sent.windows
+        {
+            let title = number.checked_sub(1).and_then(|index| sent.windows.get(index));
+            let mut same = (1..).zip(&seen.windows).filter(|(_, window)| Some(*window) == title);
+            let (Some((only, _)), None) = (same.next(), same.next()) else {
+                return Err("the windows have other numbers by now".into());
+            };
+            *number = only;
+        }
         let spots = match &mut step.action {
             Action::Press(_, spot, _) | Action::Hover(spot) => vec![(spot, &step.name)],
             Action::Drag(stops, _) => stops.iter_mut().map(|stop| (&mut stop.spot, &stop.name)).collect(),
             _ => Vec::new(),
         };
         for (spot, name) in spots {
-            let (Spot::Control(number), Some(name)) = (spot, name) else { continue };
-            match seen.meant(*number, name) {
-                Ok(meant) => *number = meant,
-                Err(problem) => {
-                    turn.broken = true;
-                    turn.news.push(format!("\"{line}\" and what followed wasn't done: {problem}."));
-                    return;
-                }
+            match (spot, name) {
+                (Spot::Point(..), _) if looked_again => return Err("the window has changed since that picture".into()),
+                (Spot::Control(number), Some(name)) if is_other => match seen.called(name)[..] {
+                    [only] => *number = only,
+                    _ => return Err(format!("the window has changed, and there's not exactly one \"{name}\" in it")),
+                },
+                (Spot::Control(_), None) if is_other => return Err("the window has changed, and has other numbers now".into()),
+                (Spot::Control(number), Some(name)) => *number = seen.meant(*number, name)?,
+                _ => {}
             }
         }
+        Ok(())
+    }
+
+    fn act(&mut self, mut step: Step, line: &str, sent: &Observation, turn: &mut Turn) {
+        if let Err(problem) = self.resolve(&mut step, sent, turn) {
+            if self.stopped() {
+                turn.outcome = Some(Outcome::Stopped);
+                return;
+            }
+            note!("not done", "{problem}");
+            turn.broken = true;
+            turn.news.push(format!("\"{line}\" and what followed wasn't done: {problem}."));
+            return;
+        }
+        let now = turn.now.clone();
+        let seen = now.as_deref().unwrap_or(sent);
         let needs = self.desk.needs(&step.action, seen);
         let was_used = self.person.step_aside(needs);
         // They may have come over to this window while Claude waited.
@@ -584,6 +741,15 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
             Ok(()) => {
                 turn.did += 1;
                 turn.typing.did(&step.action);
+                if let Action::Press(_, Spot::Control(number), _) = &step.action {
+                    turn.pressed = seen.control(*number).map(|control| control.name.clone());
+                }
+                if !matches!(step.action, Action::Wait(_)) {
+                    turn.last = line.into();
+                } else if self.desk.is_frozen() {
+                    turn.broken = true;
+                    turn.news.push(format!("{} What followed wasn't done.", cut_short(line, turn)));
+                }
                 match (&step.action, &seen.picture) {
                     (Action::Wait(_), _) => {}
                     (Action::Hover(spot @ Spot::Point(..)), Some(picture)) => {
@@ -614,6 +780,19 @@ impl<B: Brain, D: Desk, P: Person> Runner<'_, B, D, P> {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
+}
+
+/// Until it's time for another look. Reading a large window takes a while, and the PC has other things to do too.
+fn rest(looked: Instant) {
+    sleep(looked.elapsed().clamp(Duration::from_millis(100), Duration::from_millis(500)));
+}
+
+/// Why a wait ended early.
+fn cut_short(line: &str, turn: &Turn) -> String {
+    format!(
+        "Nothing on the screen has changed since \"{}\", so \"{line}\" ended early. Either that did nothing, or it takes longer; then only wait again.",
+        turn.last
+    )
 }
 
 fn hold_back(line: &str, turn: &mut Turn) {
@@ -719,6 +898,7 @@ fn simplify(action: &Action, seen: &Observation) -> String {
         Action::Key(_) => "Using the keyboard".into(),
         Action::Scroll(..) => "Scrolling".into(),
         Action::Wait(_) => "Waiting for the screen".into(),
+        Action::WaitFor(..) => format!("Waiting{}", after("Wait")),
         Action::Note(_) => format!("Noting how {} works", app_name(&seen.app)),
         Action::Unnote(_) => format!("Correcting the notes about {}", app_name(&seen.app)),
         Action::Draw(change) => change.simply(),
@@ -746,14 +926,14 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
                 Spot::Control(number) => {
                     seen.control(*number).map(|control| short(&control.name)).filter(|name| !name.is_empty())
                 }
-                Spot::Point(..) => None,
+                Spot::Point(..) | Spot::Named => None,
             };
             format!("{verb} {}", name.as_deref().unwrap_or("on the window"))
         }
         Action::Hover(Spot::Control(number)) => {
             format!("Point at {}", seen.control(*number).map_or("the window".into(), |control| short(&control.name)))
         }
-        Action::Hover(Spot::Point(..)) => "Point at the window".into(),
+        Action::Hover(Spot::Point(..) | Spot::Named) => "Point at the window".into(),
         Action::Drag(stops, _) => {
             let name = |stop: Option<&Stop>| {
                 let stop = stop?;
@@ -774,6 +954,7 @@ pub fn summarize(action: &Action, seen: &Observation) -> String {
         Action::Key(chord) => format!("Press {}", chord.name()),
         Action::Scroll(direction, ..) => format!("Scroll {}", format!("{direction:?}").to_lowercase()),
         Action::Wait(_) => "Wait for the screen".into(),
+        Action::WaitFor(text, _) => format!("Wait for \"{}\"", short(text)),
         Action::Draw(change) => change.summary(),
         Action::Set(name, value) => format!("Change {} to {}", name.replace('_', " "), short(value)),
         Action::Settings => "Look at the settings".into(),
@@ -811,8 +992,8 @@ mod tests {
         fn send(&mut self, text: &str, pictures: &[&Picture]) -> Result<(), String> {
             self.sent.push((text.into(), pictures.len()));
             let answer = self.answers.pop_front().ok_or("nothing left to say")?;
-            for piece in answer.as_bytes().chunks(3) {
-                self.events.push_back(Event::Text(String::from_utf8(piece.to_vec()).unwrap()));
+            for piece in answer.chars().collect::<Vec<_>>().chunks(3) {
+                self.events.push_back(Event::Text(piece.iter().collect()));
             }
             self.events.push_back(Event::End);
             Ok(())
@@ -850,6 +1031,13 @@ mod tests {
         app: &'static str,
         /// What it missed, each time it's asked.
         films: VecDeque<Option<Missed>>,
+        /// What's listed at each look, if it isn't those two buttons; it stays at the last.
+        pages: VecDeque<Vec<Control>>,
+        /// The windows that are open, from the second look on.
+        later_windows: Option<Vec<String>>,
+        windows: Vec<String>,
+        frozen: bool,
+        looks: u32,
     }
 
     impl FakeDesk {
@@ -876,6 +1064,13 @@ mod tests {
                 source: 0,
             };
             let light = vec![self.shade(); 40 * 40];
+            self.looks += 1;
+            let page = if self.pages.len() > 1 { self.pages.pop_front() } else { self.pages.front().cloned() };
+            if let Some(controls) = page {
+                let windows = self.windows.clone();
+                self.windows = self.later_windows.clone().unwrap_or(windows.clone());
+                return Ok(Observation { controls, windows, ..Observation::default() });
+            }
             Ok(Observation {
                 app: self.app.into(),
                 controls: if self.bare { vec![] } else { [vec![control("Save"), control("Send")], self.more.clone()].concat() },
@@ -914,6 +1109,10 @@ mod tests {
 
         fn settle(&mut self) -> bool {
             !self.moving
+        }
+
+        fn is_frozen(&mut self) -> bool {
+            self.frozen
         }
 
         fn missed(&mut self) -> Option<Missed> {
@@ -1008,6 +1207,152 @@ mod tests {
         Action::Press(Press::Click, Spot::Control(number), Held::default())
     }
 
+    /// A window with these buttons, and others that make it one that lists what it has.
+    fn page(names: &[&str]) -> Vec<Control> {
+        let button = |name: &str| Control { role: Role::Button, name: name.into(), ..Control::default() };
+        names.iter().copied().chain(["a", "b", "c", "d", "e", "f"]).map(button).collect()
+    }
+
+    /// What one answer did in windows that come up one after another, and what Claude was told then.
+    fn plan(answer: &'static str, pages: &[Vec<Control>]) -> (Vec<Action>, String, FakeDesk) {
+        let mut brain = Script::new(&[answer, "done ok"]);
+        let mut desk = FakeDesk { pages: pages.iter().cloned().collect(), ..FakeDesk::default() };
+        let mut person = FakePerson { says_yes: true, ..FakePerson::default() };
+        person.settings.plan_ahead = 2;
+        assert_eq!(run(&mut brain, &mut desk, &mut person), Outcome::Done("ok".into()));
+        (desk.done.clone(), brain.sent[1].0.clone(), desk)
+    }
+
+    #[test]
+    fn presses_what_was_not_there_yet() {
+        let (home, maps) = (page(&["Maps"]), page(&["Back", "Directions"]));
+        let (done, told, _) = plan("click 1 \"Maps\"\nclick \"Directions…\"\ntype home", &[home.clone(), home, maps]);
+        assert_eq!(done, [click(1), click(2), Action::Type("home".into())]);
+        assert!(!told.contains("wasn't done"), "{told}");
+    }
+
+    #[test]
+    fn a_name_that_is_listed_already_needs_no_look() {
+        let (done, _, desk) = plan("click \"Maps\"", &[page(&["Maps"])]);
+        assert_eq!((done, desk.looks), (vec![click(1)], 2), "one before each message");
+    }
+
+    #[test]
+    fn a_name_that_never_comes_up_ends_the_answer() {
+        let began = Instant::now();
+        let (done, told, _) = plan("click 1\nclick \"Nowhere\"\ntype home", &[page(&["Maps"])]);
+        assert_eq!(done, [click(1)]);
+        assert!(told.contains("nothing called \"Nowhere\" came up"), "{told}");
+        assert!((2..4).contains(&began.elapsed().as_secs()), "{:?}", began.elapsed());
+        let (done, told, _) = plan("click 1\nclick \"Save\"", &[page(&["Maps"]), page(&["Save", "Save"])]);
+        assert_eq!(done, [click(1)]);
+        assert!(told.contains("more than one \"Save\""), "{told}");
+    }
+
+    #[test]
+    fn the_same_name_again_is_the_one_in_the_next_window() {
+        let (first, next) = (page(&["Save"]), page(&["Name", "Save"]));
+        let (done, ..) = plan("click 1 \"Save\"\nclick \"Save\"", &[first.clone(), first.clone(), first.clone(), next]);
+        assert_eq!(done, [click(1), click(2)]);
+        // It may send or buy something twice.
+        let (done, told, _) = plan("click 1 \"Save\"\nclick \"Save\"", std::slice::from_ref(&first));
+        assert_eq!(done, [click(1)]);
+        assert!(told.contains("hasn't changed"), "{told}");
+        // Another one that was there all along is what's meant, if nothing else comes.
+        let (done, ..) = plan("click 1 \"Save\"\nclick \"a\"", &[first]);
+        assert_eq!(done, [click(1), click(2)]);
+    }
+
+    #[test]
+    fn old_numbers_do_not_count_in_a_new_window() {
+        let (home, maps) = (page(&["Maps", "Other"]), page(&["Back", "Go", "Maps"]));
+        let after = |line: &str| -> (Vec<Action>, String) {
+            let answer = format!("click 1 \"Maps\"\nclick \"Go\"\n{line}").leak();
+            let (mut done, told, _) = plan(answer, &[home.clone(), maps.clone()]);
+            assert_eq!(done.drain(..2).collect::<Vec<_>>(), [click(1), click(2)], "{line}");
+            (done, told)
+        };
+        assert_eq!(after("click 1 \"Maps\"").0, [click(3)], "the same one has another number there");
+        for line in ["click 1", "click 2 \"Other\"", "click 50,50 \"Go\"", "drag 1 \"Other\" to 2 \"Go\""] {
+            let (done, told) = after(line);
+            assert!(done.is_empty() && told.contains("the window has changed"), "{line}: {told}");
+        }
+    }
+
+    #[test]
+    fn windows_keep_their_numbers_within_an_answer() {
+        let switched = |later: &[&str]| {
+            let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect::<Vec<_>>();
+            let mut brain = Script::new(&["click 1\nclick \"Go\"\nswitch W2", "done ok"]);
+            let pages = VecDeque::from([page(&["Maps"]), page(&["Go"])]);
+            let (windows, later_windows) = (names(&["Maps", "Notes"]), Some(names(later)));
+            let mut desk = FakeDesk { pages, windows, later_windows, ..FakeDesk::default() };
+            run(&mut brain, &mut desk, &mut FakePerson::default());
+            desk.done.get(2).cloned()
+        };
+        assert_eq!(switched(&["New", "Maps", "Notes"]), Some(Action::Switch(3)));
+        assert_eq!(switched(&["Maps", "Other"]), None);
+    }
+
+    #[test]
+    fn what_was_not_there_yet_is_judged_like_the_rest() {
+        let mut brain = Script::new(&["click 1\nclick \"Delete\"\nclick \"a\""]);
+        let pages = VecDeque::from([page(&["Maps"]), page(&["Delete"])]);
+        let mut desk = FakeDesk { pages, ..FakeDesk::default() };
+        let mut person = FakePerson::default();
+        run(&mut brain, &mut desk, &mut person);
+        assert_eq!((desk.done, person.asked), (vec![click(1)], vec!["Click Delete".to_owned()]));
+    }
+
+    #[test]
+    fn the_user_comes_before_what_was_planned() {
+        let mut brain = Script::new(&["click 1\nclick \"Go\"", "done ok"]);
+        let mut desk = FakeDesk { pages: VecDeque::from([page(&["Maps"]), page(&["Go"])]), ..FakeDesk::default() };
+        let mut person = FakePerson { busy: VecDeque::from([false, true]), ..FakePerson::default() };
+        run(&mut brain, &mut desk, &mut person);
+        assert_eq!(desk.done, [click(1)]);
+        assert!(brain.sent[1].0.contains("The user used the PC themselves"), "{}", brain.sent[1].0);
+    }
+
+    #[test]
+    fn planning_ahead_can_be_turned_off() {
+        let mut brain = Script::new(&["click 1\nclick \"Go\"", "wait 3 until \"Go\"", "done ok"]);
+        let mut desk = FakeDesk { pages: VecDeque::from([page(&["Maps"]), page(&["Go"])]), ..FakeDesk::default() };
+        let mut person = FakePerson::default();
+        person.settings.plan_ahead = 0;
+        run(&mut brain, &mut desk, &mut person);
+        assert_eq!(desk.done, [click(1), Action::Wait(3)]);
+        assert!(brain.sent[1].0.contains("doesn't want you to plan ahead"), "{}", brain.sent[1].0);
+    }
+
+    #[test]
+    fn waits_until_the_window_says_it() {
+        let (loading, ready) = (page(&["Loading"]), page(&["12 results", "Open"]));
+        let pages = [loading.clone(), loading.clone(), loading.clone(), ready];
+        let (done, told, _) = plan("click 1\nwait 9 until \"Results\"\nclick \"Open\"", &pages);
+        assert_eq!(done, [click(1), click(2)]);
+        assert!(!told.contains("wasn't done"), "{told}");
+        let (done, told, _) = plan("wait 1 until \"Results\"\nclick 1", &[loading]);
+        assert!(done.is_empty() && told.contains("\"Results\" didn't come up within 1 seconds"), "{told}");
+    }
+
+    #[test]
+    fn where_nothing_is_listed_it_waits_for_anything_new() {
+        let (done, told, _) = plan("wait 7 until \"Results\"\nkey enter", &[vec![]]);
+        assert!(matches!(done[..], [Action::Wait(7), Action::Key(_)]), "{done:?}");
+        assert!(!told.contains("wasn't done"), "{told}");
+    }
+
+    #[test]
+    fn claude_hears_when_waiting_is_pointless() {
+        let mut brain = Script::new(&["click 2 \"Send\"\nwait 30\nclick 1", "done ok"]);
+        let mut desk = FakeDesk { frozen: true, ..FakeDesk::default() };
+        run(&mut brain, &mut desk, &mut FakePerson { says_yes: true, ..FakePerson::default() });
+        assert_eq!(desk.done, [click(2), Action::Wait(30)]);
+        let told = &brain.sent[1].0;
+        assert!(told.contains("Nothing on the screen has changed since \"click 2 \"Send\"\""), "{told}");
+    }
+
     #[test]
     fn a_film_takes_the_place_of_the_earlier_picture() {
         let missed = || Missed { picture: Picture { width: 9, ..Picture::default() }, ago: vec![31, 12] };
@@ -1064,6 +1409,7 @@ mod tests {
             ("click 5,5", "Click on the window", "Clicking"),
             ("hover 1", "Point at Save", "Pointing at Save"),
             ("hover 5,5", "Point at the window", "Pointing"),
+            ("wait 5 until \"Done\"", "Wait for \"Done\"", "Waiting for \"Done\""),
             ("hold shift+w 2", "Hold Shift+W", "Holding Shift+W"),
             ("aim 5,0", "Aim with the mouse", "Aiming"),
             ("aim 5,0 holding left", "Aim with the mouse, holding the left button", "Aiming"),

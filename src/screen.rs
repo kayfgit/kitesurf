@@ -275,6 +275,11 @@ fn written(text: &str) -> String {
     shown.replace('\\', r"\\").replace('\n', "\\n").replace(char::is_control, " ")
 }
 
+/// A name without what may differ between two ways to write it.
+fn plain(text: &str) -> String {
+    text.trim().trim_end_matches('…').to_lowercase()
+}
+
 impl Observation {
     /// Whether the list says too little to work with, as in games, drawing apps and many others that draw
     /// everything themselves. Every window has a few buttons in its frame, and menus only say what's in them.
@@ -302,17 +307,12 @@ impl Observation {
     /// The control Claude means by a number and a name. When they disagree the name is right: it's copied, while
     /// numbers get mixed up. Err holds what to tell Claude.
     pub fn meant(&self, number: usize, name: &str) -> Result<usize, String> {
-        let plain = |text: &str| text.trim().trim_end_matches('…').to_lowercase();
         let wanted = plain(name);
         let numbered = self.control(number).map(|control| plain(&control.name));
         if numbered.as_ref() == Some(&wanted) {
             return Ok(number);
         }
-        let mut same = (1..=self.controls.len()).filter(|n| plain(&self.controls[n - 1].name) == wanted).collect::<Vec<_>>();
-        if same.len() > 1 {
-            same.retain(|n| self.controls[n - 1].role != Role::Text);
-        }
-        if let [only] = same[..] {
+        if let [only] = self.called(name)[..] {
             return Ok(only);
         }
         match numbered {
@@ -322,6 +322,33 @@ impl Observation {
             Some(_) => Err(format!("control {number} is \"{}\", not \"{name}\"", self.controls[number - 1].name)),
             None => Err(format!("there's no control {number}, and not exactly one called \"{name}\"")),
         }
+    }
+
+    /// Whether it's still the same window with the same things in it, whatever is typed or chosen there.
+    pub fn lists_the_same(&self, other: &Self) -> bool {
+        let same = |(one, two): (&Control, &Control)| one.role == two.role && one.name == two.name;
+        (&self.app, &self.title, self.controls.len()) == (&other.app, &other.title, other.controls.len())
+            && self.controls.iter().zip(&other.controls).all(same)
+    }
+
+    /// The numbers of those with exactly this name. What only says so counts if there's nothing else.
+    pub fn called(&self, name: &str) -> Vec<usize> {
+        let wanted = plain(name);
+        let mut same = (1..=self.controls.len()).filter(|n| plain(&self.controls[n - 1].name) == wanted).collect::<Vec<_>>();
+        if same.len() > 1 {
+            same.retain(|n| self.controls[n - 1].role != Role::Text);
+        }
+        same
+    }
+
+    /// Whether this can be read anywhere in the window. What's typed in a field is no answer to anything.
+    pub fn says(&self, text: &str) -> bool {
+        let simple = |text: &str| one_line(text).to_lowercase();
+        let wanted = simple(text);
+        let shown = |control: &Control| {
+            simple(&control.name).contains(&wanted) || control.role != Role::Edit && simple(&control.value).contains(&wanted)
+        };
+        simple(&self.title).contains(&wanted) || self.controls.iter().any(shown)
     }
 
     pub fn describe(&self) -> String {
