@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -39,6 +40,83 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
         }
     }
     LRESULT(0)
+}
+
+/// Like a game: it paints everything itself, asks Windows where the mouse really is, and takes long to answer.
+unsafe extern "system" fn on_game_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match message {
+            WM_TIMER => {
+                let mut at = POINT::default();
+                _ = GetCursorPos(&mut at);
+                if GetAsyncKeyState(VK_LBUTTON.0.into()) < 0 && WindowFromPoint(at) == window {
+                    _ = SetWindowTextW(window, w!("Game: hit"));
+                }
+                if GetAsyncKeyState(b'J'.into()) < 0 && GetForegroundWindow() == window {
+                    _ = SetWindowTextW(window, w!("Game: jumped"));
+                }
+            }
+            WM_GETOBJECT => {
+                sleep(Duration::from_millis(15));
+                return DefWindowProcW(window, message, wparam, lparam);
+            }
+            WM_LBUTTONDOWN => {}
+            WM_DESTROY => PostQuitMessage(0),
+            _ => return DefWindowProcW(window, message, wparam, lparam),
+        }
+    }
+    LRESULT(0)
+}
+
+fn show_game() {
+    const GAME: PCWSTR = w!("WindowsForms10.Window.Game");
+    unsafe {
+        _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_game_message), lpszClassName: GAME, ..Default::default() });
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let window = CreateWindowExW(WS_EX_TOPMOST, GAME, w!("Game"), style, 100, 100, 600, 400, None, None, None, None).unwrap();
+        // About thirty times a second.
+        SetTimer(Some(window), 1, 33, None);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+/// The class of its window is one that listens to messages, but it doesn't.
+#[test]
+#[ignore = "uses the screen"]
+fn plays_a_game_that_only_knows_the_real_mouse() {
+    if std::env::var(SHOW).is_ok() {
+        return show_game();
+    }
+    unsafe { _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _com = Com::start();
+    let (_game, window) = Window::open("Game", "plays_a_game_that_only_knows_the_real_mouse");
+    windows_list::bring_to_front(window);
+    let mut desk = WinDesk::new(&Settings { own_mouse: true, ..Settings::default() }, None).unwrap();
+    let seen = desk.observe(true).unwrap();
+    assert!(seen.title.starts_with("Game"), "{}", seen.title);
+    let began = Instant::now();
+    let again = desk.observe(true).unwrap();
+    let took = began.elapsed();
+    assert_eq!(again.controls.len(), seen.controls.len());
+    let press = parse_line("click 300,200 \"target\"").unwrap().unwrap().action;
+    let needs = desk.needs(&press, &again);
+    desk.target(&press, &again);
+    desk.perform(&press, &again).unwrap();
+    sleep(Duration::from_millis(200));
+    println!("looking again took {took:?}, and it needed {needs:?}");
+    assert_eq!(windows_list::title(window), "Game: hit");
+    let jump = parse_line("key j").unwrap().unwrap().action;
+    desk.needs(&jump, &again);
+    desk.target(&jump, &again);
+    desk.perform(&jump, &again).unwrap();
+    sleep(Duration::from_millis(200));
+    assert_eq!(windows_list::title(window), "Game: jumped");
+    assert_ne!(needs, Needs::Nothing, "the user has to let go of the mouse for it");
+    assert!(took < Duration::from_millis(350), "it doesn't ask that slow window again at once: {took:?}");
 }
 
 fn show_window(title: &str) {

@@ -3,14 +3,15 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetDlgItem, GetForegroundWindow, GetSystemMetrics,
+    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetClientRect, GetDlgItem, GetForegroundWindow, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow,
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
@@ -69,6 +70,16 @@ pub fn program(window: HWND) -> String {
 }
 
 /// Where a window really is, without the invisible edge Windows adds for resizing.
+/// The part of a window without its title bar and borders.
+pub fn inside(window: HWND) -> Rect {
+    let (mut rect, mut corner) = (RECT::default(), POINT::default());
+    unsafe {
+        _ = GetClientRect(window, &mut rect);
+        _ = ClientToScreen(window, &mut corner);
+    }
+    Rect { left: corner.x, top: corner.y, right: corner.x + rect.right, bottom: corner.y + rect.bottom }
+}
+
 pub fn bounds(window: HWND) -> Rect {
     let mut rect = RECT::default();
     let place = (&raw mut rect).cast::<c_void>();

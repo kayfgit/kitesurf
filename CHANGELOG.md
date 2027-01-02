@@ -9,6 +9,12 @@
 - It can put real pictures on the screen: cut out of what it sees, from a file, or copied. You can drag, resize and delete them like drawings
 - For larger requests it looks things up, puts windows side by side and compares its work before it's done. `go_further` turns this off
 
+### Fixed
+
+- Clicks and keys now work in games. They were shorter than a game can notice, and some games only got a message they ignore
+- On a screen that always moves, one click held back for nothing is enough, and looking at a slow game takes a second less
+- Text typed right after clicking a field no longer gets lost in some apps
+
 ### Faster
 
 - Claude can plan past a new window. It names a button that isn't there yet, and Kitesurf presses it as soon as it comes up, instead of asking Claude again after each window. If there's no such button, or more than one, nothing is pressed and Claude looks again. "Plan ahead" on the General page sets how long Kitesurf waits for it, or turns this off

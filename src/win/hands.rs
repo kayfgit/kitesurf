@@ -48,6 +48,19 @@ pub fn move_to(x: i32, y: i32) -> Result<(), String> {
     send(&[mouse(flags, scaled(x, screen.left, screen.width()), scaled(y, screen.top, screen.height()), 0)])
 }
 
+/// How long a finger stays down. Games only look once for each picture they draw, and miss what's shorter.
+const TAP: Duration = Duration::from_millis(50);
+
+/// Presses and lets go, also if only some of it was pressed.
+fn tap_all(down: &[INPUT], up: &[INPUT]) -> Result<(), String> {
+    let pressed = send(down);
+    if pressed.is_ok() {
+        sleep(TAP);
+    }
+    let released = send(up);
+    pressed.and(released)
+}
+
 pub fn press(press: Press, x: i32, y: i32) -> Result<(), String> {
     move_to(x, y)?;
     // Some apps only take a click where they've seen the mouse arrive.
@@ -57,9 +70,13 @@ pub fn press(press: Press, x: i32, y: i32) -> Result<(), String> {
         Press::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
         _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
     };
-    let click = [mouse(down, 0, 0, 0), mouse(up, 0, 0, 0)];
-    send(&click)?;
-    if press == Press::Double { send(&click) } else { Ok(()) }
+    let click = || tap_all(&[mouse(down, 0, 0, 0)], &[mouse(up, 0, 0, 0)]);
+    click()?;
+    if press != Press::Double {
+        return Ok(());
+    }
+    sleep(TAP);
+    click()
 }
 
 /// Moves the mouse by this much, like a hand does. Games that turn the view with it only go by that, and may not
@@ -180,10 +197,10 @@ pub fn type_text(text: &str, go_on: impl Fn() -> bool) -> Result<(), String> {
 pub fn chord(chord: Chord) -> Result<(), String> {
     let held = [(chord.ctrl, CTRL), (chord.alt, ALT), (chord.shift, SHIFT), (chord.win, WIN)];
     let held = held.iter().filter(|(on, _)| *on).map(|(_, code)| *code).collect::<Vec<_>>();
-    let mut inputs = held.iter().map(|code| real_key(*code, false)).collect::<Vec<_>>();
-    inputs.extend(tap(chord.key));
-    inputs.extend(held.iter().rev().map(|code| real_key(*code, true)));
-    send(&inputs)
+    let keys = held.iter().copied().chain([chord.key]);
+    let down = keys.clone().map(|code| real_key(code, false)).collect::<Vec<_>>();
+    let up = keys.rev().map(|code| real_key(code, true)).collect::<Vec<_>>();
+    tap_all(&down, &up)
 }
 
 fn tap(code: u16) -> [INPUT; 2] {

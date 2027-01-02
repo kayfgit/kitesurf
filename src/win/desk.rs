@@ -26,7 +26,7 @@ use crate::ink::{Art, Change, Draft, Image, Kind};
 use crate::note;
 use crate::risk::{Target, off_limits, pressed};
 use crate::runner::{Desk, Needs};
-use crate::screen::{Monitors, Observation, Picture, Rect, Role, tidy};
+use crate::screen::{Control, Monitors, Observation, Picture, Rect, Role, tidy};
 use crate::settings::Settings;
 use crate::trail::{Path, Style};
 use crate::watch;
@@ -55,6 +55,7 @@ pub struct WinDesk {
     eyes: Eyes,
     /// Browser windows that turned out to have no page to wait for.
     pageless: Vec<HWND>,
+    blank: Option<Blank>,
     /// Where the mouse was before Claude used it, and where Claude left it.
     mouse: Option<((i32, i32), (i32, i32))>,
     /// How the cursor and its tail look.
@@ -96,6 +97,18 @@ struct Own {
     can_go_back: bool,
 }
 
+/// What a window listed that takes long to answer and has nothing to say, such as a game: only its title bar.
+struct Blank {
+    window: HWND,
+    title: String,
+    area: Rect,
+    controls: Vec<Control>,
+    elements: Vec<IUIAutomationElement>,
+    until: Instant,
+    /// How often in a row it was asked in vain.
+    times: u32,
+}
+
 /// How an action gets done.
 #[derive(Clone)]
 enum Way {
@@ -110,6 +123,12 @@ enum Way {
     Messages(HWND),
     /// With the user's mouse and keyboard, in front of everything else.
     Hands,
+}
+
+/// Whether a window lists nothing but its title bar.
+fn is_blank(window: HWND, controls: &[Control]) -> bool {
+    let inside = open_windows::inside(window);
+    controls.iter().all(|control| control.rect.overlap(inside).is_empty())
 }
 
 impl WinDesk {
@@ -137,6 +156,7 @@ impl WinDesk {
             frozen: false,
             eyes: Eyes::new(settings.film_pictures, ours),
             pageless: Vec::new(),
+            blank: None,
             mouse: None,
             look: settings.cursor(),
             glide: Duration::from_millis(settings.mouse_glide.into()),
@@ -159,6 +179,29 @@ impl WinDesk {
         {
             self.reader.page_is_listed(window);
         }
+    }
+
+    /// What a window lists. One that took long to say nothing isn't asked again at once, and then less and less often.
+    fn list(&mut self, window: HWND, area: Rect, alone: bool) -> (Vec<Control>, Vec<IUIAutomationElement>) {
+        const LONG: Duration = Duration::from_millis(250);
+        const MOST: u32 = 5;
+        let title = open_windows::title(window);
+        let known =
+            self.blank.take().filter(|blank| alone && (blank.window, blank.area) == (window, area) && blank.title == title);
+        if let Some(blank) = known.as_ref().filter(|blank| Instant::now() < blank.until) {
+            let listed = (blank.controls.clone(), blank.elements.clone());
+            self.blank = known;
+            return listed;
+        }
+        let began = Instant::now();
+        let (controls, elements) = self.reader.read(window);
+        if alone && began.elapsed() > LONG && is_blank(window, &controls) {
+            let times = known.map_or(0, |blank| blank.times + 1).min(MOST);
+            let until = Instant::now() + Duration::from_secs(3) * (times + 1);
+            let (controls, elements) = (controls.clone(), elements.clone());
+            self.blank = Some(Blank { window, title, area, controls, elements, until, times });
+        }
+        (controls, elements)
     }
 
     fn wait_for_page(&mut self, window: HWND) {
@@ -222,7 +265,9 @@ impl WinDesk {
         let browser = own::is_browser(main);
         // Only messages need that: what's offered to screen readers also works unseen.
         let listens = !(browser && open_windows::is_hidden(main));
-        let messages = |to: Option<HWND>| to.filter(|_| listens).map(Way::Messages);
+        // One that paints everything itself has nothing in it that would listen for it.
+        let is_deaf = |to: HWND| to == main && !browser && is_blank(main, &seen.controls);
+        let messages = |to: Option<HWND>| to.filter(|to| listens && !is_deaf(*to)).map(Way::Messages);
         let way = match action {
             Action::Switch(_) | Action::Place(..) | Action::Wait(_) => Some(Way::Nothing),
             // Messages can't hold a key, and only the real mouse has a middle button everywhere.
@@ -231,8 +276,8 @@ impl WinDesk {
                 let element = control.and_then(|control| self.elements.get(control.source));
                 let is_field = control.is_some_and(|control| control.role == Role::Edit);
                 // Browsers unfold a dropdown for screen readers without giving it the keyboard.
-                let is_deaf = browser && listens && control.is_some_and(|control| control.role == Role::Combo);
-                let offer = element.filter(|_| *press == Press::Click && !is_field && !is_deaf);
+                let only_unfolds = browser && listens && control.is_some_and(|control| control.role == Role::Combo);
+                let offer = element.filter(|_| *press == Press::Click && !is_field && !only_unfolds);
                 let at = self.spot(*spot, seen).ok();
                 offer
                     .and_then(|element| Offer::of(element, browser).map(Way::Offer))
@@ -856,7 +901,7 @@ impl WinDesk {
         self.wait_for_page(window);
         let popups = open_windows::popups(window);
         let area = popups.iter().fold(open_windows::bounds(window), |area, popup| area.union(open_windows::bounds(*popup)));
-        let (controls, elements) = self.reader.read(window);
+        let (controls, elements) = self.list(window, area, popups.is_empty());
         self.elements = elements;
         seen.controls = tidy(controls, area);
         if everything.is_some() {
@@ -938,6 +983,8 @@ impl Desk for WinDesk {
             own.front = front;
         }
         self.uncover()?;
+        // It may be waiting for something to come up.
+        self.blank = None;
         self.read(false)
     }
 
